@@ -21,6 +21,8 @@ import {
   ArrowUp,
   ArrowDown,
   Database,
+  ClipboardPaste,
+  Image as ImageIcon,
 } from 'lucide-react';
 
 // URL /exec de la implementación de Apps Script de 7.0 CUADRE M
@@ -36,8 +38,18 @@ type DiaSemana = (typeof DIAS_SEMANA)[number];
 const LINEAS_PRODUCCION = ['CUSTOM', 'SP1', 'SP2', 'BB1', 'BB2', 'UBL3', 'UBL4'] as const;
 type LineaProduccion = (typeof LINEAS_PRODUCCION)[number];
 
+const SUPERVISOR_TAB_BY_LINE: Record<LineaProduccion, string> = {
+  CUSTOM: 'CTM',
+  SP1: 'SP1',
+  SP2: 'SP2',
+  BB1: 'BB1',
+  BB2: 'BB2',
+  UBL3: 'UBL3',
+  UBL4: 'UBL4',
+};
+
 const VISTAS_RESUMEN = [
-  'VALIDACIÓN DE REPORTE SUPERVISO',
+  'VALIDACIÓN DE REPORTE SUPERVISOR',
   'RG/DIA',
   'RG',
   'IMPORTE DE META',
@@ -47,7 +59,7 @@ const VISTAS_RESUMEN = [
 
 type VistaCuadreM =
   | 'DIAS_LINEAS'
-  | 'VALIDACIÓN DE REPORTE SUPERVISO'
+  | 'VALIDACIÓN DE REPORTE SUPERVISOR'
   | 'RG/DIA'
   | 'RG'
   | 'IMPORTE DE META'
@@ -119,14 +131,41 @@ interface POValidationStatus {
   excessAmount: number;
 }
 
+interface ModuleMismatchAlert {
+  po: string;
+  rowNumber: number;
+  reportedIn: LineaProduccion;
+  capturedIn: string;
+  reportado: number;
+}
+
+interface SupervisorSheetData {
+  sheetName: string;
+  values: string[][];
+  backgrounds: string[][];
+  fontColors: string[][];
+  fontWeights: string[][];
+  merged: { row: number; col: number; numRows: number; numCols: number }[];
+}
+
 interface CuadreMViewProps {
   authenticatedUser?: string | null;
 }
 
-// Detecta si la fila o el PO corresponde a Team Spirit ("ts", "TS" o "Team Spirit")
+const SCREENSHOT_STORAGE_PREFIX = 'boombah_cuadrem_sup_screenshot_v1_';
+
 function detectsTeamSpirit(orden: string, comentario: string, estilo: string): boolean {
   const combined = `${orden} ${comentario} ${estilo}`.toLowerCase();
   return /\bteam\s*spirit\b/.test(combined) || /\bts\b/.test(combined);
+}
+
+// Normaliza el nombre del módulo para comparar "Reportado En" vs "Capturado En"
+function normalizeModuleCode(val: string): string {
+  const clean = val.trim().toUpperCase();
+  if (clean === 'CTM' || clean === 'CUSTOM') return 'CUSTOM';
+  if (clean === 'SPUT 1' || clean === 'SPUT1' || clean === 'SP1') return 'SP1';
+  if (clean === 'SPUT 2' || clean === 'SPUT2' || clean === 'SP2') return 'SP2';
+  return clean;
 }
 
 async function callCuadreMGAS(params: Record<string, string>): Promise<any> {
@@ -172,12 +211,17 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [isReadOnlyBackup, setIsReadOnlyBackup] = useState<boolean>(false);
   const [backups, setBackups] = useState<BackupFileItem[]>([]);
 
-  // Datos de toda la semana (LUNES a SABADO) para validación cruzada de PO y cambio instantáneo de día
+  // Datos de toda la semana (LUNES a SABADO)
   const [weekData, setWeekData] = useState<
     Partial<Record<DiaSemana, Record<string, CuadreLineBlock>>>
   >({});
   const [loadingDay, setLoadingDay] = useState<boolean>(false);
   const [lastSync, setLastSync] = useState<string>('');
+
+  // Datos de la Hoja del Supervisor (A1:Q36 de CTM, SP1, SP2, BB1, BB2, UBL3, UBL4) + Captura pegada
+  const [supervisorSheet, setSupervisorSheet] = useState<SupervisorSheetData | null>(null);
+  const [loadingSupervisor, setLoadingSupervisor] = useState<boolean>(false);
+  const [pastedScreenshots, setPastedScreenshots] = useState<Record<string, string>>({});
 
   // Datos de pestañas de resumen / validación
   const [summaryRows, setSummaryRows] = useState<string[][]>([]);
@@ -192,12 +236,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [isRowActionLoading, setIsRowActionLoading] = useState<boolean>(false);
   const [confirmClearAllArmed, setConfirmClearAllArmed] = useState<boolean>(false);
 
-  // Borradores locales instantáneos + Cola de guardado en segundo plano (0ms de espera al digitar)
+  // Borradores locales instantáneos + Cola de guardado en segundo plano
   const [draftCells, setDraftCells] = useState<Record<string, string>>({});
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
   const mutationQueueRef = useRef<PendingCellMutation[]>([]);
   const isProcessingQueueRef = useRef<boolean>(false);
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Modales de Acciones de Control de Producción
   const [isReportModalOpen, setIsReportModalOpen] = useState<boolean>(false);
@@ -217,6 +262,88 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   } | null>(null);
 
   const linesData = useMemo(() => weekData[selectedDay] || {}, [weekData, selectedDay]);
+
+  const screenshotKey = useMemo(
+    () => `${SCREENSHOT_STORAGE_PREFIX}${selectedFileId || 'active'}_${selectedLine}`,
+    [selectedFileId, selectedLine]
+  );
+
+  // Cargar captura guardada localmente para la línea/semana actual
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(screenshotKey);
+      if (saved) {
+        setPastedScreenshots((prev) => ({ ...prev, [screenshotKey]: saved }));
+      }
+    } catch {
+      // Ignorar
+    }
+  }, [screenshotKey]);
+
+  const saveScreenshotDataUrl = useCallback(
+    (dataUrl: string) => {
+      setPastedScreenshots((prev) => ({ ...prev, [screenshotKey]: dataUrl }));
+      try {
+        localStorage.setItem(screenshotKey, dataUrl);
+      } catch {
+        setNotification({
+          type: 'error',
+          text: 'La imagen es muy pesada para guardarla en caché local, pero se muestra en pantalla.',
+        });
+      }
+    },
+    [screenshotKey]
+  );
+
+  const handleClearScreenshot = () => {
+    setPastedScreenshots((prev) => {
+      const next = { ...prev };
+      delete next[screenshotKey];
+      return next;
+    });
+    try {
+      localStorage.removeItem(screenshotKey);
+    } catch {
+      // Ignorar
+    }
+  };
+
+  const handlePasteScreenshot = (e: React.ClipboardEvent) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].type.indexOf('image') !== -1) {
+        const file = items[i].getAsFile();
+        if (!file) continue;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          if (typeof ev.target?.result === 'string') {
+            saveScreenshotDataUrl(ev.target.result);
+            setNotification({
+              type: 'success',
+              text: `Captura pegada en la Hoja del Supervisor (${SUPERVISOR_TAB_BY_LINE[selectedLine]}).`,
+            });
+          }
+        };
+        reader.readAsDataURL(file);
+        e.preventDefault();
+        break;
+      }
+    }
+  };
+
+  const handleFileUploadScreenshot = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      if (typeof ev.target?.result === 'string') {
+        saveScreenshotDataUrl(ev.target.result);
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
 
   const loadBootstrap = useCallback(async (targetFileId = '') => {
     try {
@@ -261,6 +388,34 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     }
   }, []);
 
+  // Carga el bloque A1:Q36 de la Hoja del Supervisor correspondiente a la línea seleccionada
+  const loadSupervisorSheet = useCallback(async (line: LineaProduccion, fileId: string) => {
+    setLoadingSupervisor(true);
+    try {
+      const res = await callCuadreMGAS({
+        action: 'GET_SUPERVISOR_SHEET',
+        line,
+        fileId,
+      });
+      if (res && res.success) {
+        setSupervisorSheet({
+          sheetName: res.sheetName || SUPERVISOR_TAB_BY_LINE[line],
+          values: res.values || [],
+          backgrounds: res.backgrounds || [],
+          fontColors: res.fontColors || [],
+          fontWeights: res.fontWeights || [],
+          merged: res.merged || [],
+        });
+      } else {
+        setSupervisorSheet(null);
+      }
+    } catch {
+      setSupervisorSheet(null);
+    } finally {
+      setLoadingSupervisor(false);
+    }
+  }, []);
+
   const loadSummaryTab = useCallback(async (sheetName: string, fileId: string) => {
     setLoadingSummary(true);
     try {
@@ -298,6 +453,12 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   }, [activeView, selectedFileId, loadWeekData, loadSummaryTab]);
 
   useEffect(() => {
+    if (activeView === 'DIAS_LINEAS') {
+      loadSupervisorSheet(selectedLine, selectedFileId);
+    }
+  }, [activeView, selectedLine, selectedFileId, loadSupervisorSheet]);
+
+  useEffect(() => {
     setSelectedRowNumbers([]);
     setConfirmClearAllArmed(false);
   }, [selectedDay, selectedLine]);
@@ -308,7 +469,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     return () => clearTimeout(timer);
   }, [confirmClearAllArmed]);
 
-  // Procesador secuencial en segundo plano para enviar cambios a Google Sheets sin bloquear el teclado
+  // Procesador secuencial en segundo plano para enviar cambios a Google Sheets
   const processMutationQueue = useCallback(async () => {
     if (isProcessingQueueRef.current) return;
     isProcessingQueueRef.current = true;
@@ -355,6 +516,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             };
           });
           setLastSync(new Date().toLocaleTimeString());
+          loadSupervisorSheet(task.line, task.fileId);
         } else if (res?.error) {
           setNotification({ type: 'error', text: res.error });
         }
@@ -368,9 +530,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
     isProcessingQueueRef.current = false;
     setPendingSyncCount(0);
-  }, []);
+  }, [loadSupervisorSheet]);
 
-  // Confirmar cambio de una celda (Actualización optimista inmediata + Encolado)
+  // Confirmar cambio de una celda
   const commitCellChange = useCallback(
     (
       row: CuadreLineRow,
@@ -390,7 +552,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         if (numNew === row.reportado && !(cleanVal === '' && row.reportado !== 0)) return;
       }
 
-      // 1. Actualizar estado local de la semana instantáneamente (0 ms)
       setWeekData((prev) => {
         const dayBlocks = prev[selectedDay] || {};
         const currentBlock = dayBlocks[targetLine];
@@ -438,7 +599,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         };
       });
 
-      // 2. Encolar actualización hacia Google Sheets
       mutationQueueRef.current = mutationQueueRef.current.filter(
         (m) =>
           !(
@@ -463,7 +623,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     [isReadOnlyBackup, selectedLine, selectedDay, selectedFileId, processMutationQueue]
   );
 
-  // Enfocar el siguiente campo al presionar Enter (Orden -> Reportado -> Comentario -> Orden fila siguiente)
+  // Enfocar el siguiente campo al presionar Enter
   const focusNextField = (
     rowIndex: number,
     currentField: 'orden' | 'reportado' | 'comentario',
@@ -497,7 +657,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     }
   };
 
-  // Insertar 1 o N filas ARRIBA o ABAJO de la fila seleccionada
+  // Insertar 1 o N filas ARRIBA o ABAJO
   const handleInsertRows = async (
     anchorRowNumber: number,
     position: 'above' | 'below',
@@ -546,7 +706,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     }
   };
 
-  // Eliminar 1 o varias filas del módulo activo
+  // Eliminar 1 o varias filas
   const handleDeleteRows = async (rowsToRemove: number[]) => {
     if (isReadOnlyBackup || isRowActionLoading || rowsToRemove.length === 0) return;
     setIsRowActionLoading(true);
@@ -583,7 +743,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     }
   };
 
-  // Borrar TODO el contenido de la línea activa con 1 solo clic (con confirmación rápida de 2do clic)
+  // Borrar TODO el contenido de la línea activa con 1 solo clic
   const handleClearAllInLine = async () => {
     if (isReadOnlyBackup || isRowActionLoading) return;
     const block = linesData[selectedLine];
@@ -618,7 +778,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     );
   };
 
-  // Ejecutar envío de reporte (Neón / Clásico)
+  // Ejecutar envío de reporte
   const handleSendReport = async () => {
     setSendingReport(true);
     setNotification(null);
@@ -644,7 +804,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     }
   };
 
-  // Ejecutar Reiniciar Semana (Crea backup en Drive y restaura FORMATO 7.1)
+  // Ejecutar Reiniciar Semana
   const handleRestartWeek = async () => {
     setRestartingWeek(true);
     setNotification(null);
@@ -707,7 +867,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     try {
       const res = await callCuadreMGAS({
         action: 'GET_PDF_URL',
-        sheetName: selectedLine,
+        sheetName: SUPERVISOR_TAB_BY_LINE[selectedLine] || selectedLine,
       });
       if (res && res.success && res.url) {
         window.open(res.url, '_blank', 'noopener,noreferrer');
@@ -723,7 +883,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   };
 
   // =========================================================================
-  // VALIDACIÓN SEMANAL DE PO REPETIDOS (INCLUYE EXCEPCIÓN TEAM SPIRIT / TS)
+  // VALIDACIÓN SEMANAL DE PO REPETIDOS + DISCREPANCIA DE LÍNEA (REPORTADO VS CAPTURADO)
   // =========================================================================
   const weeklyValidation = useMemo(() => {
     const poMap = new Map<
@@ -811,7 +971,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       });
 
       const isSameDayDuplicateInActiveDay = (countByDay.get(selectedDay) || 0) > 1;
-
       const isOverPide =
         !entry.isTeamSpirit && entry.maxPide > 0 && entry.totalReportadoWeek > entry.maxPide;
       const excessAmount = isOverPide ? entry.totalReportadoWeek - entry.maxPide : 0;
@@ -843,20 +1002,48 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       }
     });
 
+    // Detectar discrepancias de módulo en el día activo (ej. reportado en CUSTOM pero capturado en SP1)
+    const moduleMismatchAlerts: ModuleMismatchAlert[] = [];
     const alertCountByLine: Record<string, number> = {};
+
     for (const lineKey of LINEAS_PRODUCCION) {
       let count = 0;
       const blk = linesData[lineKey];
       if (blk) {
         for (const r of blk.rows) {
           const ordenKey = `${selectedDay}_${lineKey}_${r.rowNumber}_orden`;
+          const repKey = `${selectedDay}_${lineKey}_${r.rowNumber}_reportado`;
           const effectiveOrden = (
             draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
           )
             .trim()
             .toUpperCase();
+          const effectiveRep =
+            draftCells[repKey] !== undefined
+              ? parseFloat(draftCells[repKey]) || 0
+              : Number(r.reportado) || 0;
+
           const st = effectiveOrden ? statusByPO.get(effectiveOrden) : undefined;
-          if (st && (st.isSameDayDuplicateInActiveDay || st.isOverPide)) {
+          const hasDupOrExcess = Boolean(
+            st && (st.isSameDayDuplicateInActiveDay || st.isOverPide)
+          );
+
+          const capturedNorm = r.capturadoEn ? normalizeModuleCode(r.capturadoEn) : '';
+          const hasModuleMismatch = Boolean(
+            effectiveOrden && capturedNorm && capturedNorm !== lineKey
+          );
+
+          if (hasModuleMismatch) {
+            moduleMismatchAlerts.push({
+              po: effectiveOrden,
+              rowNumber: r.rowNumber,
+              reportedIn: lineKey,
+              capturedIn: r.capturadoEn.trim(),
+              reportado: effectiveRep,
+            });
+          }
+
+          if (hasDupOrExcess || hasModuleMismatch) {
             count++;
           }
         }
@@ -867,6 +1054,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     return {
       statusByPO,
       activeDayAlerts,
+      moduleMismatchAlerts,
       alertCountByLine,
     };
   }, [weekData, linesData, draftCells, selectedDay]);
@@ -957,6 +1145,78 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       ? selectedRowNumbers[selectedRowNumbers.length - 1]
       : insertAnchorRow;
 
+  // Renderizado fiel de la Hoja del Supervisor (rango A1:Q36)
+  const supervisorTableRender = useMemo(() => {
+    if (!supervisorSheet || supervisorSheet.values.length === 0) return null;
+
+    const { values, backgrounds, fontColors, fontWeights, merged } = supervisorSheet;
+    const skipCells = new Set<string>();
+    const spanMap = new Map<string, { rowSpan: number; colSpan: number }>();
+
+    for (const m of merged) {
+      const r0 = m.row - 1;
+      const c0 = m.col - 1;
+      spanMap.set(`${r0}_${c0}`, { rowSpan: m.numRows, colSpan: m.numCols });
+      for (let rr = r0; rr < r0 + m.numRows; rr++) {
+        for (let cc = c0; cc < c0 + m.numCols; cc++) {
+          if (rr !== r0 || cc !== c0) {
+            skipCells.add(`${rr}_${cc}`);
+          }
+        }
+      }
+    }
+
+    return values.map((rowVals, rIdx) => {
+      // Omitir filas completamente vacías al final del bloque A1:Q36
+      const rowHasText = rowVals.some((v) => String(v || '').trim() !== '');
+      const rowHasFill = (backgrounds[rIdx] || []).some(
+        (bg) => bg && bg.toLowerCase() !== '#ffffff'
+      );
+      if (!rowHasText && !rowHasFill && rIdx > 25) return null;
+
+      return (
+        <tr key={rIdx}>
+          {rowVals.map((val, cIdx) => {
+            const key = `${rIdx}_${cIdx}`;
+            if (skipCells.has(key)) return null;
+            const span = spanMap.get(key);
+            const rawBg = (backgrounds[rIdx]?.[cIdx] || '#ffffff').toLowerCase();
+            const rawFg = (fontColors[rIdx]?.[cIdx] || '#000000').toLowerCase();
+            const isBold = fontWeights[rIdx]?.[cIdx] === 'bold';
+
+            // Adaptar celdas blancas por defecto al modo oscuro legible manteniendo los colores reales de énfasis
+            const isDefaultWhite = rawBg === '#ffffff';
+            const cellStyle: React.CSSProperties = isDefaultWhite
+              ? {
+                  backgroundColor: '#0d1017',
+                  color: '#e5e7eb',
+                  fontWeight: isBold ? 800 : 500,
+                }
+              : {
+                  backgroundColor: rawBg,
+                  color: rawFg,
+                  fontWeight: isBold ? 800 : 600,
+                };
+
+            return (
+              <td
+                key={cIdx}
+                rowSpan={span?.rowSpan}
+                colSpan={span?.colSpan}
+                style={cellStyle}
+                className="border border-white/15 px-2 py-1 text-center font-mono text-[11px] whitespace-nowrap"
+              >
+                {val}
+              </td>
+            );
+          })}
+        </tr>
+      );
+    });
+  }, [supervisorSheet]);
+
+  const activeScreenshotUrl = pastedScreenshots[screenshotKey] || '';
+
   return (
     <div className="space-y-4 pb-12">
       {/* Encabezado Principal + Herramientas de Control de Producción */}
@@ -993,7 +1253,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             </div>
           </div>
 
-          {/* Botones de Acción (conectados directo al Apps Script) */}
+          {/* Botones de Acción */}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -1029,16 +1289,21 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
             <button
               type="button"
-              onClick={() =>
-                activeView === 'DIAS_LINEAS'
-                  ? loadWeekData(selectedFileId, false)
-                  : loadSummaryTab(activeView, selectedFileId)
-              }
+              onClick={() => {
+                if (activeView === 'DIAS_LINEAS') {
+                  loadWeekData(selectedFileId, false);
+                  loadSupervisorSheet(selectedLine, selectedFileId);
+                } else {
+                  loadSummaryTab(activeView, selectedFileId);
+                }
+              }}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 font-bold text-xs border border-white/10 transition-all cursor-pointer"
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${
-                  loadingDay || loadingSummary ? 'animate-spin text-[#00f2fe]' : ''
+                  loadingDay || loadingSummary || loadingSupervisor
+                    ? 'animate-spin text-[#00f2fe]'
+                    : ''
                 }`}
               />
               <span>Actualizar</span>
@@ -1056,7 +1321,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           </div>
         </div>
 
-        {/* Barra Dinámica de Semanas Cerradas (Backups generados al reiniciar semana) */}
+        {/* Barra Dinámica de Semanas Cerradas */}
         <div className="pt-2.5 border-t border-white/10 flex flex-wrap items-center gap-2">
           <div className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase text-gray-400 mr-1">
             <History className="w-3.5 h-3.5 text-[#00f2fe]" />
@@ -1199,6 +1464,34 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             </div>
           )}
 
+          {/* Alerta Ámbar Detallada: PO Reportado en una línea pero Capturado en otra (ej. CUSTOM vs SP1) */}
+          {weeklyValidation.moduleMismatchAlerts.length > 0 && (
+            <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-400/60 text-amber-100 text-xs space-y-2 shadow-[0_0_20px_rgba(245,158,11,0.15)]">
+              <div className="flex items-center gap-2 font-black uppercase text-amber-300">
+                <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
+                <span>¡Diferencia de Módulo en {selectedDay} — Revisar y Corregir!</span>
+              </div>
+
+              <div className="space-y-1.5 pl-7">
+                {weeklyValidation.moduleMismatchAlerts.map((m, idx) => (
+                  <div
+                    key={`${m.po}_${m.reportedIn}_${m.rowNumber}_${idx}`}
+                    className="flex flex-wrap items-center gap-2 bg-amber-950/60 px-2.5 py-1.5 rounded-xl border border-amber-500/40"
+                  >
+                    <span className="font-mono font-black text-black bg-amber-400 px-2 py-0.5 rounded">
+                      {m.po}
+                    </span>
+                    <span>
+                      Reportado en <strong className="text-[#00f2fe]">{m.reportedIn}</strong> (Fila{' '}
+                      <strong>#{m.rowNumber}</strong>, {m.reportado} pcs), pero figura capturado en{' '}
+                      <strong className="text-amber-300">{m.capturedIn}</strong>.
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* KPIs Consolidados del Día Seleccionado */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-[#12161f] border border-white/10 rounded-2xl p-3.5">
@@ -1243,7 +1536,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             </div>
           </div>
 
-          {/* Selector de Día + Buscador Global en Todos los Módulos + Herramientas de Filas */}
+          {/* Selector de Día + Buscador Global + Tabla de Captura */}
           <div className="bg-[#12161f] border border-white/10 rounded-2xl p-4 space-y-3 shadow-lg">
             <div className="flex flex-wrap items-center justify-between gap-3">
               {/* Pestañas de Días */}
@@ -1264,7 +1557,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 ))}
               </div>
 
-              {/* Buscador Global en Todos los Módulos + Mostrar filas vacías + PDF */}
+              {/* Buscador Global + Mostrar filas vacías + PDF */}
               <div className="flex flex-wrap items-center gap-2">
                 {!isGlobalSearchActive && (
                   <label className="inline-flex items-center gap-1.5 text-xs text-gray-300 font-bold cursor-pointer bg-[#0d1017] px-3 py-1.5 rounded-xl border border-white/10">
@@ -1351,10 +1644,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                         </span>
                         {lineAlertCount > 0 && (
                           <span
-                            title={`${lineAlertCount} fila(s) con error de repetición o exceso`}
+                            title={`${lineAlertCount} fila(s) por revisar`}
                             className="px-1.5 py-0.5 rounded bg-rose-600 text-white font-mono text-[9px] font-black"
                           >
-                            {lineAlertCount} ERR
+                            {lineAlertCount} REV
                           </span>
                         )}
                       </button>
@@ -1362,7 +1655,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                   })}
                 </div>
 
-                {/* Barra de Gestión de Filas (Insertar Arriba o Abajo / Eliminar seleccionadas / Borrar Todo 1-Click) */}
+                {/* Barra de Gestión de Filas */}
                 {!isReadOnlyBackup && (
                   <div className="flex flex-wrap items-center gap-2 bg-[#0d1017] px-3 py-1.5 rounded-xl border border-white/10">
                     <span className="text-[10px] font-bold uppercase text-gray-400">Insertar</span>
@@ -1424,7 +1717,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                       </button>
                     )}
 
-                    {/* Botón Borrar Todo en 1 Click (con confirmación segura en el mismo botón) */}
                     <button
                       type="button"
                       disabled={isRowActionLoading}
@@ -1463,7 +1755,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             )}
 
             {/* Tabla Rápida Tipo Hoja de Cálculo */}
-            <div className="overflow-x-auto max-h-[62vh] custom-scrollbar border border-white/10 rounded-xl">
+            <div className="overflow-x-auto max-h-[55vh] custom-scrollbar border border-white/10 rounded-xl">
               {loadingDay ? (
                 <div className="py-16 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
                   <RefreshCw className="w-4 h-4 animate-spin text-[#00f2fe]" />
@@ -1549,6 +1841,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                           normalizedOrden && !isRowTS && Number(row.pide) === 0
                         );
 
+                        const capturedNorm = row.capturadoEn
+                          ? normalizeModuleCode(row.capturadoEn)
+                          : '';
+                        const hasModuleMismatch = Boolean(
+                          normalizedOrden && capturedNorm && capturedNorm !== rowModule
+                        );
+
                         const hasRedAlert = Boolean(
                           poStatus && (poStatus.isSameDayDuplicateInActiveDay || poStatus.isOverPide)
                         );
@@ -1558,6 +1857,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
                         const cuadraOk =
                           !hasRedAlert &&
+                          !hasModuleMismatch &&
                           !missingInContractsDb &&
                           row.reportado > 0 &&
                           row.reportado === row.capturado;
@@ -1570,6 +1870,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                             className={`transition-colors ${
                               hasRedAlert
                                 ? 'bg-rose-500/20 hover:bg-rose-500/25 border-l-4 border-l-rose-500'
+                                : hasModuleMismatch
+                                ? 'bg-amber-500/15 hover:bg-amber-500/20 border-l-4 border-l-amber-400'
                                 : isRowSelected
                                 ? 'bg-amber-500/15'
                                 : cuadraOk
@@ -1590,7 +1892,11 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
                             <td
                               className={`py-1.5 px-2.5 text-center font-mono ${
-                                hasRedAlert ? 'text-rose-300 font-black' : 'text-gray-500'
+                                hasRedAlert
+                                  ? 'text-rose-300 font-black'
+                                  : hasModuleMismatch
+                                  ? 'text-amber-300 font-black'
+                                  : 'text-gray-500'
                               }`}
                             >
                               #{row.rowNumber}
@@ -1606,15 +1912,25 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                             {/* DÓNDE SE CAPTURÓ (RESULTADO REAL DE LA FÓRMULA PO_NS) */}
                             <td className="py-1.5 px-3 font-mono font-bold">
                               {row.capturadoEn ? (
-                                <span
-                                  className={`px-2 py-0.5 rounded text-[10px] font-black ${
-                                    row.capturadoEn !== rowModule
-                                      ? 'bg-amber-500/20 border border-amber-400/50 text-amber-300'
-                                      : 'bg-emerald-500/15 border border-emerald-500/35 text-emerald-300'
-                                  }`}
-                                >
-                                  {row.capturadoEn}
-                                </span>
+                                <div className="inline-flex items-center gap-1.5">
+                                  <span
+                                    className={`px-2 py-0.5 rounded text-[10px] font-black ${
+                                      hasModuleMismatch
+                                        ? 'bg-amber-500 text-black'
+                                        : 'bg-emerald-500/15 border border-emerald-500/35 text-emerald-300'
+                                    }`}
+                                  >
+                                    {row.capturadoEn}
+                                  </span>
+                                  {hasModuleMismatch && (
+                                    <span
+                                      title={`Reportado en ${rowModule} pero capturado en ${row.capturadoEn}`}
+                                      className="text-[9px] font-black uppercase text-amber-300 whitespace-nowrap"
+                                    >
+                                      ⚠ Revisar módulo
+                                    </span>
+                                  )}
+                                </div>
                               ) : normalizedOrden ? (
                                 <span className="text-[10px] text-gray-500 italic">
                                   Sin captura PO_NS
@@ -1624,7 +1940,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                               )}
                             </td>
 
-                            {/* COLUMNA B: ORDEN + BADGE DE TEAM SPIRIT / EXCESO / PARCIAL VÁLIDA */}
+                            {/* COLUMNA B: ORDEN */}
                             <td className="py-1.5 px-3 font-mono font-bold">
                               <div className="inline-flex items-center gap-2">
                                 <input
@@ -1664,6 +1980,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                                   className={`w-32 px-2.5 py-1 rounded-lg border font-mono font-bold uppercase placeholder-gray-600 outline-none transition-colors disabled:opacity-60 ${
                                     hasRedAlert
                                       ? 'bg-rose-950/80 border-rose-500 text-rose-200 focus:border-rose-400 shadow-[0_0_10px_rgba(244,63,94,0.35)]'
+                                      : hasModuleMismatch
+                                      ? 'bg-amber-950/60 border-amber-400 text-amber-200 focus:border-amber-300'
                                       : 'bg-[#0d1017]/80 border-white/10 focus:border-[#00f2fe] focus:bg-[#0d1017] text-[#00f2fe]'
                                   }`}
                                 />
@@ -1826,7 +2144,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                               />
                             </td>
 
-                            {/* ACCIONES POR FILA (INSERTAR ARRIBA / INSERTAR ABAJO / ELIMINAR FILA) */}
+                            {/* ACCIONES POR FILA */}
                             {!isGlobalSearchActive && !isReadOnlyBackup && (
                               <td className="py-1.5 px-2 text-center">
                                 <div className="inline-flex items-center gap-1">
@@ -1868,6 +2186,120 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                     )}
                   </tbody>
                 </table>
+              )}
+            </div>
+          </div>
+
+          {/* SECCIÓN DEBAJO DEL REPORTE: HOJA DEL SUPERVISOR (A1:Q36) + PEGAR CAPTURA DE PANTALLA */}
+          <div className="bg-[#12161f] border border-[#00f2fe]/25 rounded-2xl p-4 shadow-lg space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+              <div className="flex items-center gap-2">
+                <FileSpreadsheet className="w-4 h-4 text-[#00f2fe]" />
+                <h3 className="text-xs md:text-sm font-black uppercase text-white tracking-wide">
+                  Hoja del Supervisor •{' '}
+                  <span className="text-[#00f2fe]">
+                    {supervisorSheet?.sheetName || SUPERVISOR_TAB_BY_LINE[selectedLine]}
+                  </span>{' '}
+                  <span className="text-gray-400 font-mono text-[11px]">(Rango A1:Q36)</span>
+                </h3>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => loadSupervisorSheet(selectedLine, selectedFileId)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 text-xs font-bold border border-white/10 cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${
+                    loadingSupervisor ? 'animate-spin text-[#00f2fe]' : ''
+                  }`}
+                />
+                <span>Refrescar Hoja Supervisor</span>
+              </button>
+            </div>
+
+            {/* Tabla fiel de A1:Q36 de la Hoja del Supervisor */}
+            <div className="overflow-x-auto border border-white/15 rounded-xl bg-[#0d1017]">
+              {loadingSupervisor ? (
+                <div className="py-12 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
+                  <RefreshCw className="w-4 h-4 animate-spin text-[#00f2fe]" />
+                  <span>
+                    Cargando hoja del supervisor ({SUPERVISOR_TAB_BY_LINE[selectedLine]})...
+                  </span>
+                </div>
+              ) : supervisorTableRender ? (
+                <table className="w-full border-collapse">
+                  <tbody>{supervisorTableRender}</tbody>
+                </table>
+              ) : (
+                <div className="py-10 text-center text-xs text-gray-500">
+                  No se pudo cargar el rango A1:Q36 de {SUPERVISOR_TAB_BY_LINE[selectedLine]}.
+                </div>
+              )}
+            </div>
+
+            {/* ZONA DEBAJO PARA PEGAR LA CAPTURA DE PANTALLA DEL REPORTE (Ctrl + V) */}
+            <div
+              tabIndex={0}
+              onPaste={handlePasteScreenshot}
+              className="rounded-2xl border-2 border-dashed border-[#00f2fe]/40 hover:border-[#00f2fe] focus:border-[#39ff14] bg-[#0d1017] p-4 transition-colors outline-none space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-black uppercase text-[#00f2fe]">
+                  <ClipboardPaste className="w-4 h-4" />
+                  <span>
+                    Captura de Pantalla del Supervisor (
+                    {SUPERVISOR_TAB_BY_LINE[selectedLine]}) — Haz clic aquí y presiona Ctrl + V
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleFileUploadScreenshot}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-gray-200 border border-white/10 text-xs font-bold cursor-pointer"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5 text-[#00f2fe]" />
+                    <span>Subir Imagen</span>
+                  </button>
+
+                  {activeScreenshotUrl && (
+                    <button
+                      type="button"
+                      onClick={handleClearScreenshot}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40 text-xs font-bold cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Quitar Captura</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {activeScreenshotUrl ? (
+                <div className="rounded-xl overflow-hidden border border-white/15 bg-white p-2 flex justify-center">
+                  <img
+                    src={activeScreenshotUrl}
+                    alt={`Captura de pantalla ${SUPERVISOR_TAB_BY_LINE[selectedLine]}`}
+                    className="max-h-[420px] w-auto object-contain"
+                  />
+                </div>
+              ) : (
+                <div className="py-8 text-center text-xs text-gray-400">
+                  Haz clic dentro de este recuadro y presiona{' '}
+                  <kbd className="px-2 py-0.5 rounded bg-white/10 text-white font-mono">
+                    Ctrl + V
+                  </kbd>{' '}
+                  para pegar aquí la captura de Código Dept./Módulo (igual que debajo de la fila 25 en
+                  la hoja).
+                </div>
               )}
             </div>
           </div>
@@ -1933,7 +2365,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         </div>
       )}
 
-      {/* Modal Enviar Reporte (Neón / Clásico + Nota Aclaratoria) */}
+      {/* Modal Enviar Reporte */}
       {isReportModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
           <div className="bg-[#12161f] border border-[#00f2fe]/45 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
