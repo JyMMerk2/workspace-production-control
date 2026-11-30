@@ -8,6 +8,40 @@ const BASE_MAJOR = 4;
 const BASE_MINOR = 2;
 const BASE_PATCH = 0;
 
+// Detecta automáticamente si el commit crea una vista/módulo nuevo aunque se suba desde GitHub Web
+function isMinorFeatureCommit(commitMsg: string): boolean {
+  const msg = commitMsg.toLowerCase();
+
+  // 1. Prefijos explícitos
+  if (
+    msg.startsWith('feat:') ||
+    msg.startsWith('feat(') ||
+    msg.startsWith('nuevo:') ||
+    msg.startsWith('module:') ||
+    msg.startsWith('modulo:')
+  ) {
+    return true;
+  }
+
+  // 2. Mensajes automáticos de GitHub Web al crear una nueva vista (*View.tsx)
+  if (/^create\s+.*view\.tsx$/i.test(commitMsg.trim())) {
+    return true;
+  }
+
+  // 3. Palabras clave de nuevos módulos operativos
+  if (
+    msg.includes('nuevo modulo') ||
+    msg.includes('nuevo módulo') ||
+    msg.includes('vista nativa') ||
+    msg.includes('módulo nativo') ||
+    msg.includes('modulo nativo')
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 export function useAppVersion(): string {
   const [version, setVersion] = useState<string>(() => {
     try {
@@ -39,19 +73,13 @@ export function useAppVersion(): string {
         let patch = BASE_PATCH;
 
         for (const entry of chronological) {
-          const msg: string = (entry?.commit?.message || '').split('\n')[0].trim().toLowerCase();
-          if (!msg) continue;
+          const firstLine: string = (entry?.commit?.message || '').split('\n')[0].trim();
+          if (!firstLine) continue;
 
-          // Si el commit inicia con feat:, nuevo: o module:, sube versión MENOR (ej. v4.3.0)
-          if (
-            msg.startsWith('feat:') ||
-            msg.startsWith('nuevo:') ||
-            msg.startsWith('module:')
-          ) {
+          if (isMinorFeatureCommit(firstLine)) {
             minor += 1;
             patch = 0;
           } else {
-            // Cualquier otro cambio sube versión PARCHE (ej. v4.2.1, v4.2.2)
             patch += 1;
           }
         }
