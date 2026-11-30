@@ -2454,7 +2454,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const previewDif = previewNewsoft - (parseFloat(newNs) || 0);
 
   return (
-    <div className="space-y-4 pb-12">
+    <div className="space-y-4 pb-24">
       {/* Barra Superior con Controles */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-[#12161f] p-4 rounded-2xl border border-white/10 shadow-lg">
         <div className="flex items-center gap-2.5">
@@ -2587,9 +2587,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         )}
       </div>
 
-      {/* Barra Flotante Fija (Sticky) con Todas las Píldoras Activas del Equipo — Siempre Visible debajo del Header Principal */}
+      {/* Barra Flotante Fija Abajo (Fixed Bottom) con Todas las Píldoras Activas del Equipo — Siempre Visible en Cualquier Monitor */}
       {parsedLotesActivos.length > 0 && (
-        <div className="sticky top-[84px] z-40 bg-[#0d1017]/95 backdrop-blur-md border border-cyan-500/35 rounded-2xl px-3.5 py-2.5 shadow-[0_8px_25px_rgba(0,0,0,0.65)] flex flex-wrap items-center gap-2">
+        <div className="fixed bottom-4 left-4 right-4 lg:left-72 z-40 bg-[#0d1017]/95 backdrop-blur-md border border-cyan-500/45 rounded-2xl px-3.5 py-2.5 shadow-[0_-8px_30px_rgba(0,0,0,0.85)] flex flex-wrap items-center gap-2 max-w-[1600px] mx-auto">
           <div className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase text-[#00f2fe] pr-1">
             <Users className="w-3.5 h-3.5" />
             <span>En Proceso ({parsedLotesActivos.length}):</span>
