@@ -323,6 +323,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     [selectedFileId, selectedLine]
   );
 
+  const activeFaltaAlmacenStr = faltaAlmacenByLine[almacenKey] ?? '';
+  const activeFaltaAlmacenNum = parseFloat(activeFaltaAlmacenStr) || 0;
+
   useEffect(() => {
     try {
       const saved = localStorage.getItem(screenshotKey);
@@ -356,7 +359,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           value: clean === '' ? '0' : clean,
         });
       } catch {
-        // Silencioso si el script aún no se re-implementa
+        // Silencioso
       }
     },
     [almacenKey, isReadOnlyBackup, selectedFileId, selectedLine]
@@ -470,41 +473,47 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     }
   }, []);
 
-  const loadSupervisorSheet = useCallback(async (line: LineaProduccion, fileId: string) => {
-    setLoadingSupervisor(true);
-    try {
-      const res = await callCuadreMGAS({
-        action: 'GET_SUPERVISOR_SHEET',
-        line,
-        fileId,
-      });
-      if (res && res.success) {
-        setSupervisorSheet({
-          sheetName: res.sheetName || SUPERVISOR_TAB_BY_LINE[line],
-          faltaAlmacen: Number(res.faltaAlmacen) || 0,
-          values: res.values || [],
-          backgrounds: res.backgrounds || [],
-          fontColors: res.fontColors || [],
-          fontWeights: res.fontWeights || [],
-          merged: res.merged || [],
+  const loadSupervisorSheet = useCallback(
+    async (line: LineaProduccion, fileId: string, silent = false) => {
+      if (!silent) setLoadingSupervisor(true);
+      try {
+        const res = await callCuadreMGAS({
+          action: 'GET_SUPERVISOR_SHEET',
+          line,
+          fileId,
         });
-        if (res.faltaAlmacen !== undefined) {
-          const key = `${ALMACEN_STORAGE_PREFIX}${fileId || 'active'}_${line}`;
-          setFaltaAlmacenByLine((prev) => ({
-            ...prev,
-            [key]: res.faltaAlmacen ? String(res.faltaAlmacen) : '',
-          }));
+        if (res && res.success) {
+          setSupervisorSheet({
+            sheetName: res.sheetName || SUPERVISOR_TAB_BY_LINE[line],
+            faltaAlmacen: Number(res.faltaAlmacen) || 0,
+            values: res.values || [],
+            backgrounds: res.backgrounds || [],
+            fontColors: res.fontColors || [],
+            fontWeights: res.fontWeights || [],
+            merged: res.merged || [],
+          });
+          if (res.faltaAlmacen !== undefined) {
+            const key = `${ALMACEN_STORAGE_PREFIX}${fileId || 'active'}_${line}`;
+            setFaltaAlmacenByLine((prev) => {
+              if (prev[key] !== undefined && prev[key] !== '') return prev;
+              return {
+                ...prev,
+                [key]: res.faltaAlmacen ? String(res.faltaAlmacen) : '',
+              };
+            });
+          }
+          if (!silent) setHiddenOrderIds({});
+        } else if (!silent) {
+          setSupervisorSheet(null);
         }
-        setHiddenOrderIds({});
-      } else {
-        setSupervisorSheet(null);
+      } catch {
+        if (!silent) setSupervisorSheet(null);
+      } finally {
+        if (!silent) setLoadingSupervisor(false);
       }
-    } catch {
-      setSupervisorSheet(null);
-    } finally {
-      setLoadingSupervisor(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   const loadSummaryTab = useCallback(async (sheetName: string, fileId: string) => {
     setLoadingSummary(true);
@@ -545,7 +554,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
   useEffect(() => {
     if (activeView === 'DIAS_LINEAS') {
-      loadSupervisorSheet(selectedLine, selectedFileId);
+      loadSupervisorSheet(selectedLine, selectedFileId, false);
     }
   }, [activeView, selectedLine, selectedFileId, loadSupervisorSheet]);
 
@@ -607,7 +616,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             };
           });
           setLastSync(new Date().toLocaleTimeString());
-          loadSupervisorSheet(task.line, task.fileId);
+          loadSupervisorSheet(task.line, task.fileId, true);
         } else if (res?.error) {
           setNotification({ type: 'error', text: res.error });
         }
@@ -777,7 +786,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         setDraftCells({});
         setSelectedRowNumbers([]);
         setLastSync(new Date().toLocaleTimeString());
-        loadSupervisorSheet(selectedLine, selectedFileId);
+        loadSupervisorSheet(selectedLine, selectedFileId, true);
         setNotification({
           type: 'success',
           text: `Se insertaron ${countToInsert} fila(s) ${
@@ -817,7 +826,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         setDraftCells({});
         setSelectedRowNumbers([]);
         setLastSync(new Date().toLocaleTimeString());
-        loadSupervisorSheet(selectedLine, selectedFileId);
+        loadSupervisorSheet(selectedLine, selectedFileId, true);
         setNotification({
           type: 'success',
           text: `Se eliminaron ${rowsToRemove.length} fila(s) en ${selectedLine} (${selectedDay}).`,
@@ -1033,8 +1042,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       };
     });
 
+    // Réplica exacta de P10 = SUMA(D10,F10,H10,J10,L10,N10) + R10 (Falta por Almacén)
     const prodTotalSup = supervisorDayPairs.reduce((acc, d) => acc + d.sup, 0);
-    const prodTotalNs = supervisorDayPairs.reduce((acc, d) => acc + d.ns, 0);
+    const prodTotalNsBase = supervisorDayPairs.reduce((acc, d) => acc + d.ns, 0);
+    const prodTotalNs = prodTotalNsBase + activeFaltaAlmacenNum;
     const diferencia = prodTotalNs - prodTotalSup;
 
     const kpiBanner = (vals[13]?.[0] || '').trim();
@@ -1057,8 +1068,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
       const contractUpper = contrato.toUpperCase();
       const qtyNum = parseFloat(shippingQty.replace(/,/g, '')) || 0;
+      const edNum = parseFloat(ed.replace(/,/g, '')) || 0;
 
-      // Si tenemos datos cargados en weekData, recalculamos REPORTADO y PC al instante
       const hasWeekLoaded = Object.keys(weekData).length > 0;
       const liveRepNum = liveReportedByContract.get(contractUpper) || 0;
       const effectiveRepStr = hasWeekLoaded
@@ -1067,7 +1078,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
       let effectivePcNum = parseFloat(pcRawSheet.replace(/,/g, ''));
       if (hasWeekLoaded && qtyNum > 0) {
-        effectivePcNum = Math.max(0, qtyNum - liveRepNum);
+        effectivePcNum = Math.max(0, qtyNum - liveRepNum - edNum);
       }
       const effectivePcStr = Number.isNaN(effectivePcNum)
         ? pcRawSheet
@@ -1107,7 +1118,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       kpiBanner,
       orderRows,
     };
-  }, [supervisorSheet, selectedLine, weekData, draftCells]);
+  }, [supervisorSheet, selectedLine, weekData, draftCells, activeFaltaAlmacenNum]);
 
   const visibleSupervisorOrders = useMemo(() => {
     if (!parsedSupervisor) return [];
@@ -1124,8 +1135,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   }, [parsedSupervisor]);
 
   const activeScreenshotUrl = pastedScreenshots[screenshotKey] || '';
-  const activeFaltaAlmacenStr = faltaAlmacenByLine[almacenKey] ?? '';
-  const activeFaltaAlmacenNum = parseFloat(activeFaltaAlmacenStr) || 0;
 
   // =========================================================================
   // IMPRESIÓN NATIVA DIRECTA PARA HOJA DEL SUPERVISOR (INCLUYE FALTA POR ALMACÉN)
@@ -1776,7 +1785,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               onClick={() => {
                 if (activeView === 'DIAS_LINEAS') {
                   loadWeekData(selectedFileId, false);
-                  loadSupervisorSheet(selectedLine, selectedFileId);
+                  loadSupervisorSheet(selectedLine, selectedFileId, false);
                 } else {
                   loadSummaryTab(activeView, selectedFileId);
                 }
@@ -2745,7 +2754,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
                 <button
                   type="button"
-                  onClick={() => loadSupervisorSheet(selectedLine, selectedFileId)}
+                  onClick={() => loadSupervisorSheet(selectedLine, selectedFileId, false)}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 text-xs font-bold border border-white/10 cursor-pointer"
                 >
                   <RefreshCw
@@ -2862,14 +2871,14 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                         >
                           {parsedSupervisor.diferencia}
                         </td>
-                        {/* Celda Editable: Falta por Almacén */}
+                        {/* Celda Editable: Falta por Almacén (suma al instante a Digitada N/S) */}
                         <td className="px-2 py-1.5 bg-orange-500/10">
                           <input
                             type="number"
                             disabled={isReadOnlyBackup}
                             value={activeFaltaAlmacenStr}
                             placeholder="0"
-                            title="Cantidad que no se pudo capturar por falta de proceso de almacén"
+                            title="Cantidad que no se pudo capturar por falta de proceso de almacén (se suma al instante a Digitada N/S)"
                             onChange={(e) => {
                               const val = e.target.value;
                               setFaltaAlmacenByLine((prev) => ({
