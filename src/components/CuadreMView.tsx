@@ -19,9 +19,9 @@ import {
   X,
 } from 'lucide-react';
 
-// Reemplaza por la URL /exec de tu implementación de Apps Script de 7.0 CUADRE M
+// URL /exec de la implementación de Apps Script de 7.0 CUADRE M
 const CUADRE_M_APPS_SCRIPT_URL =
-  'https://script.google.com/macros/s/REEMPLAZAR_CON_TU_DEPLOYMENT_ID/exec';
+  'https://script.google.com/macros/s/AKfycbxEat8pLxn28Jlkq9gHIbw4ilGtXk51St54JuxThXOtA7ZmQ2501rsaQ0LO3vFyWsmI/exec';
 
 const MASTER_CUADRE_M_SHEET_URL =
   'https://docs.google.com/spreadsheets/d/1R1-Cc4moIA6TSBDKP_vjONmO6fA51pNN5eQUSWgsNfo/edit?gid=460242429#gid=460242429';
