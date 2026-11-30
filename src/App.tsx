@@ -11,6 +11,7 @@ import { SheetsView } from './components/SheetsView';
 import { ManualView } from './components/ManualView';
 import { ConfigView } from './components/ConfigView';
 import { TestWipNativoView } from './components/TestWipNativoView';
+import { CuadreMView } from './components/CuadreMView';
 import { WipStocksVendidasView } from './components/WipStocksVendidasView';
 import { InventoryDashboard } from './components/InventoryDashboard';
 import { InventoryDesgloseView } from './components/InventoryDesgloseView';
@@ -479,6 +480,11 @@ export default function App() {
 
             {/* 3. Módulo DEMO */}
             {(activeTab as string) === 'wip-demo' && <TestWipNativoView />}
+
+            {/* 3.1. Módulo Cuadre M (7.0) Nativo */}
+            {(activeTab as string) === 'cuadre-m' && (
+              <CuadreMView authenticatedUser={authenticatedUser} />
+            )}
 
             {/* 4. Planos */}
             {activeTab === 'planos' && <PlanosView />}
