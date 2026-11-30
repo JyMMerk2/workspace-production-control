@@ -15,7 +15,15 @@ interface FeaturesTickerProps {
 const GITHUB_COMMITS_URL =
   'https://api.github.com/repos/JyMMerk2/workspace-production-control/commits?per_page=8';
 
+const TICKER_CACHE_KEY = 'boombah_github_ticker_v4';
+
 const FALLBACK_NOVEDADES: FeatureItem[] = [
+  {
+    tag: 'NUEVO',
+    text: 'Módulo Nativo Cuadre M (7.0) con digitación ultrarrápida y backups semanales',
+    color: 'text-[#00f2fe] border-[#00f2fe]/40 bg-[#00f2fe]/10',
+    date: '30 nov 2026',
+  },
   {
     tag: 'NUEVO',
     text: 'Lotes en Proceso en Vivo con color personal y flechas ▲ / ▼',
@@ -49,7 +57,12 @@ function classifyCommit(message: string, dateIso?: string): FeatureItem {
   let tag = 'ACTUALIZACIÓN';
   let color = 'text-[#00f2fe] border-[#00f2fe]/40 bg-[#00f2fe]/10';
 
-  if (lower.startsWith('add') || lower.startsWith('feat') || lower.startsWith('implement')) {
+  if (
+    lower.startsWith('add') ||
+    lower.startsWith('feat') ||
+    lower.startsWith('implement') ||
+    lower.startsWith('create ')
+  ) {
     tag = 'NUEVO';
     color = 'text-[#00f2fe] border-[#00f2fe]/40 bg-[#00f2fe]/10';
   } else if (lower.startsWith('fix') || lower.startsWith('resolve') || lower.startsWith('correg')) {
@@ -92,7 +105,7 @@ export const FeaturesTicker: React.FC<FeaturesTickerProps> = ({ onOpenHistory })
 
   const [items, setItems] = useState<FeatureItem[]>(() => {
     try {
-      const cached = localStorage.getItem('boombah_github_ticker_v3');
+      const cached = localStorage.getItem(TICKER_CACHE_KEY);
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
@@ -138,11 +151,11 @@ export const FeaturesTicker: React.FC<FeaturesTickerProps> = ({ onOpenHistory })
         if (mappedCommits.length > 0 && isMounted) {
           const combined = [...FALLBACK_NOVEDADES, ...mappedCommits];
           const nextSerialized = JSON.stringify(combined);
-          const prevSerialized = localStorage.getItem('boombah_github_ticker_v3');
+          const prevSerialized = localStorage.getItem(TICKER_CACHE_KEY);
           if (nextSerialized !== prevSerialized) {
             setItems(combined);
             try {
-              localStorage.setItem('boombah_github_ticker_v3', nextSerialized);
+              localStorage.setItem(TICKER_CACHE_KEY, nextSerialized);
             } catch {
               // Ignorar si localStorage está lleno
             }
