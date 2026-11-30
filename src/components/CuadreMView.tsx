@@ -184,12 +184,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [summaryBg, setSummaryBg] = useState<string[][]>([]);
   const [loadingSummary, setLoadingSummary] = useState<boolean>(false);
 
-  // Selección múltiple de filas + Inserción masiva (Arriba o Abajo)
+  // Selección múltiple de filas + Inserción masiva (Arriba o Abajo) + Confirmación Borrar Todo
   const [selectedRowNumbers, setSelectedRowNumbers] = useState<number[]>([]);
   const [insertCount, setInsertCount] = useState<number>(1);
   const [insertPosition, setInsertPosition] = useState<'above' | 'below'>('above');
   const [insertAnchorRow, setInsertAnchorRow] = useState<number>(2);
   const [isRowActionLoading, setIsRowActionLoading] = useState<boolean>(false);
+  const [confirmClearAllArmed, setConfirmClearAllArmed] = useState<boolean>(false);
 
   // Borradores locales instantáneos + Cola de guardado en segundo plano (0ms de espera al digitar)
   const [draftCells, setDraftCells] = useState<Record<string, string>>({});
@@ -288,6 +289,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
   useEffect(() => {
     setSelectedRowNumbers([]);
+    setConfirmClearAllArmed(false);
     if (activeView === 'DIAS_LINEAS') {
       loadWeekData(selectedFileId, false);
     } else {
@@ -297,7 +299,14 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
   useEffect(() => {
     setSelectedRowNumbers([]);
+    setConfirmClearAllArmed(false);
   }, [selectedDay, selectedLine]);
+
+  useEffect(() => {
+    if (!confirmClearAllArmed) return;
+    const timer = setTimeout(() => setConfirmClearAllArmed(false), 5000);
+    return () => clearTimeout(timer);
+  }, [confirmClearAllArmed]);
 
   // Procesador secuencial en segundo plano para enviar cambios a Google Sheets sin bloquear el teclado
   const processMutationQueue = useCallback(async () => {
@@ -574,6 +583,34 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     }
   };
 
+  // Borrar TODO el contenido de la línea activa con 1 solo clic (con confirmación rápida de 2do clic)
+  const handleClearAllInLine = async () => {
+    if (isReadOnlyBackup || isRowActionLoading) return;
+    const block = linesData[selectedLine];
+    if (!block) return;
+
+    const allRowNumbers = block.rows
+      .filter((r) => !r.isEmpty || r.orden !== '' || r.reportado !== 0 || r.comentario !== '')
+      .map((r) => r.rowNumber);
+
+    if (allRowNumbers.length === 0) {
+      setConfirmClearAllArmed(false);
+      setNotification({
+        type: 'error',
+        text: `La línea ${selectedLine} (${selectedDay}) ya está vacía.`,
+      });
+      return;
+    }
+
+    if (!confirmClearAllArmed) {
+      setConfirmClearAllArmed(true);
+      return;
+    }
+
+    setConfirmClearAllArmed(false);
+    await handleDeleteRows(allRowNumbers);
+  };
+
   const toggleSelectRow = (rowNum: number) => {
     setInsertAnchorRow(rowNum);
     setSelectedRowNumbers((prev) =>
@@ -775,12 +812,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
       const isSameDayDuplicateInActiveDay = (countByDay.get(selectedDay) || 0) > 1;
 
-      // Si es Team Spirit (ts / TS / Team Spirit), NO marca exceso
       const isOverPide =
         !entry.isTeamSpirit && entry.maxPide > 0 && entry.totalReportadoWeek > entry.maxPide;
       const excessAmount = isOverPide ? entry.totalReportadoWeek - entry.maxPide : 0;
 
-      // Si aparece en más de 1 día sin repetirse en el mismo día y sin exceso -> Entrega parcial válida
       const isMultiDayValidPartial =
         !entry.isTeamSpirit &&
         entry.occurrences.length > 1 &&
@@ -802,14 +837,12 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
       statusByPO.set(po, status);
 
-      // Mostrar en el banner de alerta si está en el día activo y tiene duplicado en el mismo día o exceso
       const appearsInActiveDay = entry.occurrences.some((o) => o.day === selectedDay);
       if (appearsInActiveDay && (isSameDayDuplicateInActiveDay || isOverPide)) {
         activeDayAlerts.push(status);
       }
     });
 
-    // Conteo de filas con alerta roja por línea en el día activo
     const alertCountByLine: Record<string, number> = {};
     for (const lineKey of LINEAS_PRODUCCION) {
       let count = 0;
@@ -919,7 +952,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       .map((r) => ({ ...r, moduleKey: selectedLine }));
   }, [currentLineBlock, linesData, showEmptyRows, searchTerm, draftCells, selectedDay, selectedLine]);
 
-  // Fila referencia activa (la última seleccionada con checkbox, o la indicada en el cuadro)
   const effectiveAnchorRow =
     selectedRowNumbers.length > 0
       ? selectedRowNumbers[selectedRowNumbers.length - 1]
@@ -1330,7 +1362,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                   })}
                 </div>
 
-                {/* Barra de Gestión de Filas (Insertar Arriba o Abajo / Eliminar seleccionadas) */}
+                {/* Barra de Gestión de Filas (Insertar Arriba o Abajo / Eliminar seleccionadas / Borrar Todo 1-Click) */}
                 {!isReadOnlyBackup && (
                   <div className="flex flex-wrap items-center gap-2 bg-[#0d1017] px-3 py-1.5 rounded-xl border border-white/10">
                     <span className="text-[10px] font-bold uppercase text-gray-400">Insertar</span>
@@ -1391,6 +1423,26 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                         <span>Eliminar ({selectedRowNumbers.length})</span>
                       </button>
                     )}
+
+                    {/* Botón Borrar Todo en 1 Click (con confirmación segura en el mismo botón) */}
+                    <button
+                      type="button"
+                      disabled={isRowActionLoading}
+                      onClick={handleClearAllInLine}
+                      title={`Borrar todas las filas de ${selectedLine} (${selectedDay})`}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer disabled:opacity-40 ${
+                        confirmClearAllArmed
+                          ? 'bg-rose-600 hover:bg-rose-500 text-white border border-rose-300 animate-pulse'
+                          : 'bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40'
+                      }`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>
+                        {confirmClearAllArmed
+                          ? `¿Confirmar Borrar Todo ${selectedLine}?`
+                          : 'Borrar Todo'}
+                      </span>
+                    </button>
                   </div>
                 )}
               </div>
@@ -1493,7 +1545,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                             detectsTeamSpirit(ordenDisplay, comDisplay, row.estilo)
                         );
 
-                        // Si hay un PO digitado (no TS) y PIDE es 0 -> falta actualizar Database de Contratos
                         const missingInContractsDb = Boolean(
                           normalizedOrden && !isRowTS && Number(row.pide) === 0
                         );
@@ -1715,7 +1766,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                               />
                             </td>
 
-                            {/* COLUMNA F: PIDE (SI ES 0 CON ORDEN ACTIVA -> AVISO ACTUALIZAR DATABASE DE CONTRATOS) */}
+                            {/* COLUMNA F: PIDE */}
                             <td className="py-1.5 px-3 text-right font-mono text-gray-300">
                               {missingInContractsDb ? (
                                 <span
