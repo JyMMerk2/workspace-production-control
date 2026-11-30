@@ -387,6 +387,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span>📋 CUADRE M (7.0)</span>
         </button>
 
+        {/* Cuadre F (6.1) Nativo */}
+        <button
+          onClick={() => onSelectTab('cuadre-f' as TabType, undefined, 'CUADRE F (6.1)')}
+          className={`flex items-center gap-3 px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-left transition-all border-l-4 cursor-pointer ${
+            activeTab === ('cuadre-f' as TabType)
+              ? 'text-[#ff007f] bg-[#ff007f]/10 border-[#ff007f] shadow-[inset_0_0_12px_rgba(255,0,127,0.15)]'
+              : 'text-[#ff007f]/85 border-transparent hover:text-[#ff007f] hover:bg-white/5'
+          }`}
+        >
+          <ClipboardCheck className="w-3.5 h-3.5 text-[#ff007f]" />
+          <span>📋 CUADRE F (6.1)</span>
+        </button>
+
         {/* WIP Incompletos */}
         <div className="flex flex-col">
           <button
