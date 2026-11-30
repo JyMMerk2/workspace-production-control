@@ -12,6 +12,7 @@ import { ManualView } from './components/ManualView';
 import { ConfigView } from './components/ConfigView';
 import { TestWipNativoView } from './components/TestWipNativoView';
 import { CuadreMView } from './components/CuadreMView';
+import { CuadreFView } from './components/CuadreFView';
 import { WipStocksVendidasView } from './components/WipStocksVendidasView';
 import { InventoryDashboard } from './components/InventoryDashboard';
 import { InventoryDesgloseView } from './components/InventoryDesgloseView';
@@ -25,7 +26,7 @@ import { SHEETS_CONFIG } from './data/sheetsConfig';
 import { INITIAL_FALLBACK_DASHBOARD, fetchLiveDashboardData } from './data/dashboardService';
 
 const SUPABASE_URL = 'https://qpozgkxdzcixjkjblntd.supabase.co';
-const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFwb3pna3hkemNpeGpramJsbnRkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg0NDAzMjEsImV4cCI6MjEwNDAxNjMyMX0.RYHR0XYeG6-YGI8zmird9FF-KP67_CmVsVpv5gYTS5o';
+const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInJlZiI6InFwb3pna3hkemNpeGpramJsbnRkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg0NDAzMjEsImV4cCI6MjEwNDAxNjMyMX0.RYHR0XYeG6-YGI8zmird9FF-KP67_CmVsVpv5gYTS5o';
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const SAVED_NAV_STATE_KEY = 'boombah_active_nav_state_v1';
@@ -156,7 +157,6 @@ export default function App() {
 
     const initializeAuth = async () => {
       try {
-        // 1. Revisar si hay una sesión activa de Supabase (ej. regreso de Google OAuth)
         const { data: { session } } = await supabase.auth.getSession();
         
         if (session?.user && isMounted) {
@@ -177,7 +177,6 @@ export default function App() {
           return;
         }
 
-        // 2. Si ya existía un usuario autenticado en storage local
         const localUser = sessionStorage.getItem('authenticated_user') || localStorage.getItem('authenticated_user');
         if (localUser && isMounted) {
           setAuthenticatedUser(localUser);
@@ -191,7 +190,6 @@ export default function App() {
 
     initializeAuth();
 
-    // Escuchar cambios de autenticación (Login / Logout en tiempo real)
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (!isMounted) return;
 
@@ -349,7 +347,6 @@ export default function App() {
     }, 350);
   };
 
-  // PANTALLA DE CARGA SUTIL (EVITA PARPADEO VISUAL)
   if (isAuthChecking) {
     return (
       <div className="fixed inset-0 bg-[#0b0e14] flex flex-col items-center justify-center z-50">
@@ -371,7 +368,6 @@ export default function App() {
   const isSheetTab = activeTab in SHEETS_CONFIG;
   const currentSheetConfig = isSheetTab ? SHEETS_CONFIG[activeTab] : null;
 
-  // EXTRAER LAS MÉTRICAS DESDE EL TEXTO EXACTO DEL CONTENEDOR
   const textoContenedor = dashboardData?.contenedor?.textoOrdenes || '';
 
   const matchTotal = textoContenedor.match(/(?:d[íi]a|total):\s*(\d+)/i);
@@ -390,7 +386,6 @@ export default function App() {
     ? parseInt(matchResta[1], 10) 
     : (totalOrdenesDia - capturadoOrdenesDia);
 
-  // Porcentaje del contenedor
   const rawPct = 
     dashboardData?.contenedor?.pctAcumulado ?? 
     dashboardData?.contenedorPctAcumulado ?? 
@@ -401,7 +396,6 @@ export default function App() {
     ? Number((rawPct * 100).toFixed(2)) 
     : Number(rawPct);
 
-  // Mochilas (44) y Apparel (27)
   const ordenesMochilas = 
     dashboardData?.kpiMochilas?.ordenes ?? 
     dashboardData?.kpiMochilas?.ordenesAbiertas ?? 
@@ -420,7 +414,6 @@ export default function App() {
         darkMode ? 'dark bg-[#0b0e14] text-[#e1e6ed]' : 'light bg-slate-100 text-slate-900'
       } flex flex-col font-sans antialiased overflow-x-hidden transition-colors duration-200`}
     >
-      {/* Header Fijo Global con Sincronización en Tiempo Real */}
       <Header
         currentTitle={currentTabTitle}
         sidebarOpen={sidebarOpen}
@@ -447,9 +440,7 @@ export default function App() {
         }}
       />
 
-      {/* Contenedor de Layout */}
       <div className="flex flex-1 w-full overflow-hidden">
-        {/* Menú Lateral */}
         <Sidebar
           activeTab={activeTab}
           activeSubTabGid={activeSubTabGid}
@@ -459,7 +450,6 @@ export default function App() {
           onLogout={handleLogout}
         />
 
-        {/* Área Principal */}
         <main className="flex-1 min-w-0 flex flex-col overflow-y-auto custom-scrollbar pt-16">
           <MemoizedProductionToolbar />
           <MemoizedFeaturesTicker onOpenHistory={handleOpenUpdatesHistory} />
@@ -484,6 +474,11 @@ export default function App() {
             {/* 3.1. Módulo Cuadre M (7.0) Nativo */}
             {(activeTab as string) === 'cuadre-m' && (
               <CuadreMView authenticatedUser={authenticatedUser} />
+            )}
+
+            {/* 3.2. Módulo Cuadre F (6.1) Nativo */}
+            {(activeTab as string) === 'cuadre-f' && (
+              <CuadreFView authenticatedUser={authenticatedUser} />
             )}
 
             {/* 4. Planos */}
