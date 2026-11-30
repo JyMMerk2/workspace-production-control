@@ -18,6 +18,9 @@ import {
   Layers,
   X,
   Plus,
+  ArrowUp,
+  ArrowDown,
+  Database,
 } from 'lucide-react';
 
 // URL /exec de la implementación de Apps Script de 7.0 CUADRE M
@@ -53,8 +56,8 @@ type VistaCuadreM =
 
 interface CuadreLineRow {
   rowNumber: number;
-  capturadoEn: string;     // Resultado real del ARRAYFORMULA en PO_NS (CUSTOM, SP1, SP2, BB1, BB2, UBL3)
-  reportedLine?: string;   // Módulo/tabla donde se reportó
+  capturadoEn: string;
+  reportedLine?: string;
   orden: string;
   estilo: string;
   color: string;
@@ -100,6 +103,7 @@ interface POOccurrenceDetail {
   rowNumber: number;
   reportado: number;
   pide: number;
+  isTeamSpirit: boolean;
 }
 
 interface POValidationStatus {
@@ -109,6 +113,7 @@ interface POValidationStatus {
   occurrences: POOccurrenceDetail[];
   sameDayDuplicateDays: DiaSemana[];
   isSameDayDuplicateInActiveDay: boolean;
+  isTeamSpirit: boolean;
   isOverPide: boolean;
   isMultiDayValidPartial: boolean;
   excessAmount: number;
@@ -116,6 +121,12 @@ interface POValidationStatus {
 
 interface CuadreMViewProps {
   authenticatedUser?: string | null;
+}
+
+// Detecta si la fila o el PO corresponde a Team Spirit ("ts", "TS" o "Team Spirit")
+function detectsTeamSpirit(orden: string, comentario: string, estilo: string): boolean {
+  const combined = `${orden} ${comentario} ${estilo}`.toLowerCase();
+  return /\bteam\s*spirit\b/.test(combined) || /\bts\b/.test(combined);
 }
 
 async function callCuadreMGAS(params: Record<string, string>): Promise<any> {
@@ -173,10 +184,11 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [summaryBg, setSummaryBg] = useState<string[][]>([]);
   const [loadingSummary, setLoadingSummary] = useState<boolean>(false);
 
-  // Selección múltiple de filas + Inserción masiva
+  // Selección múltiple de filas + Inserción masiva (Arriba o Abajo)
   const [selectedRowNumbers, setSelectedRowNumbers] = useState<number[]>([]);
   const [insertCount, setInsertCount] = useState<number>(1);
-  const [insertAtRow, setInsertAtRow] = useState<number>(2);
+  const [insertPosition, setInsertPosition] = useState<'above' | 'below'>('above');
+  const [insertAnchorRow, setInsertAnchorRow] = useState<number>(2);
   const [isRowActionLoading, setIsRowActionLoading] = useState<boolean>(false);
 
   // Borradores locales instantáneos + Cola de guardado en segundo plano (0ms de espera al digitar)
@@ -220,11 +232,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         }
       }
     } catch {
-      // Silencioso si aún no se configura la URL
+      // Silencioso
     }
   }, []);
 
-  // Carga los 6 días de la semana para validar POs repetidos entre días vs cantidad pedida
   const loadWeekData = useCallback(async (fileId: string, silent = false) => {
     if (!silent) setLoadingDay(true);
     try {
@@ -477,11 +488,20 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     }
   };
 
-  // Insertar 1 o N filas en la posición deseada del módulo activo
-  const handleInsertRows = async (atRowNumber: number, countToInsert: number) => {
+  // Insertar 1 o N filas ARRIBA o ABAJO de la fila seleccionada
+  const handleInsertRows = async (
+    anchorRowNumber: number,
+    position: 'above' | 'below',
+    countToInsert: number
+  ) => {
     if (isReadOnlyBackup || isRowActionLoading) return;
     setIsRowActionLoading(true);
     setNotification(null);
+
+    const targetStartRow =
+      position === 'below'
+        ? Math.min(98, anchorRowNumber + 1)
+        : Math.max(2, anchorRowNumber);
 
     try {
       const res = await callCuadreMGAS({
@@ -489,7 +509,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         fileId: selectedFileId,
         day: selectedDay,
         line: selectedLine,
-        atRow: String(atRowNumber),
+        atRow: String(targetStartRow),
         count: String(countToInsert),
       });
 
@@ -500,7 +520,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         setLastSync(new Date().toLocaleTimeString());
         setNotification({
           type: 'success',
-          text: `Se insertaron ${countToInsert} fila(s) en ${selectedLine} a partir de la fila #${atRowNumber}.`,
+          text: `Se insertaron ${countToInsert} fila(s) ${
+            position === 'above' ? 'arriba' : 'abajo'
+          } de la fila #${anchorRowNumber} en ${selectedLine}.`,
         });
       } else {
         setNotification({
@@ -553,6 +575,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   };
 
   const toggleSelectRow = (rowNum: number) => {
+    setInsertAnchorRow(rowNum);
     setSelectedRowNumbers((prev) =>
       prev.includes(rowNum) ? prev.filter((n) => n !== rowNum) : [...prev, rowNum]
     );
@@ -663,7 +686,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   };
 
   // =========================================================================
-  // VALIDACIÓN SEMANAL DE PO REPETIDOS (MISMO DÍA VS ENTRE DÍAS VS CANTIDAD PIDE)
+  // VALIDACIÓN SEMANAL DE PO REPETIDOS (INCLUYE EXCEPCIÓN TEAM SPIRIT / TS)
   // =========================================================================
   const weeklyValidation = useMemo(() => {
     const poMap = new Map<
@@ -672,6 +695,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         po: string;
         totalReportadoWeek: number;
         maxPide: number;
+        isTeamSpirit: boolean;
         occurrences: POOccurrenceDetail[];
       }
     >();
@@ -687,6 +711,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         for (const r of blk.rows) {
           const ordenKey = `${dayKey}_${lineKey}_${r.rowNumber}_orden`;
           const repKey = `${dayKey}_${lineKey}_${r.rowNumber}_reportado`;
+          const comKey = `${dayKey}_${lineKey}_${r.rowNumber}_comentario`;
 
           const effectiveOrden = (
             draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
@@ -701,18 +726,24 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               ? parseFloat(draftCells[repKey]) || 0
               : Number(r.reportado) || 0;
           const effectivePide = Number(r.pide) || 0;
+          const effectiveCom =
+            draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
+
+          const rowIsTS = detectsTeamSpirit(effectiveOrden, effectiveCom, r.estilo);
 
           if (!poMap.has(effectiveOrden)) {
             poMap.set(effectiveOrden, {
               po: effectiveOrden,
               totalReportadoWeek: 0,
               maxPide: 0,
+              isTeamSpirit: rowIsTS,
               occurrences: [],
             });
           }
 
           const entry = poMap.get(effectiveOrden)!;
           entry.totalReportadoWeek += effectiveRep;
+          if (rowIsTS) entry.isTeamSpirit = true;
           if (effectivePide > entry.maxPide) {
             entry.maxPide = effectivePide;
           }
@@ -722,6 +753,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             rowNumber: r.rowNumber,
             reportado: effectiveRep,
             pide: effectivePide,
+            isTeamSpirit: rowIsTS,
           });
         }
       }
@@ -742,11 +774,15 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       });
 
       const isSameDayDuplicateInActiveDay = (countByDay.get(selectedDay) || 0) > 1;
-      const isOverPide = entry.maxPide > 0 && entry.totalReportadoWeek > entry.maxPide;
+
+      // Si es Team Spirit (ts / TS / Team Spirit), NO marca exceso
+      const isOverPide =
+        !entry.isTeamSpirit && entry.maxPide > 0 && entry.totalReportadoWeek > entry.maxPide;
       const excessAmount = isOverPide ? entry.totalReportadoWeek - entry.maxPide : 0;
 
-      // Si aparece en más de 1 día pero NO se repite en el mismo día y NO sobrepasa PIDE -> Entrega parcial válida
+      // Si aparece en más de 1 día sin repetirse en el mismo día y sin exceso -> Entrega parcial válida
       const isMultiDayValidPartial =
+        !entry.isTeamSpirit &&
         entry.occurrences.length > 1 &&
         sameDayDuplicateDays.length === 0 &&
         !isOverPide;
@@ -758,6 +794,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         occurrences: entry.occurrences,
         sameDayDuplicateDays,
         isSameDayDuplicateInActiveDay,
+        isTeamSpirit: entry.isTeamSpirit,
         isOverPide,
         isMultiDayValidPartial,
         excessAmount,
@@ -765,8 +802,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
       statusByPO.set(po, status);
 
-      // Mostrar en el banner de alerta si el PO está en el día activo y tiene problema
-      // (ya sea repetido en este mismo día o sobrepasando PIDE en la semana)
+      // Mostrar en el banner de alerta si está en el día activo y tiene duplicado en el mismo día o exceso
       const appearsInActiveDay = entry.occurrences.some((o) => o.day === selectedDay);
       if (appearsInActiveDay && (isSameDayDuplicateInActiveDay || isOverPide)) {
         activeDayAlerts.push(status);
@@ -882,6 +918,12 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       })
       .map((r) => ({ ...r, moduleKey: selectedLine }));
   }, [currentLineBlock, linesData, showEmptyRows, searchTerm, draftCells, selectedDay, selectedLine]);
+
+  // Fila referencia activa (la última seleccionada con checkbox, o la indicada en el cuadro)
+  const effectiveAnchorRow =
+    selectedRowNumbers.length > 0
+      ? selectedRowNumbers[selectedRowNumbers.length - 1]
+      : insertAnchorRow;
 
   return (
     <div className="space-y-4 pb-12">
@@ -1288,7 +1330,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                   })}
                 </div>
 
-                {/* Barra de Gestión de Filas (Insertar 1 o N filas / Eliminar seleccionadas) */}
+                {/* Barra de Gestión de Filas (Insertar Arriba o Abajo / Eliminar seleccionadas) */}
                 {!isReadOnlyBackup && (
                   <div className="flex flex-wrap items-center gap-2 bg-[#0d1017] px-3 py-1.5 rounded-xl border border-white/10">
                     <span className="text-[10px] font-bold uppercase text-gray-400">Insertar</span>
@@ -1300,23 +1342,38 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                       onChange={(e) =>
                         setInsertCount(Math.max(1, Math.min(20, Number(e.target.value) || 1)))
                       }
-                      className="w-12 px-1.5 py-0.5 text-center rounded bg-[#12161f] border border-white/15 text-xs font-mono font-bold text-[#00f2fe] outline-none"
+                      className="w-11 px-1.5 py-0.5 text-center rounded bg-[#12161f] border border-white/15 text-xs font-mono font-bold text-[#00f2fe] outline-none"
                     />
-                    <span className="text-[10px] font-bold uppercase text-gray-400">en fila #</span>
+
+                    <select
+                      value={insertPosition}
+                      onChange={(e) => setInsertPosition(e.target.value as 'above' | 'below')}
+                      className="px-2 py-0.5 rounded bg-[#12161f] border border-white/15 text-[11px] font-bold text-amber-300 outline-none cursor-pointer"
+                    >
+                      <option value="above">Arriba de</option>
+                      <option value="below">Abajo de</option>
+                    </select>
+
+                    <span className="text-[10px] font-bold uppercase text-gray-400">fila #</span>
                     <input
                       type="number"
                       min={2}
                       max={98}
-                      value={insertAtRow}
-                      onChange={(e) =>
-                        setInsertAtRow(Math.max(2, Math.min(98, Number(e.target.value) || 2)))
-                      }
-                      className="w-12 px-1.5 py-0.5 text-center rounded bg-[#12161f] border border-white/15 text-xs font-mono font-bold text-white outline-none"
+                      value={effectiveAnchorRow}
+                      onChange={(e) => {
+                        const val = Math.max(2, Math.min(98, Number(e.target.value) || 2));
+                        setInsertAnchorRow(val);
+                        setSelectedRowNumbers([]);
+                      }}
+                      className="w-11 px-1.5 py-0.5 text-center rounded bg-[#12161f] border border-white/15 text-xs font-mono font-bold text-white outline-none"
                     />
+
                     <button
                       type="button"
                       disabled={isRowActionLoading}
-                      onClick={() => handleInsertRows(insertAtRow, insertCount)}
+                      onClick={() =>
+                        handleInsertRows(effectiveAnchorRow, insertPosition, insertCount)
+                      }
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#00f2fe]/20 hover:bg-[#00f2fe] text-[#00f2fe] hover:text-[#0b0e14] border border-[#00f2fe]/40 text-[11px] font-black transition-all cursor-pointer disabled:opacity-40"
                     >
                       <Plus className="w-3.5 h-3.5" />
@@ -1395,7 +1452,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                       <th className="py-3 px-3 text-right">Capturado</th>
                       <th className="py-3 px-3 text-purple-300">Comentario (Col H)</th>
                       {!isGlobalSearchActive && !isReadOnlyBackup && (
-                        <th className="py-3 px-2 text-center w-20">Acciones</th>
+                        <th className="py-3 px-2 text-center w-28">Insertar / Borrar</th>
                       )}
                     </tr>
                   </thead>
@@ -1431,15 +1488,26 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                           ? weeklyValidation.statusByPO.get(normalizedOrden)
                           : undefined;
 
+                        const isRowTS = Boolean(
+                          poStatus?.isTeamSpirit ||
+                            detectsTeamSpirit(ordenDisplay, comDisplay, row.estilo)
+                        );
+
+                        // Si hay un PO digitado (no TS) y PIDE es 0 -> falta actualizar Database de Contratos
+                        const missingInContractsDb = Boolean(
+                          normalizedOrden && !isRowTS && Number(row.pide) === 0
+                        );
+
                         const hasRedAlert = Boolean(
                           poStatus && (poStatus.isSameDayDuplicateInActiveDay || poStatus.isOverPide)
                         );
                         const isValidMultiDayPartial = Boolean(
-                          poStatus && !hasRedAlert && poStatus.isMultiDayValidPartial
+                          poStatus && !hasRedAlert && !isRowTS && poStatus.isMultiDayValidPartial
                         );
 
                         const cuadraOk =
                           !hasRedAlert &&
+                          !missingInContractsDb &&
                           row.reportado > 0 &&
                           row.reportado === row.capturado;
 
@@ -1505,7 +1573,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                               )}
                             </td>
 
-                            {/* COLUMNA B: ORDEN + BADGE DE EXCESO SEMANAL O PARCIAL VÁLIDA */}
+                            {/* COLUMNA B: ORDEN + BADGE DE TEAM SPIRIT / EXCESO / PARCIAL VÁLIDA */}
                             <td className="py-1.5 px-3 font-mono font-bold">
                               <div className="inline-flex items-center gap-2">
                                 <input
@@ -1562,6 +1630,21 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                                         ? `Exceso (${poStatus.totalReportadoWeek}/${poStatus.maxPide})`
                                         : `Repetido en ${selectedDay}`}
                                     </span>
+                                  </span>
+                                )}
+
+                                {!hasRedAlert && isRowTS && (
+                                  <span
+                                    title={
+                                      poStatus
+                                        ? `Team Spirit (${poStatus.occurrences
+                                            .map((o) => `${o.day}: ${o.reportado}`)
+                                            .join(' + ')})`
+                                        : 'Team Spirit'
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/50 text-sky-300 text-[9px] font-black uppercase tracking-wider shrink-0"
+                                  >
+                                    <span>Team Spirit</span>
                                   </span>
                                 )}
 
@@ -1632,8 +1715,19 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                               />
                             </td>
 
+                            {/* COLUMNA F: PIDE (SI ES 0 CON ORDEN ACTIVA -> AVISO ACTUALIZAR DATABASE DE CONTRATOS) */}
                             <td className="py-1.5 px-3 text-right font-mono text-gray-300">
-                              {row.pide.toLocaleString()}
+                              {missingInContractsDb ? (
+                                <span
+                                  title="Este PO no aparece en la base de contratos (Pide = 0)"
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[9px] font-black uppercase tracking-wider whitespace-nowrap"
+                                >
+                                  <Database className="w-3 h-3 shrink-0" />
+                                  <span>Actualizar DATABASE DE CONTRATOS</span>
+                                </span>
+                              ) : (
+                                row.pide.toLocaleString()
+                              )}
                             </td>
 
                             <td className="py-1.5 px-3 text-right font-mono font-black text-white">
@@ -1681,18 +1775,29 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                               />
                             </td>
 
-                            {/* ACCIONES POR FILA (INSERTAR AQUÍ / ELIMINAR FILA) */}
+                            {/* ACCIONES POR FILA (INSERTAR ARRIBA / INSERTAR ABAJO / ELIMINAR FILA) */}
                             {!isGlobalSearchActive && !isReadOnlyBackup && (
                               <td className="py-1.5 px-2 text-center">
                                 <div className="inline-flex items-center gap-1">
                                   <button
                                     type="button"
                                     disabled={isRowActionLoading}
-                                    onClick={() => handleInsertRows(row.rowNumber, 1)}
-                                    title={`Insertar 1 fila vacía en #${row.rowNumber}`}
-                                    className="p-1 rounded bg-white/5 hover:bg-[#00f2fe]/20 text-gray-400 hover:text-[#00f2fe] transition-colors cursor-pointer disabled:opacity-40"
+                                    onClick={() => handleInsertRows(row.rowNumber, 'above', 1)}
+                                    title={`Insertar 1 fila ARRIBA de #${row.rowNumber}`}
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded bg-white/5 hover:bg-[#00f2fe]/20 text-gray-400 hover:text-[#00f2fe] text-[9px] font-black transition-colors cursor-pointer disabled:opacity-40"
                                   >
-                                    <Plus className="w-3.5 h-3.5" />
+                                    <Plus className="w-2.5 h-2.5" />
+                                    <ArrowUp className="w-2.5 h-2.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isRowActionLoading}
+                                    onClick={() => handleInsertRows(row.rowNumber, 'below', 1)}
+                                    title={`Insertar 1 fila ABAJO de #${row.rowNumber}`}
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded bg-white/5 hover:bg-emerald-500/20 text-gray-400 hover:text-emerald-300 text-[9px] font-black transition-colors cursor-pointer disabled:opacity-40"
+                                  >
+                                    <Plus className="w-2.5 h-2.5" />
+                                    <ArrowDown className="w-2.5 h-2.5" />
                                   </button>
                                   <button
                                     type="button"
