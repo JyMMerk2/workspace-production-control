@@ -27,7 +27,9 @@ import {
   RotateCcw,
   PackagePlus,
   Printer,
-  MapPin
+  MapPin,
+  ArrowUp,
+  ArrowDown
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
 
@@ -240,6 +242,7 @@ const MAX_ARCHIVE_BATCH = 50; // Seguro estricto: máximo 50 filas por operació
 const DIGITADO_META_CACHE_KEY = 'nave6_digitado_meta_v1';
 const ACTIVITY_LOG_CACHE_KEY = 'nave6_season_activity_v1';
 const LOTES_CACHE_KEY = 'nave6_lotes_activos_cache_v1';
+const LOTES_BAR_POS_KEY = 'nave6_lotes_bar_position_v1';
 const BROADCAST_CHANNEL_NAME = 'nave6_realtime_sync_channel';
 
 function broadcastSyncMessage(payload: Record<string, any>) {
@@ -370,6 +373,29 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const [loteInput, setLoteInput] = useState<string>('');
   const [claimingLote, setClaimingLote] = useState<boolean>(false);
   const [releasingLoteId, setReleasingLoteId] = useState<string | null>(null);
+
+  // Preferencia del usuario para ubicar la barra flotante de píldoras arriba o abajo
+  const [lotesBarPosition, setLotesBarPosition] = useState<'top' | 'bottom'>(() => {
+    try {
+      const saved = localStorage.getItem(LOTES_BAR_POS_KEY);
+      if (saved === 'bottom' || saved === 'top') return saved;
+    } catch {
+      // Ignorar
+    }
+    return 'top';
+  });
+
+  const handleToggleLotesBarPosition = () => {
+    setLotesBarPosition((prev) => {
+      const next = prev === 'top' ? 'bottom' : 'top';
+      try {
+        localStorage.setItem(LOTES_BAR_POS_KEY, next);
+      } catch {
+        // Ignorar
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (authenticatedUser && !operadorNombre) {
@@ -2454,7 +2480,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const previewDif = previewNewsoft - (parseFloat(newNs) || 0);
 
   return (
-    <div className="space-y-4 pb-24">
+    <div className={`space-y-4 ${lotesBarPosition === 'bottom' && parsedLotesActivos.length > 0 ? 'pb-24' : 'pb-12'}`}>
       {/* Barra Superior con Controles */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-[#12161f] p-4 rounded-2xl border border-white/10 shadow-lg">
         <div className="flex items-center gap-2.5">
@@ -2587,78 +2613,109 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         )}
       </div>
 
-      {/* Barra Flotante Fija Abajo (Fixed Bottom) con Todas las Píldoras Activas del Equipo — Siempre Visible en Cualquier Monitor */}
+      {/* Barra Flotante Fija con Selector Arriba / Abajo para Todas las Píldoras Activas del Equipo */}
       {parsedLotesActivos.length > 0 && (
-        <div className="fixed bottom-4 left-4 right-4 lg:left-72 z-40 bg-[#0d1017]/95 backdrop-blur-md border border-cyan-500/45 rounded-2xl px-3.5 py-2.5 shadow-[0_-8px_30px_rgba(0,0,0,0.85)] flex flex-wrap items-center gap-2 max-w-[1600px] mx-auto">
-          <div className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase text-[#00f2fe] pr-1">
-            <Users className="w-3.5 h-3.5" />
-            <span>En Proceso ({parsedLotesActivos.length}):</span>
+        <div
+          className={
+            lotesBarPosition === 'top'
+              ? 'sticky top-[108px] 2xl:top-[74px] z-40 bg-[#0d1017]/95 backdrop-blur-md border border-cyan-500/35 rounded-2xl px-3.5 py-2.5 shadow-[0_8px_25px_rgba(0,0,0,0.65)] flex flex-wrap items-center justify-between gap-2'
+              : 'fixed bottom-4 left-4 right-4 lg:left-72 z-40 bg-[#0d1017]/95 backdrop-blur-md border border-cyan-500/45 rounded-2xl px-3.5 py-2.5 shadow-[0_-8px_30px_rgba(0,0,0,0.85)] flex flex-wrap items-center justify-between gap-2 max-w-[1600px] mx-auto'
+          }
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase text-[#00f2fe] pr-1">
+              <Users className="w-3.5 h-3.5" />
+              <span>En Proceso ({parsedLotesActivos.length}):</span>
+            </div>
+
+            {parsedLotesActivos.map((itemLote) => {
+              const isReleasing = releasingLoteId === itemLote.id;
+              const { theme } = itemLote;
+              const currentMatchIdx = Math.min(
+                activeMatchIndices[itemLote.id] ?? 0,
+                Math.max(0, itemLote.matchCount - 1)
+              );
+
+              return (
+                <div
+                  key={itemLote.id}
+                  className={`inline-flex items-center gap-2 px-3 py-1 rounded-xl border text-xs transition-all ${theme.chipBg} ${theme.chipBorder}`}
+                >
+                  <span className={`w-2 h-2 rounded-full ${theme.dotBg} animate-pulse shrink-0`} />
+                  <span className={`font-black ${theme.chipText}`}>
+                    {itemLote.usuario} ({itemLote.initials}):
+                  </span>
+                  <span className="font-black text-white">{itemLote.lote}</span>
+                  {itemLote.targetQty !== null && (
+                    <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/40 border border-white/15 text-[10px] font-mono font-black text-emerald-300">
+                      <span>
+                        {itemLote.matchCount > 0
+                          ? `${currentMatchIdx + 1}/${itemLote.matchCount} ${itemLote.matchCount === 1 ? 'ítem' : 'ítems'}`
+                          : '0 ítems'}
+                      </span>
+                      {itemLote.matchCount > 0 && (
+                        <div className="inline-flex items-center border-l border-white/15 pl-1 ml-0.5 gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => handleJumpToMatch(itemLote.id, itemLote.matchedRows, -1)}
+                            title="Ir al ítem anterior de este lote"
+                            className="p-0.5 rounded hover:bg-white/15 text-gray-200 hover:text-white cursor-pointer"
+                          >
+                            <ChevronUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleJumpToMatch(itemLote.id, itemLote.matchedRows, 1)}
+                            title="Ir al siguiente ítem de este lote"
+                            className="p-0.5 rounded hover:bg-white/15 text-gray-200 hover:text-white cursor-pointer"
+                          >
+                            <ChevronDown className="w-3 h-3" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  <span className="text-[10px] font-mono text-gray-300/80">({itemLote.hora})</span>
+                  <button
+                    type="button"
+                    disabled={isReleasing}
+                    onClick={() => handleReleaseLote(itemLote.id)}
+                    title="Liberar lote al terminar"
+                    className="ml-0.5 p-0.5 rounded-md text-gray-300 hover:text-rose-400 hover:bg-rose-500/20 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {isReleasing ? (
+                      <RefreshCw className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <X className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+              );
+            })}
           </div>
 
-          {parsedLotesActivos.map((itemLote) => {
-            const isReleasing = releasingLoteId === itemLote.id;
-            const { theme } = itemLote;
-            const currentMatchIdx = Math.min(
-              activeMatchIndices[itemLote.id] ?? 0,
-              Math.max(0, itemLote.matchCount - 1)
-            );
-
-            return (
-              <div
-                key={itemLote.id}
-                className={`inline-flex items-center gap-2 px-3 py-1 rounded-xl border text-xs transition-all ${theme.chipBg} ${theme.chipBorder}`}
-              >
-                <span className={`w-2 h-2 rounded-full ${theme.dotBg} animate-pulse shrink-0`} />
-                <span className={`font-black ${theme.chipText}`}>
-                  {itemLote.usuario} ({itemLote.initials}):
-                </span>
-                <span className="font-black text-white">{itemLote.lote}</span>
-                {itemLote.targetQty !== null && (
-                  <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/40 border border-white/15 text-[10px] font-mono font-black text-emerald-300">
-                    <span>
-                      {itemLote.matchCount > 0
-                        ? `${currentMatchIdx + 1}/${itemLote.matchCount} ${itemLote.matchCount === 1 ? 'ítem' : 'ítems'}`
-                        : '0 ítems'}
-                    </span>
-                    {itemLote.matchCount > 0 && (
-                      <div className="inline-flex items-center border-l border-white/15 pl-1 ml-0.5 gap-0.5">
-                        <button
-                          type="button"
-                          onClick={() => handleJumpToMatch(itemLote.id, itemLote.matchedRows, -1)}
-                          title="Ir al ítem anterior de este lote"
-                          className="p-0.5 rounded hover:bg-white/15 text-gray-200 hover:text-white cursor-pointer"
-                        >
-                          <ChevronUp className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleJumpToMatch(itemLote.id, itemLote.matchedRows, 1)}
-                          title="Ir al siguiente ítem de este lote"
-                          className="p-0.5 rounded hover:bg-white/15 text-gray-200 hover:text-white cursor-pointer"
-                        >
-                          <ChevronDown className="w-3 h-3" />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-                <span className="text-[10px] font-mono text-gray-300/80">({itemLote.hora})</span>
-                <button
-                  type="button"
-                  disabled={isReleasing}
-                  onClick={() => handleReleaseLote(itemLote.id)}
-                  title="Liberar lote al terminar"
-                  className="ml-0.5 p-0.5 rounded-md text-gray-300 hover:text-rose-400 hover:bg-rose-500/20 transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  {isReleasing ? (
-                    <RefreshCw className="w-3 h-3 animate-spin" />
-                  ) : (
-                    <X className="w-3.5 h-3.5" />
-                  )}
-                </button>
-              </div>
-            );
-          })}
+          <button
+            type="button"
+            onClick={handleToggleLotesBarPosition}
+            title={
+              lotesBarPosition === 'top'
+                ? 'Fijar esta barra en la parte inferior de la pantalla'
+                : 'Fijar esta barra en la parte superior de la pantalla'
+            }
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-cyan-500/20 text-gray-300 hover:text-cyan-200 border border-white/15 hover:border-cyan-400/40 text-[10px] font-bold transition-colors cursor-pointer shrink-0"
+          >
+            {lotesBarPosition === 'top' ? (
+              <>
+                <ArrowDown className="w-3 h-3 text-cyan-400" />
+                <span>Abajo</span>
+              </>
+            ) : (
+              <>
+                <ArrowUp className="w-3 h-3 text-cyan-400" />
+                <span>Arriba</span>
+              </>
+            )}
+          </button>
         </div>
       )}
 
