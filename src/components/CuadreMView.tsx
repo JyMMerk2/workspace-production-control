@@ -144,6 +144,7 @@ interface ModuleMismatchAlert {
 
 interface SupervisorSheetData {
   sheetName: string;
+  faltaAlmacen?: number;
   values: string[][];
   backgrounds: string[][];
   fontColors: string[][];
@@ -174,11 +175,11 @@ interface ParsedSupervisorView {
   dayHeaders: { day: string; date: string }[];
   supervisorName: string;
   moduleNumber: string;
-  supervisorDayPairs: { sup: string; ns: string }[];
-  totalsRow: { sup: string; ns: string }[];
-  prodTotalSup: string;
-  prodTotalNs: string;
-  diferencia: string;
+  supervisorDayPairs: { sup: number; ns: number }[];
+  totalsRow: { sup: number; ns: number }[];
+  prodTotalSup: number;
+  prodTotalNs: number;
+  diferencia: number;
   kpiBanner: string;
   orderRows: ParsedSupervisorOrderRow[];
 }
@@ -188,6 +189,7 @@ interface CuadreMViewProps {
 }
 
 const SCREENSHOT_STORAGE_PREFIX = 'boombah_cuadrem_sup_screenshot_v1_';
+const ALMACEN_STORAGE_PREFIX = 'boombah_cuadrem_falta_almacen_v1_';
 
 function detectsTeamSpirit(orden: string, comentario: string, estilo: string): boolean {
   const combined = `${orden} ${comentario} ${estilo}`.toLowerCase();
@@ -261,18 +263,20 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [loadingDay, setLoadingDay] = useState<boolean>(false);
   const [lastSync, setLastSync] = useState<string>('');
 
-  // Datos de la Hoja del Supervisor (CTM, SP1, SP2, BB1, BB2, UBL3, UBL4) + Filtros de Impresión
+  // Datos de la Hoja del Supervisor + Falta por Almacén + Filtros de Impresión
   const [supervisorSheet, setSupervisorSheet] = useState<SupervisorSheetData | null>(null);
   const [loadingSupervisor, setLoadingSupervisor] = useState<boolean>(false);
   const [hideZeroPcRows, setHideZeroPcRows] = useState<boolean>(false);
   const [hiddenOrderIds, setHiddenOrderIds] = useState<Record<string, boolean>>({});
   const [isPrintModalOpen, setIsPrintModalOpen] = useState<boolean>(false);
   const [pastedScreenshots, setPastedScreenshots] = useState<Record<string, string>>({});
+  const [faltaAlmacenByLine, setFaltaAlmacenByLine] = useState<Record<string, string>>({});
 
-  // Datos de pestañas de resumen / validación
+  // Datos de pestañas de resumen / validación (incluye RG y RG/DIA nativo)
   const [summaryRows, setSummaryRows] = useState<string[][]>([]);
   const [summaryBg, setSummaryBg] = useState<string[][]>([]);
   const [loadingSummary, setLoadingSummary] = useState<boolean>(false);
+  const [summarySearchTerm, setSummarySearchTerm] = useState<string>('');
 
   // Selección múltiple de filas + Inserción masiva (Arriba o Abajo) + Confirmación Borrar Todo
   const [selectedRowNumbers, setSelectedRowNumbers] = useState<number[]>([]);
@@ -314,16 +318,49 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     [selectedFileId, selectedLine]
   );
 
+  const almacenKey = useMemo(
+    () => `${ALMACEN_STORAGE_PREFIX}${selectedFileId || 'active'}_${selectedLine}`,
+    [selectedFileId, selectedLine]
+  );
+
   useEffect(() => {
     try {
       const saved = localStorage.getItem(screenshotKey);
       if (saved) {
         setPastedScreenshots((prev) => ({ ...prev, [screenshotKey]: saved }));
       }
+      const savedAlmacen = localStorage.getItem(almacenKey);
+      if (savedAlmacen !== null) {
+        setFaltaAlmacenByLine((prev) => ({ ...prev, [almacenKey]: savedAlmacen }));
+      }
     } catch {
       // Ignorar
     }
-  }, [screenshotKey]);
+  }, [screenshotKey, almacenKey]);
+
+  const commitFaltaAlmacen = useCallback(
+    async (rawVal: string) => {
+      const clean = rawVal.trim();
+      setFaltaAlmacenByLine((prev) => ({ ...prev, [almacenKey]: clean }));
+      try {
+        localStorage.setItem(almacenKey, clean);
+      } catch {
+        // Ignorar
+      }
+      if (isReadOnlyBackup) return;
+      try {
+        await callCuadreMGAS({
+          action: 'UPDATE_SUPERVISOR_ALMACEN',
+          fileId: selectedFileId,
+          line: selectedLine,
+          value: clean === '' ? '0' : clean,
+        });
+      } catch {
+        // Silencioso si el script aún no se re-implementa
+      }
+    },
+    [almacenKey, isReadOnlyBackup, selectedFileId, selectedLine]
+  );
 
   const saveScreenshotDataUrl = useCallback(
     (dataUrl: string) => {
@@ -444,12 +481,20 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       if (res && res.success) {
         setSupervisorSheet({
           sheetName: res.sheetName || SUPERVISOR_TAB_BY_LINE[line],
+          faltaAlmacen: Number(res.faltaAlmacen) || 0,
           values: res.values || [],
           backgrounds: res.backgrounds || [],
           fontColors: res.fontColors || [],
           fontWeights: res.fontWeights || [],
           merged: res.merged || [],
         });
+        if (res.faltaAlmacen !== undefined) {
+          const key = `${ALMACEN_STORAGE_PREFIX}${fileId || 'active'}_${line}`;
+          setFaltaAlmacenByLine((prev) => ({
+            ...prev,
+            [key]: res.faltaAlmacen ? String(res.faltaAlmacen) : '',
+          }));
+        }
         setHiddenOrderIds({});
       } else {
         setSupervisorSheet(null);
@@ -463,6 +508,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
   const loadSummaryTab = useCallback(async (sheetName: string, fileId: string) => {
     setLoadingSummary(true);
+    setSummarySearchTerm('');
     try {
       const res = await callCuadreMGAS({
         action: 'GET_TAB_DATA',
@@ -731,6 +777,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         setDraftCells({});
         setSelectedRowNumbers([]);
         setLastSync(new Date().toLocaleTimeString());
+        loadSupervisorSheet(selectedLine, selectedFileId);
         setNotification({
           type: 'success',
           text: `Se insertaron ${countToInsert} fila(s) ${
@@ -770,6 +817,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         setDraftCells({});
         setSelectedRowNumbers([]);
         setLastSync(new Date().toLocaleTimeString());
+        loadSupervisorSheet(selectedLine, selectedFileId);
         setNotification({
           type: 'success',
           text: `Se eliminaron ${rowsToRemove.length} fila(s) en ${selectedLine} (${selectedDay}).`,
@@ -907,7 +955,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   };
 
   // =========================================================================
-  // PARSEO NATIVO DE LA HOJA DEL SUPERVISOR (CTM, SP1, SP2, BB1, BB2, UBL3, UBL4)
+  // PARSEO NATIVO DE LA HOJA DEL SUPERVISOR CON CÁLCULO INSTANTÁNEO (0 MS)
   // =========================================================================
   const parsedSupervisor = useMemo<ParsedSupervisorView | null>(() => {
     if (!supervisorSheet || !supervisorSheet.values || supervisorSheet.values.length < 18) {
@@ -918,7 +966,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     const subtitle = (vals[3]?.[0] || 'REPORTE POR SEMANA DE PRODUCCIÓN').trim();
     const semana = (vals[4]?.[0] || '').trim();
 
-    // Fechas Lunes..Sábado (fila 7 -> índice 6, columnas C, E, G, I, K, M)
     const dayColStarts = [2, 4, 6, 8, 10, 12];
     const dayLabels = ['LUNES', 'MARTES', 'MIÉRCOLES', 'JUEVES', 'VIERNES', 'SÁBADO'];
     const dayHeaders = dayColStarts.map((colIdx, idx) => ({
@@ -926,30 +973,73 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       date: (vals[6]?.[colIdx] || '').trim(),
     }));
 
-    // Fila 10 (índice 9): Nombre Supervisor (A10), No. Módulo (B10), pares C..N, totales O, P, Q
     const supRow = vals[9] || [];
     const supervisorName = (supRow[0] || '').trim();
     const moduleNumber = (supRow[1] || '').trim();
-    const supervisorDayPairs = dayColStarts.map((colIdx) => ({
-      sup: (supRow[colIdx] || '0').trim(),
-      ns: (supRow[colIdx + 1] || '').trim(),
-    }));
 
-    // Fila 11 (índice 10): TOTAL
+    // Calcular en tiempo real (0ms) lo digitado en weekData + draftCells para esta línea
+    const liveReportedByContract = new Map<string, number>();
+    const liveDaySums = DIAS_SEMANA.map((dayKey) => {
+      const blk = weekData[dayKey]?.[selectedLine];
+      if (!blk) return { sup: 0, ns: 0, hasData: false };
+
+      let supSum = 0;
+      for (const r of blk.rows) {
+        const ordenKey = `${dayKey}_${selectedLine}_${r.rowNumber}_orden`;
+        const repKey = `${dayKey}_${selectedLine}_${r.rowNumber}_reportado`;
+        const effOrden = (
+          draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
+        )
+          .trim()
+          .toUpperCase();
+        const effRep =
+          draftCells[repKey] !== undefined
+            ? parseFloat(draftCells[repKey]) || 0
+            : Number(r.reportado) || 0;
+
+        supSum += effRep;
+        if (effOrden) {
+          liveReportedByContract.set(
+            effOrden,
+            (liveReportedByContract.get(effOrden) || 0) + effRep
+          );
+        }
+      }
+      return {
+        sup: supSum,
+        ns: Number(blk.sumCapturado) || 0,
+        hasData: true,
+      };
+    });
+
+    const supervisorDayPairs = dayColStarts.map((colIdx, idx) => {
+      const sheetSup = parseFloat(String(supRow[colIdx] || '0').replace(/,/g, '')) || 0;
+      const sheetNs = parseFloat(String(supRow[colIdx + 1] || '0').replace(/,/g, '')) || 0;
+      const live = liveDaySums[idx];
+      return {
+        sup: live && live.hasData ? live.sup : sheetSup,
+        ns: live && live.hasData ? live.ns : sheetNs,
+      };
+    });
+
     const totRow = vals[10] || [];
-    const totalsRow = dayColStarts.map((colIdx) => ({
-      sup: (totRow[colIdx] || '0').trim(),
-      ns: (totRow[colIdx + 1] || '0').trim(),
-    }));
+    const totalsRow = dayColStarts.map((colIdx, idx) => {
+      const sheetSup = parseFloat(String(totRow[colIdx] || '0').replace(/,/g, '')) || 0;
+      const sheetNs = parseFloat(String(totRow[colIdx + 1] || '0').replace(/,/g, '')) || 0;
+      const live = liveDaySums[idx];
+      return {
+        sup: live && live.hasData ? live.sup : sheetSup,
+        ns: live && live.hasData ? live.ns : sheetNs,
+      };
+    });
 
-    const prodTotalSup = (supRow[14] || totRow[14] || '0').trim();
-    const prodTotalNs = (supRow[15] || totRow[15] || '0').trim();
-    const diferencia = (supRow[16] || totRow[16] || '0').trim();
+    const prodTotalSup = supervisorDayPairs.reduce((acc, d) => acc + d.sup, 0);
+    const prodTotalNs = supervisorDayPairs.reduce((acc, d) => acc + d.ns, 0);
+    const diferencia = prodTotalNs - prodTotalSup;
 
-    // KPI Ordenes del día (fila 14 -> índice 13, col A)
     const kpiBanner = (vals[13]?.[0] || '').trim();
 
-    // Filas de órdenes comparativas (desde fila 17 -> índice 16 hasta fila 36)
+    // Filas de órdenes comparativas (desde fila 17 -> índice 16 hasta fila 36) con actualización en vivo
     const orderRows: ParsedSupervisorOrderRow[] = [];
     for (let r = 16; r < vals.length; r++) {
       const row = vals[r] || [];
@@ -959,14 +1049,31 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       const shippingStyle = (row[3] || '').trim();
       const shippingColor = (row[4] || '').trim();
       const contrato = (row[6] || '').trim();
-      const reportado = (row[7] || '').trim();
+      const reportadoSheet = (row[7] || '').trim();
       const ed = (row[8] || '').trim();
-      const pcRaw = (row[9] || '').trim();
+      const pcRawSheet = (row[9] || '').trim();
 
       if (!shippingPo && !contrato && !shippingStyle) continue;
 
-      const pcNum = parseFloat(pcRaw.replace(/,/g, ''));
-      const isPcZero = pcRaw !== '' && !Number.isNaN(pcNum) && pcNum === 0;
+      const contractUpper = contrato.toUpperCase();
+      const qtyNum = parseFloat(shippingQty.replace(/,/g, '')) || 0;
+
+      // Si tenemos datos cargados en weekData, recalculamos REPORTADO y PC al instante
+      const hasWeekLoaded = Object.keys(weekData).length > 0;
+      const liveRepNum = liveReportedByContract.get(contractUpper) || 0;
+      const effectiveRepStr = hasWeekLoaded
+        ? String(liveRepNum)
+        : reportadoSheet || '0';
+
+      let effectivePcNum = parseFloat(pcRawSheet.replace(/,/g, ''));
+      if (hasWeekLoaded && qtyNum > 0) {
+        effectivePcNum = Math.max(0, qtyNum - liveRepNum);
+      }
+      const effectivePcStr = Number.isNaN(effectivePcNum)
+        ? pcRawSheet
+        : String(effectivePcNum);
+      const isPcZero =
+        effectivePcStr !== '' && !Number.isNaN(effectivePcNum) && effectivePcNum === 0;
 
       orderRows.push({
         id: `${r}_${shippingPo}_${contrato}`,
@@ -977,10 +1084,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         shippingStyle,
         shippingColor,
         contrato,
-        reportado,
+        reportado: effectiveRepStr,
         ed,
-        pcRaw,
-        pcNum: Number.isNaN(pcNum) ? 0 : pcNum,
+        pcRaw: effectivePcStr,
+        pcNum: Number.isNaN(effectivePcNum) ? 0 : effectivePcNum,
         isPcZero,
       });
     }
@@ -1000,9 +1107,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       kpiBanner,
       orderRows,
     };
-  }, [supervisorSheet, selectedLine]);
+  }, [supervisorSheet, selectedLine, weekData, draftCells]);
 
-  // Filas visibles de la Hoja del Supervisor aplicando el filtro "Ocultar PC = 0" o desmarcadas manualmente
   const visibleSupervisorOrders = useMemo(() => {
     if (!parsedSupervisor) return [];
     return parsedSupervisor.orderRows.filter((row) => {
@@ -1018,9 +1124,11 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   }, [parsedSupervisor]);
 
   const activeScreenshotUrl = pastedScreenshots[screenshotKey] || '';
+  const activeFaltaAlmacenStr = faltaAlmacenByLine[almacenKey] ?? '';
+  const activeFaltaAlmacenNum = parseFloat(activeFaltaAlmacenStr) || 0;
 
   // =========================================================================
-  // IMPRESIÓN NATIVA DIRECTA ESTILO INVENTARIO (VENTANA LIMPIA + DIÁLOGO BROTHER)
+  // IMPRESIÓN NATIVA DIRECTA PARA HOJA DEL SUPERVISOR (INCLUYE FALTA POR ALMACÉN)
   // =========================================================================
   const executeNativePrintSupervisor = (mode: 'filtered' | 'all') => {
     setIsPrintModalOpen(false);
@@ -1067,16 +1175,16 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     const supPairsHtml = parsedSupervisor.supervisorDayPairs
       .map(
         (p) =>
-          `<td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:700;">${escapeHtml(p.sup)}</td>
-           <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:700;">${escapeHtml(p.ns)}</td>`
+          `<td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:700;">${p.sup}</td>
+           <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:700;">${p.ns}</td>`
       )
       .join('');
 
     const totalsPairsHtml = parsedSupervisor.totalsRow
       .map(
         (p) =>
-          `<td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:800;background:#f1f5f9;">${escapeHtml(p.sup)}</td>
-           <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:800;background:#f1f5f9;">${escapeHtml(p.ns)}</td>`
+          `<td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:800;background:#f1f5f9;">${p.sup}</td>
+           <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:800;background:#f1f5f9;">${p.ns}</td>`
       )
       .join('');
 
@@ -1144,6 +1252,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:4px 6px;border:1px solid #1e293b;font-size:9px;">PROD. TOTAL SUP.</th>
         <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:4px 6px;border:1px solid #1e293b;font-size:9px;">PROD. DIGITADA N/S</th>
         <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:4px 6px;border:1px solid #1e293b;font-size:9px;">DIFERENCIA</th>
+        <th rowspan="2" style="background:#b45309;color:#fff;padding:4px 6px;border:1px solid #1e293b;font-size:9px;">FALTA POR ALMACÉN</th>
       </tr>
       <tr>
         ${daySubHeadersHtml}
@@ -1154,16 +1263,18 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         <td style="padding:5px;border:1px solid #94a3b8;text-align:center;font-weight:800;">${escapeHtml(parsedSupervisor.supervisorName)}</td>
         <td style="padding:5px;border:1px solid #94a3b8;text-align:center;font-weight:800;">${escapeHtml(parsedSupervisor.moduleNumber)}</td>
         ${supPairsHtml}
-        <td style="padding:5px;border:1px solid #94a3b8;text-align:center;font-weight:800;">${escapeHtml(parsedSupervisor.prodTotalSup)}</td>
-        <td style="padding:5px;border:1px solid #94a3b8;text-align:center;font-weight:800;">${escapeHtml(parsedSupervisor.prodTotalNs)}</td>
-        <td style="padding:5px;border:1px solid #94a3b8;text-align:center;font-weight:800;">${escapeHtml(parsedSupervisor.diferencia)}</td>
+        <td style="padding:5px;border:1px solid #94a3b8;text-align:center;font-weight:800;">${parsedSupervisor.prodTotalSup}</td>
+        <td style="padding:5px;border:1px solid #94a3b8;text-align:center;font-weight:800;">${parsedSupervisor.prodTotalNs}</td>
+        <td style="padding:5px;border:1px solid #94a3b8;text-align:center;font-weight:800;">${parsedSupervisor.diferencia}</td>
+        <td style="padding:5px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#fef3c7;color:#92400e;">${activeFaltaAlmacenNum}</td>
       </tr>
       <tr>
         <td colspan="2" style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#f1f5f9;">TOTAL</td>
         ${totalsPairsHtml}
-        <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#f1f5f9;">${escapeHtml(parsedSupervisor.prodTotalSup)}</td>
-        <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#f1f5f9;">${escapeHtml(parsedSupervisor.prodTotalNs)}</td>
-        <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#f1f5f9;">${escapeHtml(parsedSupervisor.diferencia)}</td>
+        <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#f1f5f9;">${parsedSupervisor.prodTotalSup}</td>
+        <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#f1f5f9;">${parsedSupervisor.prodTotalNs}</td>
+        <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#f1f5f9;">${parsedSupervisor.diferencia}</td>
+        <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#fef3c7;color:#92400e;">${activeFaltaAlmacenNum}</td>
       </tr>
     </tbody>
   </table>
@@ -1196,6 +1307,110 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
   ${screenshotHtml}
 
+  <script>
+    window.onload = function() {
+      setTimeout(function() {
+        window.focus();
+        window.print();
+      }, 250);
+    };
+  </script>
+</body>
+</html>`;
+
+    printWin.document.open();
+    printWin.document.write(htmlDoc);
+    printWin.document.close();
+  };
+
+  // =========================================================================
+  // IMPRESIÓN NATIVA DIRECTA PARA RG Y RG/DIA (MISMA LÓGICA LIMPIA)
+  // =========================================================================
+  const executeNativePrintSummaryTab = () => {
+    const nonEmptyRows = filteredSummaryRows.filter((r) =>
+      r.some((cell) => String(cell || '').trim() !== '')
+    );
+    if (nonEmptyRows.length === 0) return;
+
+    const nowFormatted = new Date().toLocaleString('es-DO', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    let maxUsedCol = 0;
+    nonEmptyRows.forEach((r) => {
+      for (let c = r.length - 1; c >= 0; c--) {
+        if (String(r[c] || '').trim() !== '') {
+          if (c > maxUsedCol) maxUsedCol = c;
+          break;
+        }
+      }
+    });
+
+    const tableRowsHtml = nonEmptyRows
+      .map((rowVals, rIdx) => {
+        const isHeaderRow = rIdx < 2;
+        const cellsHtml = rowVals
+          .slice(0, maxUsedCol + 1)
+          .map((cellVal) => {
+            const txt = String(cellVal || '').trim();
+            const isTotal = txt.toUpperCase().includes('TOTAL');
+            return `<td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;${
+              isHeaderRow
+                ? 'background:#1e3a8a;color:#fff;font-weight:900;font-size:9.5px;'
+                : isTotal
+                ? 'background:#f1f5f9;font-weight:900;'
+                : 'font-weight:600;'
+            }">${escapeHtml(txt)}</td>`;
+          })
+          .join('');
+        return `<tr>${cellsHtml}</tr>`;
+      })
+      .join('');
+
+    const printWin = window.open('', '_blank', 'width=1200,height=850');
+    if (!printWin) {
+      setNotification({
+        type: 'error',
+        text: 'El navegador bloqueó la ventana de impresión. Permite las ventanas emergentes.',
+      });
+      return;
+    }
+
+    const htmlDoc = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <title>Reporte ${escapeHtml(activeView)} - Boombah Workspace</title>
+  <style>
+    @page { size: landscape; margin: 10mm; }
+    body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; padding: 12px; background: #fff; }
+    .top-bar { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 6px; margin-bottom: 10px; }
+    .title-main { font-size: 16px; font-weight: 900; }
+    .sub-info { font-size: 10px; color: #475569; margin-top: 2px; }
+    .badge-box { border: 1.5px solid #0f172a; padding: 4px 10px; border-radius: 6px; text-align: right; font-size: 10px; font-weight: 800; }
+    table { width: 100%; border-collapse: collapse; font-size: 10px; }
+  </style>
+</head>
+<body>
+  <div class="top-bar">
+    <div>
+      <div class="title-main">BOOMBAH WORKSPACE • ${escapeHtml(activeView)}</div>
+      <div class="sub-info">Impreso por: ${escapeHtml(authenticatedUser || 'OPERADOR')} • ${escapeHtml(nowFormatted)} • Archivo: ${escapeHtml(activeFileName)}</div>
+    </div>
+    <div class="badge-box">
+      <div>PESTAÑA: ${escapeHtml(activeView)}</div>
+      <div style="font-size:9px;color:#334155;">Filas impresas: ${nonEmptyRows.length}</div>
+    </div>
+  </div>
+  <table>
+    <tbody>
+      ${tableRowsHtml}
+    </tbody>
+  </table>
   <script>
     window.onload = function() {
       setTimeout(function() {
@@ -1475,6 +1690,16 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const hiddenCountTotal = parsedSupervisor
     ? parsedSupervisor.orderRows.length - visibleSupervisorOrders.length
     : 0;
+
+  // Filtrado nativo para RG, RG/DIA y demás pestañas de resumen
+  const filteredSummaryRows = useMemo(() => {
+    const q = summarySearchTerm.trim().toLowerCase();
+    if (!q) return summaryRows;
+    return summaryRows.filter((rowVals, rIdx) => {
+      if (rIdx < 2) return true;
+      return rowVals.some((cell) => String(cell || '').toLowerCase().includes(q));
+    });
+  }, [summaryRows, summarySearchTerm]);
 
   return (
     <div className="space-y-4 pb-12">
@@ -1816,7 +2041,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 ))}
               </div>
 
-              {/* Buscador Global + Mostrar filas vacías + Imprimir Hoja Supervisor (estilo Inventario) */}
+              {/* Buscador Global + Mostrar filas vacías + Imprimir Hoja Supervisor */}
               <div className="flex flex-wrap items-center gap-2">
                 {!isGlobalSearchActive && (
                   <label className="inline-flex items-center gap-1.5 text-xs text-gray-300 font-bold cursor-pointer bg-[#0d1017] px-3 py-1.5 rounded-xl border border-white/10">
@@ -2443,10 +2668,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           </div>
 
           {/* ================================================================= */}
-          {/* VISTA NATIVA DE LA HOJA DEL SUPERVISOR (ESTILO LIMPIO + FILTRO PC=0) */}
+          {/* VISTA NATIVA DE LA HOJA DEL SUPERVISOR (EN VIVO + FALTA ALMACÉN)  */}
           {/* ================================================================= */}
           <div className="bg-[#12161f] border border-[#00f2fe]/25 rounded-2xl p-4 md:p-5 shadow-lg space-y-4">
-            {/* Barra de herramientas de la Hoja del Supervisor */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-blue-500/15 border border-blue-400/35 text-blue-300">
@@ -2468,14 +2692,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                     )}
                   </h3>
                   <p className="text-[11px] text-gray-400">
-                    Desmarca las órdenes completadas o usa &ldquo;Ocultar PC = 0&rdquo; para que no
-                    salgan en la impresión
+                    Se actualiza al instante al digitar arriba • Usa &ldquo;Ocultar PC = 0&rdquo;
+                    para ocultar órdenes completadas en la impresión
                   </p>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {/* Botón rápido para ocultar/mostrar órdenes con PC = 0 */}
                 <button
                   type="button"
                   onClick={() => setHideZeroPcRows((prev) => !prev)}
@@ -2544,7 +2767,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               </div>
             ) : parsedSupervisor ? (
               <div className="space-y-4">
-                {/* 1. Tabla Nativa de Resumen Semanal del Supervisor */}
+                {/* 1. Tabla Nativa de Resumen Semanal + Columna FALTA POR ALMACÉN */}
                 <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#0d1017]">
                   <div className="bg-blue-700/80 text-white text-center font-black uppercase text-xs py-1.5 tracking-wider border-b border-white/15">
                     {parsedSupervisor.subtitle} • {parsedSupervisor.title}
@@ -2582,8 +2805,17 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                         >
                           DIGITADA N/S
                         </th>
-                        <th rowSpan={2} className="px-2 py-2 font-black text-amber-300">
+                        <th
+                          rowSpan={2}
+                          className="px-2 py-2 border-r border-white/10 font-black text-amber-300"
+                        >
                           DIFERENCIA
+                        </th>
+                        <th
+                          rowSpan={2}
+                          className="px-2.5 py-2 font-black text-orange-300 bg-orange-500/15"
+                        >
+                          FALTA POR ALMACÉN
                         </th>
                       </tr>
                       <tr className="bg-[#121722] text-[9px] text-gray-400 border-b border-white/10">
@@ -2609,7 +2841,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                               {p.sup}
                             </td>
                             <td className="px-1.5 py-2 border-r border-white/10 text-emerald-300">
-                              {p.ns || '0'}
+                              {p.ns}
                             </td>
                           </React.Fragment>
                         ))}
@@ -2619,8 +2851,42 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                         <td className="px-2 py-2 border-r border-white/10 font-black text-emerald-300">
                           {parsedSupervisor.prodTotalNs}
                         </td>
-                        <td className="px-2 py-2 font-black text-amber-300">
+                        <td
+                          className={`px-2 py-2 border-r border-white/10 font-black ${
+                            parsedSupervisor.diferencia === 0
+                              ? 'text-emerald-300'
+                              : parsedSupervisor.diferencia > 0
+                              ? 'text-[#00f2fe]'
+                              : 'text-rose-400'
+                          }`}
+                        >
                           {parsedSupervisor.diferencia}
+                        </td>
+                        {/* Celda Editable: Falta por Almacén */}
+                        <td className="px-2 py-1.5 bg-orange-500/10">
+                          <input
+                            type="number"
+                            disabled={isReadOnlyBackup}
+                            value={activeFaltaAlmacenStr}
+                            placeholder="0"
+                            title="Cantidad que no se pudo capturar por falta de proceso de almacén"
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setFaltaAlmacenByLine((prev) => ({
+                                ...prev,
+                                [almacenKey]: val,
+                              }));
+                            }}
+                            onBlur={(e) => commitFaltaAlmacen(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                commitFaltaAlmacen((e.target as HTMLInputElement).value);
+                                (e.target as HTMLInputElement).blur();
+                              }
+                            }}
+                            className="w-20 px-2 py-1 text-center rounded-lg bg-[#12161f] border border-orange-400/50 focus:border-orange-300 text-orange-300 font-mono font-black outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          />
                         </td>
                       </tr>
 
@@ -2640,7 +2906,12 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                         <td className="px-2 py-1.5 border-r border-white/10">
                           {parsedSupervisor.prodTotalNs}
                         </td>
-                        <td className="px-2 py-1.5">{parsedSupervisor.diferencia}</td>
+                        <td className="px-2 py-1.5 border-r border-white/10">
+                          {parsedSupervisor.diferencia}
+                        </td>
+                        <td className="px-2 py-1.5 text-orange-300 bg-orange-500/10">
+                          {activeFaltaAlmacenNum}
+                        </td>
                       </tr>
                     </tbody>
                   </table>
@@ -2852,40 +3123,104 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         </div>
       )}
 
-      {/* VISTA 2: PESTAÑAS DE RESUMEN Y AUDITORÍA */}
+      {/* VISTA 2: PESTAÑAS DE RESUMEN (RG, RG/DIA, VALIDACIÓN, ETC.) CON IMPRESIÓN NATIVA */}
       {activeView !== 'DIAS_LINEAS' && (
-        <div className="bg-[#12161f] border border-white/10 rounded-2xl p-4 shadow-lg space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-black uppercase text-amber-300">{activeView}</h3>
-            <span className="text-xs text-gray-400">
-              {summaryRows.length.toLocaleString()} filas cargadas
-            </span>
+        <div className="bg-[#12161f] border border-[#00f2fe]/25 rounded-2xl p-4 md:p-5 shadow-lg space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 rounded-xl bg-amber-500/15 border border-amber-400/35 text-amber-300">
+                <BarChart3 className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-black uppercase text-amber-300 tracking-wide">
+                  {activeView}
+                </h3>
+                <p className="text-[11px] text-gray-400">
+                  {filteredSummaryRows.filter((r) => r.some((c) => String(c || '').trim() !== '')).length}{' '}
+                  filas visibles • Vista nativa lista para impresión
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder={`Buscar en ${activeView}...`}
+                  value={summarySearchTerm}
+                  onChange={(e) => setSummarySearchTerm(e.target.value)}
+                  className="pl-8 pr-7 py-1.5 rounded-xl bg-[#0d1017] border border-white/10 focus:border-[#00f2fe] text-xs text-white placeholder-gray-500 outline-none w-56"
+                />
+                {summarySearchTerm && (
+                  <button
+                    type="button"
+                    onClick={() => setSummarySearchTerm('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={executeNativePrintSummaryTab}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs transition-all cursor-pointer shadow-[0_0_12px_rgba(0,242,254,0.25)]"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Imprimir {activeView}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => loadSummaryTab(activeView, selectedFileId)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 text-xs font-bold border border-white/10 cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${
+                    loadingSummary ? 'animate-spin text-amber-400' : ''
+                  }`}
+                />
+                <span>Refrescar</span>
+              </button>
+            </div>
           </div>
 
-          <div className="overflow-auto max-h-[68vh] custom-scrollbar border border-white/10 rounded-xl">
+          <div className="overflow-auto max-h-[68vh] custom-scrollbar border border-white/10 rounded-xl bg-[#0d1017]">
             {loadingSummary ? (
               <div className="py-16 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
                 <RefreshCw className="w-4 h-4 animate-spin text-amber-400" />
                 <span>Cargando hoja {activeView}...</span>
               </div>
-            ) : summaryRows.length > 0 ? (
-              <table className="w-full text-left text-xs border-collapse">
+            ) : filteredSummaryRows.length > 0 ? (
+              <table className="w-full text-center text-xs border-collapse font-mono">
                 <tbody>
-                  {summaryRows.map((rowVals, rIdx) => {
+                  {filteredSummaryRows.map((rowVals, rIdx) => {
                     const hasContent = rowVals.some((cell) => String(cell || '').trim() !== '');
                     if (!hasContent) return null;
+                    const isTotalRow = rowVals.some((cell) =>
+                      String(cell || '').toUpperCase().includes('TOTAL')
+                    );
                     return (
-                      <tr key={rIdx} className="border-b border-white/5 hover:bg-white/5">
+                      <tr
+                        key={rIdx}
+                        className={`border-b border-white/10 ${
+                          isTotalRow ? 'bg-white/[0.05] font-black' : 'hover:bg-white/5'
+                        }`}
+                      >
                         {rowVals.map((cellVal, cIdx) => {
                           const bg = (summaryBg[rIdx]?.[cIdx] || '').toLowerCase();
-                          const isGreen = bg === '#00ff00' || bg === '#d4edda';
-                          const isRed = bg === '#ff0000' || bg === '#f8d7da';
+                          const isGreen = bg === '#00ff00' || bg === '#d4edda' || bg === '#b7e1cd';
+                          const isRed = bg === '#ff0000' || bg === '#f8d7da' || bg === '#f4cccc';
+                          const isBlueHeader = bg === '#1155cc' || bg === '#1c4587' || rIdx < 2;
+
                           return (
                             <td
                               key={cIdx}
-                              className={`py-2 px-2.5 whitespace-nowrap font-mono ${
-                                rIdx < 2
-                                  ? 'bg-[#0d1017] text-[#00f2fe] font-black uppercase text-[10px]'
+                              className={`py-2 px-2.5 border-r border-white/5 whitespace-nowrap ${
+                                isBlueHeader
+                                  ? 'bg-[#161c28] text-[#00f2fe] font-black uppercase text-[10px]'
                                   : isGreen
                                   ? 'bg-emerald-500/20 text-emerald-300 font-bold'
                                   : isRed
@@ -2911,9 +3246,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         </div>
       )}
 
-      {/* ===================================================================== */}
-      {/* MODAL DE IMPRESIÓN ESTILO INVENTARIO - DESGLOSE OPERATIVO */}
-      {/* ===================================================================== */}
+      {/* MODAL DE IMPRESIÓN ESTILO INVENTARIO */}
       {isPrintModalOpen && parsedSupervisor && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
           <div className="bg-[#12161f] border border-[#00f2fe]/45 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
@@ -2932,8 +3265,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             </div>
 
             <p className="text-xs text-gray-300 leading-relaxed">
-              Selecciona qué órdenes deseas incluir en la hoja de impresión (incluye resumen semanal
-              y captura pegada):
+              Selecciona qué órdenes deseas incluir en la hoja de impresión (incluye resumen semanal,
+              Falta por Almacén y captura pegada):
             </p>
 
             <div className="space-y-2.5">
