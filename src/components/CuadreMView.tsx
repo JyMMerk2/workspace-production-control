@@ -94,6 +94,26 @@ interface PendingCellMutation {
   value: string;
 }
 
+interface POOccurrenceDetail {
+  day: DiaSemana;
+  line: LineaProduccion;
+  rowNumber: number;
+  reportado: number;
+  pide: number;
+}
+
+interface POValidationStatus {
+  po: string;
+  totalReportadoWeek: number;
+  maxPide: number;
+  occurrences: POOccurrenceDetail[];
+  sameDayDuplicateDays: DiaSemana[];
+  isSameDayDuplicateInActiveDay: boolean;
+  isOverPide: boolean;
+  isMultiDayValidPartial: boolean;
+  excessAmount: number;
+}
+
 interface CuadreMViewProps {
   authenticatedUser?: string | null;
 }
@@ -141,8 +161,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [isReadOnlyBackup, setIsReadOnlyBackup] = useState<boolean>(false);
   const [backups, setBackups] = useState<BackupFileItem[]>([]);
 
-  // Datos del día activo (7 líneas)
-  const [linesData, setLinesData] = useState<Record<string, CuadreLineBlock>>({});
+  // Datos de toda la semana (LUNES a SABADO) para validación cruzada de PO y cambio instantáneo de día
+  const [weekData, setWeekData] = useState<
+    Partial<Record<DiaSemana, Record<string, CuadreLineBlock>>>
+  >({});
   const [loadingDay, setLoadingDay] = useState<boolean>(false);
   const [lastSync, setLastSync] = useState<string>('');
 
@@ -181,6 +203,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     text: string;
   } | null>(null);
 
+  const linesData = useMemo(() => weekData[selectedDay] || {}, [weekData, selectedDay]);
+
   const loadBootstrap = useCallback(async (targetFileId = '') => {
     try {
       const res = await callCuadreMGAS({
@@ -200,33 +224,30 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     }
   }, []);
 
-  const loadDayData = useCallback(
-    async (day: DiaSemana, fileId: string, silent = false) => {
-      if (!silent) setLoadingDay(true);
-      try {
-        const res = await callCuadreMGAS({
-          action: 'GET_DAY_DATA',
-          day,
-          fileId,
-        });
-        if (res && res.success && res.lines) {
-          setLinesData(res.lines);
-          setDraftCells({});
-          setSelectedRowNumbers([]);
-          setLastSync(new Date().toLocaleTimeString());
-        } else if (!silent && res?.error) {
-          setNotification({ type: 'error', text: res.error });
-        }
-      } catch (err: any) {
-        if (!silent) {
-          setNotification({ type: 'error', text: err.message });
-        }
-      } finally {
-        if (!silent) setLoadingDay(false);
+  // Carga los 6 días de la semana para validar POs repetidos entre días vs cantidad pedida
+  const loadWeekData = useCallback(async (fileId: string, silent = false) => {
+    if (!silent) setLoadingDay(true);
+    try {
+      const res = await callCuadreMGAS({
+        action: 'GET_WEEK_DATA',
+        fileId,
+      });
+      if (res && res.success && res.weekLines) {
+        setWeekData(res.weekLines);
+        setDraftCells({});
+        setSelectedRowNumbers([]);
+        setLastSync(new Date().toLocaleTimeString());
+      } else if (!silent && res?.error) {
+        setNotification({ type: 'error', text: res.error });
       }
-    },
-    []
-  );
+    } catch (err: any) {
+      if (!silent) {
+        setNotification({ type: 'error', text: err.message });
+      }
+    } finally {
+      if (!silent) setLoadingDay(false);
+    }
+  }, []);
 
   const loadSummaryTab = useCallback(async (sheetName: string, fileId: string) => {
     setLoadingSummary(true);
@@ -257,15 +278,15 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   useEffect(() => {
     setSelectedRowNumbers([]);
     if (activeView === 'DIAS_LINEAS') {
-      loadDayData(selectedDay, selectedFileId, false);
+      loadWeekData(selectedFileId, false);
     } else {
       loadSummaryTab(activeView, selectedFileId);
     }
-  }, [activeView, selectedDay, selectedFileId, loadDayData, loadSummaryTab]);
+  }, [activeView, selectedFileId, loadWeekData, loadSummaryTab]);
 
   useEffect(() => {
     setSelectedRowNumbers([]);
-  }, [selectedLine]);
+  }, [selectedDay, selectedLine]);
 
   // Procesador secuencial en segundo plano para enviar cambios a Google Sheets sin bloquear el teclado
   const processMutationQueue = useCallback(async () => {
@@ -289,8 +310,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         });
 
         if (res && res.success && res.row) {
-          setLinesData((prev) => {
-            const currentBlock = prev[task.line];
+          setWeekData((prev) => {
+            const dayBlocks = prev[task.day] || {};
+            const currentBlock = dayBlocks[task.line];
             if (!currentBlock) return prev;
             const nextRows = currentBlock.rows.map((r) =>
               r.rowNumber === task.rowNumber ? { ...r, ...res.row, isEmpty: false } : r
@@ -300,12 +322,15 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             const sumCapturado = nextRows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0);
             return {
               ...prev,
-              [task.line]: {
-                ...currentBlock,
-                rows: nextRows,
-                sumReportado,
-                sumPide,
-                sumCapturado,
+              [task.day]: {
+                ...dayBlocks,
+                [task.line]: {
+                  ...currentBlock,
+                  rows: nextRows,
+                  sumReportado,
+                  sumPide,
+                  sumCapturado,
+                },
               },
             };
           });
@@ -345,9 +370,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         if (numNew === row.reportado && !(cleanVal === '' && row.reportado !== 0)) return;
       }
 
-      // 1. Actualizar estado local instantáneamente (0 ms)
-      setLinesData((prev) => {
-        const currentBlock = prev[targetLine];
+      // 1. Actualizar estado local de la semana instantáneamente (0 ms)
+      setWeekData((prev) => {
+        const dayBlocks = prev[selectedDay] || {};
+        const currentBlock = dayBlocks[targetLine];
         if (!currentBlock) return prev;
         const nextRows = currentBlock.rows.map((r) => {
           if (r.rowNumber !== row.rowNumber) return r;
@@ -379,12 +405,15 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
         return {
           ...prev,
-          [targetLine]: {
-            ...currentBlock,
-            rows: nextRows,
-            sumReportado,
-            sumPide,
-            sumCapturado,
+          [selectedDay]: {
+            ...dayBlocks,
+            [targetLine]: {
+              ...currentBlock,
+              rows: nextRows,
+              sumReportado,
+              sumPide,
+              sumCapturado,
+            },
           },
         };
       });
@@ -465,7 +494,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       });
 
       if (res && res.success && res.lines) {
-        setLinesData(res.lines);
+        setWeekData((prev) => ({ ...prev, [selectedDay]: res.lines }));
         setDraftCells({});
         setSelectedRowNumbers([]);
         setLastSync(new Date().toLocaleTimeString());
@@ -502,7 +531,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       });
 
       if (res && res.success && res.lines) {
-        setLinesData(res.lines);
+        setWeekData((prev) => ({ ...prev, [selectedDay]: res.lines }));
         setDraftCells({});
         setSelectedRowNumbers([]);
         setLastSync(new Date().toLocaleTimeString());
@@ -569,7 +598,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           await loadBootstrap('');
         }
         setSelectedFileId('');
-        await loadDayData(selectedDay, '', false);
+        await loadWeekData('', false);
         setNotification({
           type: 'success',
           text: res.message || 'Semana reiniciada y backup creado con éxito.',
@@ -599,7 +628,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           type: 'success',
           text: res.message || 'Contratos cerrados (CE) eliminados.',
         });
-        await loadDayData(selectedDay, selectedFileId, false);
+        await loadWeekData(selectedFileId, false);
       } else {
         setNotification({
           type: 'error',
@@ -633,52 +662,121 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     }
   };
 
-  // Detección instantánea en tiempo real de PO repetidos (incluye lo que se está escribiendo en vivo)
-  const duplicateAnalysis = useMemo(() => {
-    const globalCounts = new Map<string, number>();
-    const lineLocations = new Map<string, Set<LineaProduccion>>();
-    const perLineCounts: Record<string, Map<string, number>> = {};
+  // =========================================================================
+  // VALIDACIÓN SEMANAL DE PO REPETIDOS (MISMO DÍA VS ENTRE DÍAS VS CANTIDAD PIDE)
+  // =========================================================================
+  const weeklyValidation = useMemo(() => {
+    const poMap = new Map<
+      string,
+      {
+        po: string;
+        totalReportadoWeek: number;
+        maxPide: number;
+        occurrences: POOccurrenceDetail[];
+      }
+    >();
 
-    for (const lineKey of LINEAS_PRODUCCION) {
-      const counts = new Map<string, number>();
-      perLineCounts[lineKey] = counts;
-      const blk = linesData[lineKey];
-      if (!blk) continue;
+    for (const dayKey of DIAS_SEMANA) {
+      const dayBlocks = weekData[dayKey];
+      if (!dayBlocks) continue;
 
-      for (const r of blk.rows) {
-        const ordenKey = `${selectedDay}_${lineKey}_${r.rowNumber}_orden`;
-        const effectiveOrden = (
-          draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
-        )
-          .trim()
-          .toUpperCase();
+      for (const lineKey of LINEAS_PRODUCCION) {
+        const blk = dayBlocks[lineKey];
+        if (!blk) continue;
 
-        if (!effectiveOrden) continue;
+        for (const r of blk.rows) {
+          const ordenKey = `${dayKey}_${lineKey}_${r.rowNumber}_orden`;
+          const repKey = `${dayKey}_${lineKey}_${r.rowNumber}_reportado`;
 
-        counts.set(effectiveOrden, (counts.get(effectiveOrden) || 0) + 1);
-        globalCounts.set(effectiveOrden, (globalCounts.get(effectiveOrden) || 0) + 1);
+          const effectiveOrden = (
+            draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
+          )
+            .trim()
+            .toUpperCase();
 
-        if (!lineLocations.has(effectiveOrden)) {
-          lineLocations.set(effectiveOrden, new Set());
+          if (!effectiveOrden) continue;
+
+          const effectiveRep =
+            draftCells[repKey] !== undefined
+              ? parseFloat(draftCells[repKey]) || 0
+              : Number(r.reportado) || 0;
+          const effectivePide = Number(r.pide) || 0;
+
+          if (!poMap.has(effectiveOrden)) {
+            poMap.set(effectiveOrden, {
+              po: effectiveOrden,
+              totalReportadoWeek: 0,
+              maxPide: 0,
+              occurrences: [],
+            });
+          }
+
+          const entry = poMap.get(effectiveOrden)!;
+          entry.totalReportadoWeek += effectiveRep;
+          if (effectivePide > entry.maxPide) {
+            entry.maxPide = effectivePide;
+          }
+          entry.occurrences.push({
+            day: dayKey,
+            line: lineKey,
+            rowNumber: r.rowNumber,
+            reportado: effectiveRep,
+            pide: effectivePide,
+          });
         }
-        lineLocations.get(effectiveOrden)!.add(lineKey);
       }
     }
 
-    const duplicatedPOs: { po: string; count: number; lines: LineaProduccion[] }[] = [];
-    globalCounts.forEach((count, po) => {
-      if (count > 1) {
-        duplicatedPOs.push({
-          po,
-          count,
-          lines: Array.from(lineLocations.get(po) || []),
-        });
+    const statusByPO = new Map<string, POValidationStatus>();
+    const activeDayAlerts: POValidationStatus[] = [];
+
+    poMap.forEach((entry, po) => {
+      const countByDay = new Map<DiaSemana, number>();
+      for (const occ of entry.occurrences) {
+        countByDay.set(occ.day, (countByDay.get(occ.day) || 0) + 1);
+      }
+
+      const sameDayDuplicateDays: DiaSemana[] = [];
+      countByDay.forEach((cnt, d) => {
+        if (cnt > 1) sameDayDuplicateDays.push(d);
+      });
+
+      const isSameDayDuplicateInActiveDay = (countByDay.get(selectedDay) || 0) > 1;
+      const isOverPide = entry.maxPide > 0 && entry.totalReportadoWeek > entry.maxPide;
+      const excessAmount = isOverPide ? entry.totalReportadoWeek - entry.maxPide : 0;
+
+      // Si aparece en más de 1 día pero NO se repite en el mismo día y NO sobrepasa PIDE -> Entrega parcial válida
+      const isMultiDayValidPartial =
+        entry.occurrences.length > 1 &&
+        sameDayDuplicateDays.length === 0 &&
+        !isOverPide;
+
+      const status: POValidationStatus = {
+        po,
+        totalReportadoWeek: entry.totalReportadoWeek,
+        maxPide: entry.maxPide,
+        occurrences: entry.occurrences,
+        sameDayDuplicateDays,
+        isSameDayDuplicateInActiveDay,
+        isOverPide,
+        isMultiDayValidPartial,
+        excessAmount,
+      };
+
+      statusByPO.set(po, status);
+
+      // Mostrar en el banner de alerta si el PO está en el día activo y tiene problema
+      // (ya sea repetido en este mismo día o sobrepasando PIDE en la semana)
+      const appearsInActiveDay = entry.occurrences.some((o) => o.day === selectedDay);
+      if (appearsInActiveDay && (isSameDayDuplicateInActiveDay || isOverPide)) {
+        activeDayAlerts.push(status);
       }
     });
 
-    const dupCountByLine: Record<string, number> = {};
+    // Conteo de filas con alerta roja por línea en el día activo
+    const alertCountByLine: Record<string, number> = {};
     for (const lineKey of LINEAS_PRODUCCION) {
-      let dupRows = 0;
+      let count = 0;
       const blk = linesData[lineKey];
       if (blk) {
         for (const r of blk.rows) {
@@ -688,22 +786,21 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           )
             .trim()
             .toUpperCase();
-          if (effectiveOrden && (globalCounts.get(effectiveOrden) || 0) > 1) {
-            dupRows++;
+          const st = effectiveOrden ? statusByPO.get(effectiveOrden) : undefined;
+          if (st && (st.isSameDayDuplicateInActiveDay || st.isOverPide)) {
+            count++;
           }
         }
       }
-      dupCountByLine[lineKey] = dupRows;
+      alertCountByLine[lineKey] = count;
     }
 
     return {
-      globalCounts,
-      perLineCounts,
-      lineLocations,
-      duplicatedPOs,
-      dupCountByLine,
+      statusByPO,
+      activeDayAlerts,
+      alertCountByLine,
     };
-  }, [linesData, draftCells, selectedDay]);
+  }, [weekData, linesData, draftCells, selectedDay]);
 
   // Totales consolidados del día seleccionado en las 7 líneas
   const dayTotals = useMemo(() => {
@@ -728,8 +825,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const currentLineBlock = linesData[selectedLine];
   const isGlobalSearchActive = searchTerm.trim().length > 0;
 
-  // Si hay búsqueda activa, busca en TODOS los módulos (CUSTOM, SP1, SP2, BB1, BB2, UBL3, UBL4)
-  // y muestra quién lo reportó (moduleKey) + dónde se capturó según la fórmula ARRAYFORMULA (capturadoEn)
+  // Buscador global en los 7 módulos del día seleccionado
   const visibleLineRows = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
 
@@ -861,7 +957,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               type="button"
               onClick={() =>
                 activeView === 'DIAS_LINEAS'
-                  ? loadDayData(selectedDay, selectedFileId, false)
+                  ? loadWeekData(selectedFileId, false)
                   : loadSummaryTab(activeView, selectedFileId)
               }
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 font-bold text-xs border border-white/10 transition-all cursor-pointer"
@@ -981,27 +1077,50 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       {/* VISTA 1: CAPTURA DIARIA POR DÍA Y LÍNEA */}
       {activeView === 'DIAS_LINEAS' && (
         <div className="space-y-4">
-          {/* Alerta Roja Inmediata si existen PO Repetidos en el día activo */}
-          {duplicateAnalysis.duplicatedPOs.length > 0 && (
-            <div className="p-3.5 rounded-2xl bg-rose-500/20 border border-rose-500/60 text-rose-100 text-xs flex flex-wrap items-center justify-between gap-2 shadow-[0_0_20px_rgba(244,63,94,0.2)]">
-              <div className="flex items-center gap-2.5">
+          {/* Alerta Roja Detallada: PO Repetido en el mismo día O Exceso Semanal sobre Cantidad Pedida */}
+          {weeklyValidation.activeDayAlerts.length > 0 && (
+            <div className="p-3.5 rounded-2xl bg-rose-500/20 border border-rose-500/60 text-rose-100 text-xs space-y-2 shadow-[0_0_20px_rgba(244,63,94,0.2)]">
+              <div className="flex items-center gap-2 font-black uppercase text-rose-300">
                 <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 animate-pulse" />
-                <div>
-                  <span className="font-black uppercase text-rose-300">
-                    ¡PO Repetido Detectado en {selectedDay}!
-                  </span>{' '}
-                  <span>
-                    Revisa y corrige los siguientes registros marcados en rojo:{' '}
-                    {duplicateAnalysis.duplicatedPOs.map((d, idx) => (
-                      <React.Fragment key={d.po}>
-                        <strong className="font-mono bg-rose-500/30 px-1.5 py-0.5 rounded border border-rose-400/50 text-white">
-                          {d.po} ({d.count}x • {d.lines.join(', ')})
-                        </strong>
-                        {idx < duplicateAnalysis.duplicatedPOs.length - 1 ? ', ' : ''}
-                      </React.Fragment>
-                    ))}
-                  </span>
-                </div>
+                <span>¡Revisar y Corregir PO en {selectedDay}!</span>
+              </div>
+
+              <div className="space-y-1.5 pl-7">
+                {weeklyValidation.activeDayAlerts.map((alert) => {
+                  const locationsText = alert.occurrences
+                    .map((o) => `${o.day} [${o.line} #${o.rowNumber}: ${o.reportado} pcs]`)
+                    .join(' + ');
+
+                  return (
+                    <div
+                      key={alert.po}
+                      className="flex flex-wrap items-center gap-2 bg-rose-950/60 px-2.5 py-1.5 rounded-xl border border-rose-500/40"
+                    >
+                      <span className="font-mono font-black text-white bg-rose-600 px-2 py-0.5 rounded">
+                        {alert.po}
+                      </span>
+
+                      {alert.isOverPide && (
+                        <span className="font-bold text-rose-200">
+                          Excede cantidad pedida: Reportado{' '}
+                          <strong className="text-white">{alert.totalReportadoWeek}</strong> vs Pide{' '}
+                          <strong className="text-amber-300">{alert.maxPide}</strong> (
+                          <strong className="text-rose-300">+{alert.excessAmount} de más</strong>)
+                        </span>
+                      )}
+
+                      {alert.isSameDayDuplicateInActiveDay && !alert.isOverPide && (
+                        <span className="font-bold text-rose-200">
+                          Repetido dentro de {selectedDay}
+                        </span>
+                      )}
+
+                      <span className="text-gray-300 font-mono text-[11px]">
+                        → Ubicación: <strong>{locationsText}</strong>
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1135,7 +1254,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                     const totalCap = blk ? blk.sumCapturado : 0;
                     const totalRep = blk ? blk.sumReportado : 0;
                     const isSelected = selectedLine === lineKey;
-                    const lineDupCount = duplicateAnalysis.dupCountByLine[lineKey] || 0;
+                    const lineAlertCount = weeklyValidation.alertCountByLine[lineKey] || 0;
 
                     return (
                       <button
@@ -1143,7 +1262,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                         type="button"
                         onClick={() => setSelectedLine(lineKey)}
                         className={`px-3.5 py-2 rounded-xl border text-xs font-black transition-all flex items-center gap-2 cursor-pointer ${
-                          lineDupCount > 0
+                          lineAlertCount > 0
                             ? isSelected
                               ? 'bg-rose-500/25 border-rose-400 text-rose-200'
                               : 'bg-rose-500/15 border-rose-500/50 text-rose-300 hover:border-rose-400'
@@ -1156,12 +1275,12 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                         <span className="px-1.5 py-0.5 rounded bg-black/40 font-mono text-[10px] text-white">
                           Cap: {totalCap} / Rep: {totalRep}
                         </span>
-                        {lineDupCount > 0 && (
+                        {lineAlertCount > 0 && (
                           <span
-                            title={`${lineDupCount} fila(s) con PO repetido`}
+                            title={`${lineAlertCount} fila(s) con error de repetición o exceso`}
                             className="px-1.5 py-0.5 rounded bg-rose-600 text-white font-mono text-[9px] font-black"
                           >
-                            {lineDupCount} DUP
+                            {lineAlertCount} ERR
                           </span>
                         )}
                       </button>
@@ -1178,7 +1297,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                       min={1}
                       max={20}
                       value={insertCount}
-                      onChange={(e) => setInsertCount(Math.max(1, Math.min(20, Number(e.target.value) || 1)))}
+                      onChange={(e) =>
+                        setInsertCount(Math.max(1, Math.min(20, Number(e.target.value) || 1)))
+                      }
                       className="w-12 px-1.5 py-0.5 text-center rounded bg-[#12161f] border border-white/15 text-xs font-mono font-bold text-[#00f2fe] outline-none"
                     />
                     <span className="text-[10px] font-bold uppercase text-gray-400">en fila #</span>
@@ -1187,7 +1308,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                       min={2}
                       max={98}
                       value={insertAtRow}
-                      onChange={(e) => setInsertAtRow(Math.max(2, Math.min(98, Number(e.target.value) || 2)))}
+                      onChange={(e) =>
+                        setInsertAtRow(Math.max(2, Math.min(98, Number(e.target.value) || 2)))
+                      }
                       className="w-12 px-1.5 py-0.5 text-center rounded bg-[#12161f] border border-white/15 text-xs font-mono font-bold text-white outline-none"
                     />
                     <button
@@ -1235,7 +1358,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               {loadingDay ? (
                 <div className="py-16 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
                   <RefreshCw className="w-4 h-4 animate-spin text-[#00f2fe]" />
-                  <span>Cargando datos de {selectedDay}...</span>
+                  <span>Cargando datos de la semana...</span>
                 </div>
               ) : (
                 <table className="w-full text-left text-xs border-collapse">
@@ -1279,10 +1402,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                   <tbody className="divide-y divide-white/5">
                     {visibleLineRows.length === 0 ? (
                       <tr>
-                        <td
-                          colSpan={12}
-                          className="py-12 text-center text-xs text-gray-500"
-                        >
+                        <td colSpan={12} className="py-12 text-center text-xs text-gray-500">
                           {isGlobalSearchActive
                             ? `No se encontró "${searchTerm}" en ninguno de los 7 módulos de ${selectedDay}.`
                             : 'No hay filas para mostrar.'}
@@ -1307,18 +1427,19 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                           draftCells[comKey] !== undefined ? draftCells[comKey] : row.comentario;
 
                         const normalizedOrden = ordenDisplay.trim().toUpperCase();
-                        const totalOccurrences = normalizedOrden
-                          ? duplicateAnalysis.globalCounts.get(normalizedOrden) || 0
-                          : 0;
-                        const isDuplicatePO = totalOccurrences > 1;
-                        const otherLinesWithPO = isDuplicatePO
-                          ? Array.from(
-                              duplicateAnalysis.lineLocations.get(normalizedOrden) || []
-                            ).filter((l) => l !== rowModule)
-                          : [];
+                        const poStatus = normalizedOrden
+                          ? weeklyValidation.statusByPO.get(normalizedOrden)
+                          : undefined;
+
+                        const hasRedAlert = Boolean(
+                          poStatus && (poStatus.isSameDayDuplicateInActiveDay || poStatus.isOverPide)
+                        );
+                        const isValidMultiDayPartial = Boolean(
+                          poStatus && !hasRedAlert && poStatus.isMultiDayValidPartial
+                        );
 
                         const cuadraOk =
-                          !isDuplicatePO &&
+                          !hasRedAlert &&
                           row.reportado > 0 &&
                           row.reportado === row.capturado;
 
@@ -1328,7 +1449,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                           <tr
                             key={`${rowModule}_${row.rowNumber}`}
                             className={`transition-colors ${
-                              isDuplicatePO
+                              hasRedAlert
                                 ? 'bg-rose-500/20 hover:bg-rose-500/25 border-l-4 border-l-rose-500'
                                 : isRowSelected
                                 ? 'bg-amber-500/15'
@@ -1350,7 +1471,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
                             <td
                               className={`py-1.5 px-2.5 text-center font-mono ${
-                                isDuplicatePO ? 'text-rose-300 font-black' : 'text-gray-500'
+                                hasRedAlert ? 'text-rose-300 font-black' : 'text-gray-500'
                               }`}
                             >
                               #{row.rowNumber}
@@ -1384,7 +1505,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                               )}
                             </td>
 
-                            {/* COLUMNA B: ORDEN */}
+                            {/* COLUMNA B: ORDEN + BADGE DE EXCESO SEMANAL O PARCIAL VÁLIDA */}
                             <td className="py-1.5 px-3 font-mono font-bold">
                               <div className="inline-flex items-center gap-2">
                                 <input
@@ -1422,28 +1543,37 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                                     }
                                   }}
                                   className={`w-32 px-2.5 py-1 rounded-lg border font-mono font-bold uppercase placeholder-gray-600 outline-none transition-colors disabled:opacity-60 ${
-                                    isDuplicatePO
+                                    hasRedAlert
                                       ? 'bg-rose-950/80 border-rose-500 text-rose-200 focus:border-rose-400 shadow-[0_0_10px_rgba(244,63,94,0.35)]'
                                       : 'bg-[#0d1017]/80 border-white/10 focus:border-[#00f2fe] focus:bg-[#0d1017] text-[#00f2fe]'
                                   }`}
                                 />
 
-                                {isDuplicatePO && (
+                                {hasRedAlert && poStatus && (
                                   <span
-                                    title={
-                                      otherLinesWithPO.length > 0
-                                        ? `PO repetido ${totalOccurrences} veces (también en ${otherLinesWithPO.join(', ')})`
-                                        : `PO repetido ${totalOccurrences} veces en ${rowModule}`
-                                    }
+                                    title={poStatus.occurrences
+                                      .map((o) => `${o.day} (${o.line} #${o.rowNumber}: ${o.reportado})`)
+                                      .join(' + ')}
                                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 text-white text-[9px] font-black uppercase tracking-wider shrink-0"
                                   >
                                     <AlertTriangle className="w-3 h-3" />
                                     <span>
-                                      Repetido ({totalOccurrences}x
-                                      {otherLinesWithPO.length > 0
-                                        ? ` • ${otherLinesWithPO.join('/')}`
-                                        : ''}
-                                      )
+                                      {poStatus.isOverPide
+                                        ? `Exceso (${poStatus.totalReportadoWeek}/${poStatus.maxPide})`
+                                        : `Repetido en ${selectedDay}`}
+                                    </span>
+                                  </span>
+                                )}
+
+                                {isValidMultiDayPartial && poStatus && (
+                                  <span
+                                    title={`Entrega parcial válida en la semana: ${poStatus.occurrences
+                                      .map((o) => `${o.day} (${o.reportado})`)
+                                      .join(' + ')} = ${poStatus.totalReportadoWeek}/${poStatus.maxPide}`}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[9px] font-black uppercase tracking-wider shrink-0"
+                                  >
+                                    <span>
+                                      Parcial OK ({poStatus.totalReportadoWeek}/{poStatus.maxPide})
                                     </span>
                                   </span>
                                 )}
@@ -1495,7 +1625,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                                   }
                                 }}
                                 className={`w-22 px-2.5 py-1 text-right rounded-lg border font-mono font-bold placeholder-gray-600 outline-none transition-colors disabled:opacity-60 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
-                                  isDuplicatePO
+                                  hasRedAlert
                                     ? 'bg-rose-950/60 border-rose-500/70 text-rose-200 focus:border-rose-400'
                                     : 'bg-[#0d1017]/80 border-white/10 focus:border-emerald-400 focus:bg-[#0d1017] text-emerald-300'
                                 }`}
