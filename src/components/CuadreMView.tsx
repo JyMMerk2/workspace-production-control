@@ -964,7 +964,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   };
 
   // =========================================================================
-  // PARSEO NATIVO DE LA HOJA DEL SUPERVISOR CON CÁLCULO INSTANTÁNEO (0 MS)
+  // PARSEO NATIVO DE LA HOJA DEL SUPERVISOR CON CÁLCULO REAL POR FILA (0 MS)
   // =========================================================================
   const parsedSupervisor = useMemo<ParsedSupervisorView | null>(() => {
     if (!supervisorSheet || !supervisorSheet.values || supervisorSheet.values.length < 18) {
@@ -986,13 +986,14 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     const supervisorName = (supRow[0] || '').trim();
     const moduleNumber = (supRow[1] || '').trim();
 
-    // Calcular en tiempo real (0ms) lo digitado en weekData + draftCells para esta línea
+    // Calcular en tiempo real (0ms) sumando fila por fila Reportado (Col E) y Capturado real (Col G)
     const liveReportedByContract = new Map<string, number>();
     const liveDaySums = DIAS_SEMANA.map((dayKey) => {
       const blk = weekData[dayKey]?.[selectedLine];
       if (!blk) return { sup: 0, ns: 0, hasData: false };
 
       let supSum = 0;
+      let nsRealSum = 0;
       for (const r of blk.rows) {
         const ordenKey = `${dayKey}_${selectedLine}_${r.rowNumber}_orden`;
         const repKey = `${dayKey}_${selectedLine}_${r.rowNumber}_reportado`;
@@ -1005,8 +1006,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           draftCells[repKey] !== undefined
             ? parseFloat(draftCells[repKey]) || 0
             : Number(r.reportado) || 0;
+        const effCap = Number(r.capturado) || 0;
 
         supSum += effRep;
+        nsRealSum += effCap;
         if (effOrden) {
           liveReportedByContract.set(
             effOrden,
@@ -1016,7 +1019,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       }
       return {
         sup: supSum,
-        ns: Number(blk.sumCapturado) || 0,
+        ns: nsRealSum,
         hasData: true,
       };
     });
@@ -1621,7 +1624,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       if (!blk) continue;
       reportado += Number(blk.sumReportado) || 0;
       pide += Number(blk.sumPide) || 0;
-      capturado += Number(blk.sumCapturado) || 0;
+      capturado += blk.rows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0);
     }
     return {
       reportado,
@@ -2111,7 +2114,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
                   {LINEAS_PRODUCCION.map((lineKey) => {
                     const blk = linesData[lineKey];
-                    const totalCap = blk ? blk.sumCapturado : 0;
+                    const totalCap = blk
+                      ? blk.rows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0)
+                      : 0;
                     const totalRep = blk ? blk.sumReportado : 0;
                     const isSelected = selectedLine === lineKey;
                     const lineAlertCount = weeklyValidation.alertCountByLine[lineKey] || 0;
