@@ -591,7 +591,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         }
         return Array.from(map.values())
           .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
-          .slice(0, 3500);
+          .slice(0, 300); // Optimizado: conserva últimos 300 eventos para evitar payloads gigantes
       };
 
       let listaLocal: Nave6ActivityEvent[] = [];
@@ -803,7 +803,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     fetchTrashItems(false);
   };
 
-  // Cargar y sincronizar metadatos de Digitado (quién y cuándo lo marcó) vía Supabase
+  // Cargar y sincronizar metadatos de Digitado (1 carga inicial + Realtime en lugar de polling cada 10s)
   const loadDigitadoMeta = useCallback(async () => {
     try {
       if (!supabase) return;
@@ -827,8 +827,54 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
   useEffect(() => {
     loadDigitadoMeta();
-    const interval = setInterval(loadDigitadoMeta, 10000);
-    return () => clearInterval(interval);
+
+    let channel: any = null;
+    try {
+      if (supabase) {
+        channel = supabase
+          .channel('nave6-digitado-meta-channel')
+          .on(
+            'postgres_changes',
+            {
+              event: '*',
+              schema: 'public',
+              table: 'boombah_announcements',
+              filter: 'id=eq.global_nave6_digitado_meta',
+            },
+            (payload) => {
+              const row = payload.new as any;
+              if (row?.message) {
+                try {
+                  const parsed = JSON.parse(row.message);
+                  if (parsed && typeof parsed === 'object') {
+                    setDigitadoMetaMap(parsed);
+                    localStorage.setItem(DIGITADO_META_CACHE_KEY, JSON.stringify(parsed));
+                  }
+                } catch {
+                  // Ignorar error de parseo
+                }
+              }
+            }
+          )
+          .subscribe();
+      }
+    } catch {
+      // Silencioso
+    }
+
+    // Respaldo ligero cada 5 minutos (300,000 ms) solo si la pestaña está activa
+    const backupInterval = setInterval(() => {
+      if (!document.hidden) {
+        loadDigitadoMeta();
+      }
+    }, 300000);
+
+    return () => {
+      if (channel && supabase) {
+        supabase.removeChannel(channel);
+      }
+      clearInterval(backupInterval);
+    };
   }, [loadDigitadoMeta]);
 
   const persistDigitadoMeta = async (nextMap: Record<string, DigitadoMeta>) => {
