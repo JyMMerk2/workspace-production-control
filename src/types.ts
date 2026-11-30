@@ -4,6 +4,8 @@ export type TabType =
   | 'sizing-calculator'
   | 'wip-stocks-vendidas'
   | 'wip-demo'
+  | 'cuadre-m'
+  | 'cuadre-f'
   | 'slack-validation'
   | 'seguimiento-ordenes'
   | 'wip'
