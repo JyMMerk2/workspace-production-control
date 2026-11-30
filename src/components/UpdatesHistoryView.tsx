@@ -22,6 +22,7 @@ import {
   Lock,
   MonitorPlay,
   Layers,
+  ClipboardCheck,
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
 
@@ -37,7 +38,7 @@ export interface UpdateEntry {
   year: string;
   steps?: string[];
   tip?: string;
-  mockupType?: 'lotes' | 'inventario' | 'avisos' | 'excel' | 'auto';
+  mockupType?: 'cuadre-m' | 'lotes' | 'inventario' | 'avisos' | 'excel' | 'auto';
 }
 
 interface MediaOverride {
@@ -53,7 +54,7 @@ interface UpdatesHistoryViewProps {
 
 const GITHUB_REPO_COMMITS_BASE =
   'https://api.github.com/repos/JyMMerk2/workspace-production-control/commits';
-const PERMANENT_STORAGE_KEY = 'boombah_updates_history_permanent_v2';
+const PERMANENT_STORAGE_KEY = 'boombah_updates_history_permanent_v3';
 const MEDIA_CACHE_KEY = 'boombah_whats_new_media_v1';
 
 // Usuarios con permiso exclusivo para subir/cambiar fotos o videos de ejemplo
@@ -61,6 +62,25 @@ const ADMIN_USERS = ['JUAN MERCADO', 'JMERCADO', 'ADMIN', 'SUPERVISOR'];
 
 // Novedades destacadas con explicación paso a paso y mockup interactivo
 const FEATURED_SHOWCASE: UpdateEntry[] = [
+  {
+    sha: 'feat-cuadre-m',
+    tag: 'NUEVO',
+    color: 'text-[#00f2fe] border-[#00f2fe]/40 bg-[#00f2fe]/10',
+    title: 'Módulo Nativo Cuadre M (7.0) con digitación ultrarrápida y backups semanales',
+    details:
+      'Captura órdenes y cantidades reportadas directamente sobre el Google Sheet 7.0 CUADRE M sin esperas, alternando entre las 7 líneas, días de la semana, reportes y copias históricas cerradas.',
+    steps: [
+      'Abre "CUADRE M (7.0)" en el menú lateral debajo de Control WIP (Demo) y elige el día y la línea (CUSTOM, SP1, SP2, BB1, BB2, UBL3, UBL4).',
+      'Escribe la Orden (Col B) y presiona Enter para saltar al instante a Reportado (Col E) y continuar fila tras fila sin esperar la red.',
+      'Consulta los resúmenes (Validación Supervisor, RG/DIA, RG, Importe de Meta) o revisa semanas cerradas desde los botones de Backup arriba.',
+    ],
+    tip: 'Puedes enviar el reporte diario/semanal en estilo Neón o Clásico y reiniciar la semana con respaldo automático desde la barra superior.',
+    mockupType: 'cuadre-m',
+    author: 'Juan Mercado',
+    fullDate: '30 nov 2026',
+    timestamp: new Date('2026-11-30T12:15:00').getTime(),
+    year: '2026',
+  },
   {
     sha: 'feat-lotes',
     tag: 'NUEVO',
@@ -141,6 +161,8 @@ const FEATURED_SHOWCASE: UpdateEntry[] = [
 
 function detectMockupType(title: string): UpdateEntry['mockupType'] {
   const lower = title.toLowerCase();
+  if (lower.includes('cuadre m') || lower.includes('cuadrem') || lower.includes('7.0'))
+    return 'cuadre-m';
   if (lower.includes('lote') || lower.includes('flecha') || lower.includes('color')) return 'lotes';
   if (lower.includes('aviso') || lower.includes('cintillo') || lower.includes('toolbar'))
     return 'avisos';
@@ -175,7 +197,12 @@ function parseCommitEntry(entry: any): UpdateEntry {
   let tag: UpdateEntry['tag'] = 'ACTUALIZACIÓN';
   let color = 'text-[#00f2fe] border-[#00f2fe]/40 bg-[#00f2fe]/10';
 
-  if (lower.startsWith('add') || lower.startsWith('feat') || lower.startsWith('implement')) {
+  if (
+    lower.startsWith('add') ||
+    lower.startsWith('feat') ||
+    lower.startsWith('implement') ||
+    lower.startsWith('create ')
+  ) {
     tag = 'NUEVO';
     color = 'text-[#00f2fe] border-[#00f2fe]/40 bg-[#00f2fe]/10';
   } else if (lower.startsWith('fix') || lower.startsWith('resolve') || lower.startsWith('correg')) {
@@ -294,6 +321,73 @@ function resolveEmbedMedia(rawUrl: string, explicitType?: 'image' | 'video') {
 const InteractiveMockupPreview: React.FC<{ item: UpdateEntry }> = ({ item }) => {
   const kind = item.mockupType || detectMockupType(item.title);
 
+  if (kind === 'cuadre-m') {
+    const sampleRows = [
+      { row: 2, linea: 'CUSTOM', orden: '431541A', estilo: 'FD-9204', color: 'M', rep: 10, pide: 10, cap: 10 },
+      { row: 3, linea: 'CUSTOM', orden: '437481A', estilo: 'FD-9010', color: 'CTM', rep: 26, pide: 26, cap: 26 },
+      { row: 4, linea: 'CUSTOM', orden: '437549A', estilo: 'FD-9000', color: 'CTM', rep: 16, pide: 21, cap: 21 },
+    ];
+
+    return (
+      <div className="w-full h-full bg-[#0b0e14] rounded-xl border border-white/15 p-3.5 flex flex-col justify-between shadow-inner select-none overflow-hidden">
+        <div className="p-2.5 rounded-xl bg-[#10151f] border border-white/10 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-black uppercase text-[#00f2fe] flex items-center gap-1.5">
+              <ClipboardCheck className="w-3.5 h-3.5" />
+              CUADRE M (7.0) • CONTROL DE PRODUCCIÓN
+            </span>
+            <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-[9px] font-black">
+              ● En Vivo
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[9px] font-black">
+            <span className="px-2 py-0.5 rounded bg-[#00f2fe] text-[#0b0e14]">LUNES</span>
+            <span className="px-2 py-0.5 rounded bg-[#0d1017] text-gray-400 border border-white/10">MARTES</span>
+            <span className="px-2 py-0.5 rounded bg-[#0d1017] text-gray-400 border border-white/10">MIERCOLES</span>
+            <span className="ml-auto px-2 py-0.5 rounded bg-[#39ff14]/20 border border-[#39ff14]/50 text-[#39ff14]">
+              CUSTOM (Cap: 57 / Rep: 52)
+            </span>
+          </div>
+        </div>
+
+        <div className="my-1.5 rounded-lg border border-white/10 overflow-hidden bg-[#10141d]">
+          <div className="grid grid-cols-12 gap-1 px-2.5 py-1.5 bg-[#161b26] text-[8.5px] font-black uppercase text-gray-400 border-b border-white/10">
+            <div className="col-span-2">Fila</div>
+            <div className="col-span-3 text-[#00f2fe]">Orden (Col B)</div>
+            <div className="col-span-2">Estilo</div>
+            <div className="col-span-2 text-right text-emerald-400">Rep. (E)</div>
+            <div className="col-span-3 text-right">Pide / Cap.</div>
+          </div>
+
+          <div className="divide-y divide-white/5 text-[10px] font-mono">
+            {sampleRows.map((r) => (
+              <div
+                key={r.row}
+                className={`grid grid-cols-12 gap-1 items-center px-2.5 py-1.5 ${
+                  r.rep === r.cap ? 'bg-emerald-500/10' : ''
+                }`}
+              >
+                <div className="col-span-2 text-gray-500">#{r.row}</div>
+                <div className="col-span-3 font-black text-[#00f2fe]">{r.orden}</div>
+                <div className="col-span-2 font-bold text-white">{r.estilo}</div>
+                <div className="col-span-2 text-right font-black text-emerald-300">{r.rep}</div>
+                <div className="col-span-3 text-right text-gray-200">
+                  {r.pide} / <strong className="text-white">{r.cap}</strong>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="text-[10px] text-gray-400 flex items-center justify-between pt-1.5 border-t border-white/10">
+          <span>Enter en Orden → salta a Reportado → siguiente fila (0ms)</span>
+          <span className="text-amber-300 font-bold">Backups Semanales Incluidos</span>
+        </div>
+      </div>
+    );
+  }
+
   if (kind === 'lotes') {
     const selectedQty = 69;
     const rows = [
@@ -305,7 +399,6 @@ const InteractiveMockupPreview: React.FC<{ item: UpdateEntry }> = ({ item }) => 
 
     return (
       <div className="w-full h-full bg-[#0b0e14] rounded-xl border border-white/15 p-3.5 flex flex-col justify-between shadow-inner select-none overflow-hidden">
-        {/* Panel superior idéntico a LOTES EN PROCESO (EQUIPO EN VIVO) */}
         <div className="p-2.5 rounded-xl bg-[#10151f] border border-white/10 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -336,7 +429,6 @@ const InteractiveMockupPreview: React.FC<{ item: UpdateEntry }> = ({ item }) => 
           </div>
         </div>
 
-        {/* Tabla fiel a la captura real: solo el 69 aparece sombreado con 69 (JM) */}
         <div className="my-1.5 rounded-lg border border-white/10 overflow-hidden bg-[#10141d]">
           <div className="grid grid-cols-12 gap-1 px-2.5 py-1.5 bg-[#161b26] text-[8.5px] font-black uppercase text-gray-400 border-b border-white/10">
             <div className="col-span-2">Estado</div>
@@ -685,7 +777,7 @@ export const UpdatesHistoryView: React.FC<UpdatesHistoryViewProps> = ({
     fetchAllPermanentHistory();
   }, []);
 
-  // Lista del carrusel interactivo superior (Destacadas + últimos 8 commits de GitHub)
+  // Lista del carrusel interactivo superior (Destacadas + últimos commits de GitHub)
   const showcaseItems = useMemo(() => {
     return updates.slice(0, 12);
   }, [updates]);
@@ -773,7 +865,9 @@ export const UpdatesHistoryView: React.FC<UpdatesHistoryViewProps> = ({
   const handleTryFeature = (item: UpdateEntry) => {
     if (!onNavigateTab) return;
     const kind = item.mockupType || detectMockupType(item.title);
-    if (kind === 'lotes' || kind === 'inventario' || kind === 'excel') {
+    if (kind === 'cuadre-m') {
+      onNavigateTab('cuadre-m', undefined, 'CUADRE M (7.0)');
+    } else if (kind === 'lotes' || kind === 'inventario' || kind === 'excel') {
       onNavigateTab('inventario-desglose', undefined, 'INVENTARIO - DESGLOSE OPERATIVO');
     } else if (kind === 'avisos') {
       onNavigateTab('configuracion', undefined, 'CONFIGURACIÓN');
