@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   FileSpreadsheet,
   RefreshCw,
@@ -6,7 +6,6 @@ import {
   AlertCircle,
   ExternalLink,
   Search,
-  Edit2,
   Send,
   RotateCcw,
   Trash2,
@@ -83,6 +82,15 @@ interface BackupFileItem {
   timestamp: number;
 }
 
+interface PendingCellMutation {
+  fileId: string;
+  day: DiaSemana;
+  line: LineaProduccion;
+  rowNumber: number;
+  field: 'orden' | 'reportado';
+  value: string;
+}
+
 interface CuadreMViewProps {
   authenticatedUser?: string | null;
 }
@@ -120,7 +128,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [activeView, setActiveView] = useState<VistaCuadreM>('DIAS_LINEAS');
   const [selectedDay, setSelectedDay] = useState<DiaSemana>('LUNES');
   const [selectedLine, setSelectedLine] = useState<LineaProduccion>('CUSTOM');
-  const [showEmptyRows, setShowEmptyRows] = useState<boolean>(false);
+  const [showEmptyRows, setShowEmptyRows] = useState<boolean>(true);
   const [searchTerm, setSearchTerm] = useState<string>('');
 
   // Archivo activo (Semana actual vs Backups históricos cerrados)
@@ -140,13 +148,12 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [summaryBg, setSummaryBg] = useState<string[][]>([]);
   const [loadingSummary, setLoadingSummary] = useState<boolean>(false);
 
-  // Edición en línea de Columnas B (Orden) y E (Reportado)
-  const [editingCell, setEditingCell] = useState<{
-    rowNumber: number;
-    field: 'orden' | 'reportado';
-  } | null>(null);
-  const [editingValue, setEditingValue] = useState<string>('');
-  const [savingCellRow, setSavingCellRow] = useState<number | null>(null);
+  // Borradores locales instantáneos + Cola de guardado en segundo plano (0ms de espera al digitar)
+  const [draftCells, setDraftCells] = useState<Record<string, string>>({});
+  const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
+  const mutationQueueRef = useRef<PendingCellMutation[]>([]);
+  const isProcessingQueueRef = useRef<boolean>(false);
+  const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   // Modales de Acciones de Control de Producción
   const [isReportModalOpen, setIsReportModalOpen] = useState<boolean>(false);
@@ -165,27 +172,24 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     text: string;
   } | null>(null);
 
-  const loadBootstrap = useCallback(
-    async (targetFileId = '') => {
-      try {
-        const res = await callCuadreMGAS({
-          action: 'GET_BOOTSTRAP',
-          fileId: targetFileId,
-        });
-        if (res && res.success) {
-          setActiveFileName(res.activeFileName || '7.0 CUADRE M');
-          setActiveFileUrl(res.activeFileUrl || MASTER_CUADRE_M_SHEET_URL);
-          setIsReadOnlyBackup(Boolean(res.isReadOnlyBackup));
-          if (Array.isArray(res.backups)) {
-            setBackups(res.backups);
-          }
+  const loadBootstrap = useCallback(async (targetFileId = '') => {
+    try {
+      const res = await callCuadreMGAS({
+        action: 'GET_BOOTSTRAP',
+        fileId: targetFileId,
+      });
+      if (res && res.success) {
+        setActiveFileName(res.activeFileName || '7.0 CUADRE M');
+        setActiveFileUrl(res.activeFileUrl || MASTER_CUADRE_M_SHEET_URL);
+        setIsReadOnlyBackup(Boolean(res.isReadOnlyBackup));
+        if (Array.isArray(res.backups)) {
+          setBackups(res.backups);
         }
-      } catch {
-        // Silencioso si aún no se configura la URL
       }
-    },
-    []
-  );
+    } catch {
+      // Silencioso si aún no se configura la URL
+    }
+  }, []);
 
   const loadDayData = useCallback(
     async (day: DiaSemana, fileId: string, silent = false) => {
@@ -198,6 +202,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         });
         if (res && res.success && res.lines) {
           setLinesData(res.lines);
+          setDraftCells({});
           setLastSync(new Date().toLocaleTimeString());
         } else if (!silent && res?.error) {
           setNotification({ type: 'error', text: res.error });
@@ -213,30 +218,27 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     []
   );
 
-  const loadSummaryTab = useCallback(
-    async (sheetName: string, fileId: string) => {
-      setLoadingSummary(true);
-      try {
-        const res = await callCuadreMGAS({
-          action: 'GET_TAB_DATA',
-          sheetName,
-          fileId,
-        });
-        if (res && res.success) {
-          setSummaryRows(res.rows || []);
-          setSummaryBg(res.backgrounds || []);
-          setLastSync(new Date().toLocaleTimeString());
-        } else if (res?.error) {
-          setNotification({ type: 'error', text: res.error });
-        }
-      } catch (err: any) {
-        setNotification({ type: 'error', text: err.message });
-      } finally {
-        setLoadingSummary(false);
+  const loadSummaryTab = useCallback(async (sheetName: string, fileId: string) => {
+    setLoadingSummary(true);
+    try {
+      const res = await callCuadreMGAS({
+        action: 'GET_TAB_DATA',
+        sheetName,
+        fileId,
+      });
+      if (res && res.success) {
+        setSummaryRows(res.rows || []);
+        setSummaryBg(res.backgrounds || []);
+        setLastSync(new Date().toLocaleTimeString());
+      } else if (res?.error) {
+        setNotification({ type: 'error', text: res.error });
       }
-    },
-    []
-  );
+    } catch (err: any) {
+      setNotification({ type: 'error', text: err.message });
+    } finally {
+      setLoadingSummary(false);
+    }
+  }, []);
 
   useEffect(() => {
     loadBootstrap(selectedFileId);
@@ -250,64 +252,164 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     }
   }, [activeView, selectedDay, selectedFileId, loadDayData, loadSummaryTab]);
 
-  // Guardar edición en Columna B (Orden) o Columna E (Reportado)
-  const handleSaveCell = async (row: CuadreLineRow, field: 'orden' | 'reportado') => {
-    setEditingCell(null);
-    if (isReadOnlyBackup) return;
+  // Procesador secuencial en segundo plano para enviar cambios a Google Sheets sin bloquear el teclado
+  const processMutationQueue = useCallback(async () => {
+    if (isProcessingQueueRef.current) return;
+    isProcessingQueueRef.current = true;
 
-    const cleanVal = editingValue.trim();
-    if (field === 'orden' && cleanVal === row.orden) return;
-    if (field === 'reportado' && (parseFloat(cleanVal) || 0) === row.reportado) return;
+    while (mutationQueueRef.current.length > 0) {
+      const task = mutationQueueRef.current.shift();
+      setPendingSyncCount(mutationQueueRef.current.length + 1);
+      if (!task) continue;
 
-    setSavingCellRow(row.rowNumber);
-    setNotification(null);
+      try {
+        const res = await callCuadreMGAS({
+          action: 'UPDATE_CELL',
+          fileId: task.fileId,
+          day: task.day,
+          line: task.line,
+          rowNumber: String(task.rowNumber),
+          field: task.field,
+          value: task.value,
+        });
 
-    try {
-      const res = await callCuadreMGAS({
-        action: 'UPDATE_CELL',
+        if (res && res.success && res.row) {
+          setLinesData((prev) => {
+            const currentBlock = prev[task.line];
+            if (!currentBlock) return prev;
+            const nextRows = currentBlock.rows.map((r) =>
+              r.rowNumber === task.rowNumber ? { ...r, ...res.row, isEmpty: false } : r
+            );
+            const sumReportado = nextRows.reduce((acc, r) => acc + (Number(r.reportado) || 0), 0);
+            const sumPide = nextRows.reduce((acc, r) => acc + (Number(r.pide) || 0), 0);
+            const sumCapturado = nextRows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0);
+            return {
+              ...prev,
+              [task.line]: {
+                ...currentBlock,
+                rows: nextRows,
+                sumReportado,
+                sumPide,
+                sumCapturado,
+              },
+            };
+          });
+          setLastSync(new Date().toLocaleTimeString());
+        } else if (res?.error) {
+          setNotification({ type: 'error', text: res.error });
+        }
+      } catch (err: any) {
+        setNotification({
+          type: 'error',
+          text: 'Error al sincronizar fila #' + task.rowNumber + ': ' + err.message,
+        });
+      }
+    }
+
+    isProcessingQueueRef.current = false;
+    setPendingSyncCount(0);
+  }, []);
+
+  // Confirmar cambio de una celda (Actualización optimista inmediata + Encolado)
+  const commitCellChange = useCallback(
+    (row: CuadreLineRow, field: 'orden' | 'reportado', rawInputValue: string) => {
+      if (isReadOnlyBackup) return;
+
+      const cleanVal =
+        field === 'orden' ? rawInputValue.trim().toUpperCase() : rawInputValue.trim();
+
+      if (field === 'orden' && cleanVal === row.orden) return;
+      if (field === 'reportado') {
+        const numNew = cleanVal === '' ? 0 : parseFloat(cleanVal) || 0;
+        if (numNew === row.reportado && !(cleanVal === '' && row.reportado !== 0)) return;
+      }
+
+      // 1. Actualizar estado local instantáneamente (0 ms)
+      setLinesData((prev) => {
+        const currentBlock = prev[selectedLine];
+        if (!currentBlock) return prev;
+        const nextRows = currentBlock.rows.map((r) => {
+          if (r.rowNumber !== row.rowNumber) return r;
+          const updatedOrden = field === 'orden' ? cleanVal : r.orden;
+          const updatedRep =
+            field === 'reportado'
+              ? cleanVal === ''
+                ? 0
+                : parseFloat(cleanVal) || 0
+              : r.reportado;
+          return {
+            ...r,
+            orden: updatedOrden,
+            reportado: updatedRep,
+            isEmpty: updatedOrden === '' && updatedRep === 0 && r.pide === 0 && r.capturado === 0,
+          };
+        });
+
+        const sumReportado = nextRows.reduce((acc, r) => acc + (Number(r.reportado) || 0), 0);
+        const sumPide = nextRows.reduce((acc, r) => acc + (Number(r.pide) || 0), 0);
+        const sumCapturado = nextRows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0);
+
+        return {
+          ...prev,
+          [selectedLine]: {
+            ...currentBlock,
+            rows: nextRows,
+            sumReportado,
+            sumPide,
+            sumCapturado,
+          },
+        };
+      });
+
+      // 2. Reemplazar si ya había una edición pendiente para la misma celda o agregar a la cola
+      mutationQueueRef.current = mutationQueueRef.current.filter(
+        (m) =>
+          !(
+            m.day === selectedDay &&
+            m.line === selectedLine &&
+            m.rowNumber === row.rowNumber &&
+            m.field === field
+          )
+      );
+      mutationQueueRef.current.push({
         fileId: selectedFileId,
         day: selectedDay,
         line: selectedLine,
-        rowNumber: String(row.rowNumber),
+        rowNumber: row.rowNumber,
         field,
         value: cleanVal,
       });
 
-      if (res && res.success && res.row) {
-        setLinesData((prev) => {
-          const currentBlock = prev[selectedLine];
-          if (!currentBlock) return prev;
-          const nextRows = currentBlock.rows.map((r) =>
-            r.rowNumber === row.rowNumber ? { ...r, ...res.row, isEmpty: false } : r
-          );
-          const sumReportado = nextRows.reduce((acc, r) => acc + (Number(r.reportado) || 0), 0);
-          const sumPide = nextRows.reduce((acc, r) => acc + (Number(r.pide) || 0), 0);
-          const sumCapturado = nextRows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0);
-          return {
-            ...prev,
-            [selectedLine]: {
-              ...currentBlock,
-              rows: nextRows,
-              sumReportado,
-              sumPide,
-              sumCapturado,
-            },
-          };
-        });
-        setNotification({
-          type: 'success',
-          text: `Fila #${row.rowNumber} (${selectedLine} - ${selectedDay}) actualizada en Google Sheets.`,
-        });
-      } else {
-        setNotification({
-          type: 'error',
-          text: res?.error || 'No se pudo actualizar la celda en Google Sheets.',
-        });
+      setPendingSyncCount(mutationQueueRef.current.length + (isProcessingQueueRef.current ? 1 : 0));
+      processMutationQueue();
+    },
+    [isReadOnlyBackup, selectedLine, selectedDay, selectedFileId, processMutationQueue]
+  );
+
+  // Enfocar el siguiente campo al presionar Enter (Orden -> Reportado -> Orden de la fila siguiente)
+  const focusNextField = (
+    rowIndex: number,
+    currentField: 'orden' | 'reportado',
+    visibleRows: CuadreLineRow[]
+  ) => {
+    const currentRow = visibleRows[rowIndex];
+    if (!currentRow) return;
+
+    if (currentField === 'orden') {
+      const nextEl = inputRefs.current[`${currentRow.rowNumber}_reportado`];
+      if (nextEl) {
+        nextEl.focus();
+        nextEl.select();
       }
-    } catch (err: any) {
-      setNotification({ type: 'error', text: err.message });
-    } finally {
-      setSavingCellRow(null);
+    } else {
+      const nextRow = visibleRows[rowIndex + 1];
+      if (nextRow) {
+        const nextEl = inputRefs.current[`${nextRow.rowNumber}_orden`];
+        if (nextEl) {
+          nextEl.focus();
+          nextEl.select();
+        }
+      }
     }
   };
 
@@ -467,6 +569,11 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 {isReadOnlyBackup ? (
                   <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold text-amber-300 bg-amber-500/15 px-2 py-0.5 rounded-full border border-amber-500/35">
                     <Lock className="w-3 h-3" /> Backup Solo Lectura
+                  </span>
+                ) : pendingSyncCount > 0 ? (
+                  <span className="inline-flex items-center gap-1.5 text-[10px] font-mono font-bold text-amber-300 bg-amber-500/15 px-2.5 py-0.5 rounded-full border border-amber-500/35">
+                    <RefreshCw className="w-3 h-3 animate-spin" />
+                    Guardando ({pendingSyncCount})...
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 text-[10px] font-mono font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
@@ -638,7 +745,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         ))}
       </div>
 
-      {/* VISTA 1: CAPTURA DIARIA POR DÍA Y LÍNEA (SOLO COL B Y COL E EDITABLES) */}
+      {/* VISTA 1: CAPTURA DIARIA POR DÍA Y LÍNEA (DIGITACIÓN RÁPIDA CONTINUA CON ENTER / TAB) */}
       {activeView === 'DIAS_LINEAS' && (
         <div className="space-y-4">
           {/* KPIs Consolidados del Día Seleccionado */}
@@ -773,7 +880,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               })}
             </div>
 
-            {/* Tabla de la Línea Seleccionada (Solo Col B Orden y Col E Reportado editables) */}
+            {/* Tabla Rápida Tipo Hoja de Cálculo (Inputs Directos en Col B y Col E) */}
             <div className="overflow-x-auto max-h-[62vh] custom-scrollbar border border-white/10 rounded-xl">
               {loadingDay ? (
                 <div className="py-16 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
@@ -786,11 +893,11 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                     <tr className="border-b border-white/10 text-gray-400 font-bold uppercase text-[10px]">
                       <th className="py-3 px-3 text-center w-14">Fila</th>
                       <th className="py-3 px-3">Capturado En</th>
-                      <th className="py-3 px-3 text-[#00f2fe]">Orden (Col B • Editable)</th>
+                      <th className="py-3 px-3 text-[#00f2fe]">Orden (Col B • Enter → Reportado)</th>
                       <th className="py-3 px-3">Estilo</th>
                       <th className="py-3 px-3">Color</th>
                       <th className="py-3 px-3 text-right text-emerald-400">
-                        Reportado (Col E • Editable)
+                        Reportado (Col E • Enter → Siguiente)
                       </th>
                       <th className="py-3 px-3 text-right">Pide</th>
                       <th className="py-3 px-3 text-right">Capturado</th>
@@ -798,13 +905,18 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/5">
-                    {visibleLineRows.map((row) => {
-                      const isSaving = savingCellRow === row.rowNumber;
-                      const isEditingOrden =
-                        editingCell?.rowNumber === row.rowNumber && editingCell.field === 'orden';
-                      const isEditingReportado =
-                        editingCell?.rowNumber === row.rowNumber &&
-                        editingCell.field === 'reportado';
+                    {visibleLineRows.map((row, rowIndex) => {
+                      const ordenKey = `${selectedDay}_${selectedLine}_${row.rowNumber}_orden`;
+                      const repKey = `${selectedDay}_${selectedLine}_${row.rowNumber}_reportado`;
+
+                      const ordenDisplay =
+                        draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : row.orden;
+                      const repDisplay =
+                        draftCells[repKey] !== undefined
+                          ? draftCells[repKey]
+                          : row.reportado === 0 && row.orden === ''
+                          ? ''
+                          : String(row.reportado);
 
                       const cuadraOk =
                         row.reportado > 0 && row.reportado === row.capturado;
@@ -818,103 +930,106 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                               : 'hover:bg-white/5'
                           }`}
                         >
-                          <td className="py-2 px-3 text-center font-mono text-gray-500">
+                          <td className="py-1.5 px-3 text-center font-mono text-gray-500">
                             #{row.rowNumber}
                           </td>
 
-                          <td className="py-2 px-3 font-mono font-bold text-gray-300">
+                          <td className="py-1.5 px-3 font-mono font-bold text-gray-300">
                             {row.capturadoEn || selectedLine}
                           </td>
 
-                          {/* COLUMNA B: ORDEN (EDITABLE) */}
-                          <td className="py-2 px-3 font-mono font-bold">
-                            {isEditingOrden ? (
-                              <input
-                                type="text"
-                                autoFocus
-                                value={editingValue}
-                                onChange={(e) => setEditingValue(e.target.value)}
-                                onBlur={() => handleSaveCell(row, 'orden')}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') handleSaveCell(row, 'orden');
-                                  if (e.key === 'Escape') setEditingCell(null);
-                                }}
-                                className="w-32 px-2 py-1 rounded-lg bg-[#0d1017] border border-[#00f2fe] text-white font-mono outline-none"
-                              />
-                            ) : (
-                              <div
-                                onClick={() => {
-                                  if (!isReadOnlyBackup && !isSaving) {
-                                    setEditingCell({ rowNumber: row.rowNumber, field: 'orden' });
-                                    setEditingValue(row.orden);
-                                  }
-                                }}
-                                className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg ${
-                                  isReadOnlyBackup
-                                    ? 'text-gray-300'
-                                    : 'text-[#00f2fe] hover:bg-[#00f2fe]/15 cursor-pointer group'
-                                }`}
-                              >
-                                <span>{row.orden || <span className="text-gray-600">+ Orden</span>}</span>
-                                {!isReadOnlyBackup && (
-                                  <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100" />
-                                )}
-                              </div>
-                            )}
+                          {/* COLUMNA B: INPUT DIRECTO ULTRARRÁPIDO */}
+                          <td className="py-1.5 px-3 font-mono font-bold">
+                            <input
+                              ref={(el) => {
+                                inputRefs.current[`${row.rowNumber}_orden`] = el;
+                              }}
+                              type="text"
+                              disabled={isReadOnlyBackup}
+                              value={ordenDisplay}
+                              placeholder="+ Orden"
+                              onChange={(e) => {
+                                const val = e.target.value.toUpperCase();
+                                setDraftCells((prev) => ({ ...prev, [ordenKey]: val }));
+                              }}
+                              onBlur={(e) => {
+                                const val = e.target.value;
+                                setDraftCells((prev) => {
+                                  const next = { ...prev };
+                                  delete next[ordenKey];
+                                  return next;
+                                });
+                                commitCellChange(row, 'orden', val);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  const val = (e.target as HTMLInputElement).value;
+                                  setDraftCells((prev) => {
+                                    const next = { ...prev };
+                                    delete next[ordenKey];
+                                    return next;
+                                  });
+                                  commitCellChange(row, 'orden', val);
+                                  focusNextField(rowIndex, 'orden', visibleLineRows);
+                                }
+                              }}
+                              className="w-36 px-2.5 py-1 rounded-lg bg-[#0d1017]/80 border border-white/10 focus:border-[#00f2fe] focus:bg-[#0d1017] text-[#00f2fe] font-mono font-bold uppercase placeholder-gray-600 outline-none transition-colors disabled:opacity-60"
+                            />
                           </td>
 
-                          <td className="py-2 px-3 font-bold text-white">{row.estilo || '—'}</td>
-                          <td className="py-2 px-3 font-mono text-gray-300">{row.color || '—'}</td>
+                          <td className="py-1.5 px-3 font-bold text-white">{row.estilo || '—'}</td>
+                          <td className="py-1.5 px-3 font-mono text-gray-300">{row.color || '—'}</td>
 
-                          {/* COLUMNA E: REPORTADO (EDITABLE) */}
-                          <td className="py-2 px-3 text-right font-mono font-bold">
-                            {isEditingReportado ? (
-                              <input
-                                type="number"
-                                autoFocus
-                                value={editingValue}
-                                onChange={(e) => setEditingValue(e.target.value)}
-                                onBlur={() => handleSaveCell(row, 'reportado')}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') handleSaveCell(row, 'reportado');
-                                  if (e.key === 'Escape') setEditingCell(null);
-                                }}
-                                className="w-24 px-2 py-1 text-right rounded-lg bg-[#0d1017] border border-emerald-400 text-white font-mono outline-none"
-                              />
-                            ) : (
-                              <div
-                                onClick={() => {
-                                  if (!isReadOnlyBackup && !isSaving) {
-                                    setEditingCell({
-                                      rowNumber: row.rowNumber,
-                                      field: 'reportado',
-                                    });
-                                    setEditingValue(String(row.reportado || ''));
-                                  }
-                                }}
-                                className={`inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg ${
-                                  isReadOnlyBackup
-                                    ? 'text-emerald-300/70'
-                                    : 'text-emerald-300 hover:bg-emerald-500/15 cursor-pointer group'
-                                }`}
-                              >
-                                <span>{row.reportado.toLocaleString()}</span>
-                                {!isReadOnlyBackup && (
-                                  <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100" />
-                                )}
-                              </div>
-                            )}
+                          {/* COLUMNA E: INPUT DIRECTO ULTRARRÁPIDO */}
+                          <td className="py-1.5 px-3 text-right font-mono font-bold">
+                            <input
+                              ref={(el) => {
+                                inputRefs.current[`${row.rowNumber}_reportado`] = el;
+                              }}
+                              type="number"
+                              disabled={isReadOnlyBackup}
+                              value={repDisplay}
+                              placeholder="0"
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setDraftCells((prev) => ({ ...prev, [repKey]: val }));
+                              }}
+                              onBlur={(e) => {
+                                const val = e.target.value;
+                                setDraftCells((prev) => {
+                                  const next = { ...prev };
+                                  delete next[repKey];
+                                  return next;
+                                });
+                                commitCellChange(row, 'reportado', val);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  const val = (e.target as HTMLInputElement).value;
+                                  setDraftCells((prev) => {
+                                    const next = { ...prev };
+                                    delete next[repKey];
+                                    return next;
+                                  });
+                                  commitCellChange(row, 'reportado', val);
+                                  focusNextField(rowIndex, 'reportado', visibleLineRows);
+                                }
+                              }}
+                              className="w-24 px-2.5 py-1 text-right rounded-lg bg-[#0d1017]/80 border border-white/10 focus:border-emerald-400 focus:bg-[#0d1017] text-emerald-300 font-mono font-bold placeholder-gray-600 outline-none transition-colors disabled:opacity-60 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                            />
                           </td>
 
-                          <td className="py-2 px-3 text-right font-mono text-gray-300">
+                          <td className="py-1.5 px-3 text-right font-mono text-gray-300">
                             {row.pide.toLocaleString()}
                           </td>
 
-                          <td className="py-2 px-3 text-right font-mono font-black text-white">
+                          <td className="py-1.5 px-3 text-right font-mono font-black text-white">
                             {row.capturado.toLocaleString()}
                           </td>
 
-                          <td className="py-2 px-3 text-gray-300 text-[11px]">
+                          <td className="py-1.5 px-3 text-gray-300 text-[11px]">
                             {row.comentario || <span className="text-gray-600">—</span>}
                           </td>
                         </tr>
