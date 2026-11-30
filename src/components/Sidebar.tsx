@@ -23,6 +23,7 @@ import {
   Edit3,
   History,
   BarChart3,
+  ClipboardCheck,
 } from 'lucide-react';
 import { TabType } from '../types';
 import { SHEETS_CONFIG } from '../data/sheetsConfig';
@@ -293,7 +294,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </span>
               </button>
 
-              {/* NUEVA PESTAÑA: KPI por Usuario (Temporada desde 13 Nov 2026) */}
+              {/* KPI por Usuario (Temporada desde 13 Nov 2026) */}
               <button
                 onClick={() =>
                   onSelectTab(
@@ -371,6 +372,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
         >
           <Database className="w-3.5 h-3.5 text-[#39ff14]" />
           <span>⚡ CONTROL WIP (DEMO)</span>
+        </button>
+
+        {/* Cuadre M (7.0) Nativo */}
+        <button
+          onClick={() => onSelectTab('cuadre-m' as TabType, undefined, 'CUADRE M (7.0)')}
+          className={`flex items-center gap-3 px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-left transition-all border-l-4 cursor-pointer ${
+            activeTab === ('cuadre-m' as TabType)
+              ? 'text-[#00f2fe] bg-[#00f2fe]/10 border-[#00f2fe] shadow-[inset_0_0_12px_rgba(0,242,254,0.15)]'
+              : 'text-[#00f2fe]/80 border-transparent hover:text-[#00f2fe] hover:bg-white/5'
+          }`}
+        >
+          <ClipboardCheck className="w-3.5 h-3.5 text-[#00f2fe]" />
+          <span>📋 CUADRE M (7.0)</span>
         </button>
 
         {/* WIP Incompletos */}
