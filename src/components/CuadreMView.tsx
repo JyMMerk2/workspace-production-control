@@ -23,6 +23,9 @@ import {
   Database,
   ClipboardPaste,
   Image as ImageIcon,
+  EyeOff,
+  Eye,
+  CheckSquare,
 } from 'lucide-react';
 
 // URL /exec de la implementación de Apps Script de 7.0 CUADRE M
@@ -148,6 +151,38 @@ interface SupervisorSheetData {
   merged: { row: number; col: number; numRows: number; numCols: number }[];
 }
 
+interface ParsedSupervisorOrderRow {
+  id: string;
+  sheetRowIndex: number;
+  orderNo: string;
+  shippingPo: string;
+  shippingQty: string;
+  shippingStyle: string;
+  shippingColor: string;
+  contrato: string;
+  reportado: string;
+  ed: string;
+  pcRaw: string;
+  pcNum: number;
+  isPcZero: boolean;
+}
+
+interface ParsedSupervisorView {
+  title: string;
+  subtitle: string;
+  semana: string;
+  dayHeaders: { day: string; date: string }[];
+  supervisorName: string;
+  moduleNumber: string;
+  supervisorDayPairs: { sup: string; ns: string }[];
+  totalsRow: { sup: string; ns: string }[];
+  prodTotalSup: string;
+  prodTotalNs: string;
+  diferencia: string;
+  kpiBanner: string;
+  orderRows: ParsedSupervisorOrderRow[];
+}
+
 interface CuadreMViewProps {
   authenticatedUser?: string | null;
 }
@@ -166,6 +201,14 @@ function normalizeModuleCode(val: string): string {
   if (clean === 'SPUT 1' || clean === 'SPUT1' || clean === 'SP1') return 'SP1';
   if (clean === 'SPUT 2' || clean === 'SPUT2' || clean === 'SP2') return 'SP2';
   return clean;
+}
+
+function escapeHtml(raw: string): string {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 async function callCuadreMGAS(params: Record<string, string>): Promise<any> {
@@ -218,9 +261,12 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [loadingDay, setLoadingDay] = useState<boolean>(false);
   const [lastSync, setLastSync] = useState<string>('');
 
-  // Datos de la Hoja del Supervisor (A1:Q36 de CTM, SP1, SP2, BB1, BB2, UBL3, UBL4) + Captura pegada
+  // Datos de la Hoja del Supervisor (CTM, SP1, SP2, BB1, BB2, UBL3, UBL4) + Filtros de Impresión
   const [supervisorSheet, setSupervisorSheet] = useState<SupervisorSheetData | null>(null);
   const [loadingSupervisor, setLoadingSupervisor] = useState<boolean>(false);
+  const [hideZeroPcRows, setHideZeroPcRows] = useState<boolean>(false);
+  const [hiddenOrderIds, setHiddenOrderIds] = useState<Record<string, boolean>>({});
+  const [isPrintModalOpen, setIsPrintModalOpen] = useState<boolean>(false);
   const [pastedScreenshots, setPastedScreenshots] = useState<Record<string, string>>({});
 
   // Datos de pestañas de resumen / validación
@@ -268,7 +314,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     [selectedFileId, selectedLine]
   );
 
-  // Cargar captura guardada localmente para la línea/semana actual
   useEffect(() => {
     try {
       const saved = localStorage.getItem(screenshotKey);
@@ -388,7 +433,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     }
   }, []);
 
-  // Carga el bloque A1:Q36 de la Hoja del Supervisor correspondiente a la línea seleccionada
   const loadSupervisorSheet = useCallback(async (line: LineaProduccion, fileId: string) => {
     setLoadingSupervisor(true);
     try {
@@ -406,6 +450,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           fontWeights: res.fontWeights || [],
           merged: res.merged || [],
         });
+        setHiddenOrderIds({});
       } else {
         setSupervisorSheet(null);
       }
@@ -623,7 +668,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     [isReadOnlyBackup, selectedLine, selectedDay, selectedFileId, processMutationQueue]
   );
 
-  // Enfocar el siguiente campo al presionar Enter
   const focusNextField = (
     rowIndex: number,
     currentField: 'orden' | 'reportado' | 'comentario',
@@ -862,24 +906,310 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     }
   };
 
-  // Imprimir PDF de la línea seleccionada
-  const handlePrintLinePdf = async () => {
-    try {
-      const res = await callCuadreMGAS({
-        action: 'GET_PDF_URL',
-        sheetName: SUPERVISOR_TAB_BY_LINE[selectedLine] || selectedLine,
-      });
-      if (res && res.success && res.url) {
-        window.open(res.url, '_blank', 'noopener,noreferrer');
-      } else {
-        setNotification({
-          type: 'error',
-          text: res?.error || `No se pudo generar el PDF de ${selectedLine}.`,
-        });
-      }
-    } catch (err: any) {
-      setNotification({ type: 'error', text: err.message });
+  // =========================================================================
+  // PARSEO NATIVO DE LA HOJA DEL SUPERVISOR (CTM, SP1, SP2, BB1, BB2, UBL3, UBL4)
+  // =========================================================================
+  const parsedSupervisor = useMemo<ParsedSupervisorView | null>(() => {
+    if (!supervisorSheet || !supervisorSheet.values || supervisorSheet.values.length < 18) {
+      return null;
     }
+    const vals = supervisorSheet.values;
+    const title = (vals[1]?.[0] || supervisorSheet.sheetName || selectedLine).trim();
+    const subtitle = (vals[3]?.[0] || 'REPORTE POR SEMANA DE PRODUCCIÓN').trim();
+    const semana = (vals[4]?.[0] || '').trim();
+
+    // Fechas Lunes..Sábado (fila 7 -> índice 6, columnas C, E, G, I, K, M)
+    const dayColStarts = [2, 4, 6, 8, 10, 12];
+    const dayLabels = ['LUNES', 'MARTES', 'MIÉRCOLES', 'JUEVES', 'VIERNES', 'SÁBADO'];
+    const dayHeaders = dayColStarts.map((colIdx, idx) => ({
+      day: (vals[5]?.[colIdx] || dayLabels[idx]).trim(),
+      date: (vals[6]?.[colIdx] || '').trim(),
+    }));
+
+    // Fila 10 (índice 9): Nombre Supervisor (A10), No. Módulo (B10), pares C..N, totales O, P, Q
+    const supRow = vals[9] || [];
+    const supervisorName = (supRow[0] || '').trim();
+    const moduleNumber = (supRow[1] || '').trim();
+    const supervisorDayPairs = dayColStarts.map((colIdx) => ({
+      sup: (supRow[colIdx] || '0').trim(),
+      ns: (supRow[colIdx + 1] || '').trim(),
+    }));
+
+    // Fila 11 (índice 10): TOTAL
+    const totRow = vals[10] || [];
+    const totalsRow = dayColStarts.map((colIdx) => ({
+      sup: (totRow[colIdx] || '0').trim(),
+      ns: (totRow[colIdx + 1] || '0').trim(),
+    }));
+
+    const prodTotalSup = (supRow[14] || totRow[14] || '0').trim();
+    const prodTotalNs = (supRow[15] || totRow[15] || '0').trim();
+    const diferencia = (supRow[16] || totRow[16] || '0').trim();
+
+    // KPI Ordenes del día (fila 14 -> índice 13, col A)
+    const kpiBanner = (vals[13]?.[0] || '').trim();
+
+    // Filas de órdenes comparativas (desde fila 17 -> índice 16 hasta fila 36)
+    const orderRows: ParsedSupervisorOrderRow[] = [];
+    for (let r = 16; r < vals.length; r++) {
+      const row = vals[r] || [];
+      const orderNo = (row[0] || '').trim();
+      const shippingPo = (row[1] || '').trim();
+      const shippingQty = (row[2] || '').trim();
+      const shippingStyle = (row[3] || '').trim();
+      const shippingColor = (row[4] || '').trim();
+      const contrato = (row[6] || '').trim();
+      const reportado = (row[7] || '').trim();
+      const ed = (row[8] || '').trim();
+      const pcRaw = (row[9] || '').trim();
+
+      if (!shippingPo && !contrato && !shippingStyle) continue;
+
+      const pcNum = parseFloat(pcRaw.replace(/,/g, ''));
+      const isPcZero = pcRaw !== '' && !Number.isNaN(pcNum) && pcNum === 0;
+
+      orderRows.push({
+        id: `${r}_${shippingPo}_${contrato}`,
+        sheetRowIndex: r + 1,
+        orderNo,
+        shippingPo,
+        shippingQty,
+        shippingStyle,
+        shippingColor,
+        contrato,
+        reportado,
+        ed,
+        pcRaw,
+        pcNum: Number.isNaN(pcNum) ? 0 : pcNum,
+        isPcZero,
+      });
+    }
+
+    return {
+      title,
+      subtitle,
+      semana,
+      dayHeaders,
+      supervisorName,
+      moduleNumber,
+      supervisorDayPairs,
+      totalsRow,
+      prodTotalSup,
+      prodTotalNs,
+      diferencia,
+      kpiBanner,
+      orderRows,
+    };
+  }, [supervisorSheet, selectedLine]);
+
+  // Filas visibles de la Hoja del Supervisor aplicando el filtro "Ocultar PC = 0" o desmarcadas manualmente
+  const visibleSupervisorOrders = useMemo(() => {
+    if (!parsedSupervisor) return [];
+    return parsedSupervisor.orderRows.filter((row) => {
+      if (hideZeroPcRows && row.isPcZero) return false;
+      if (hiddenOrderIds[row.id]) return false;
+      return true;
+    });
+  }, [parsedSupervisor, hideZeroPcRows, hiddenOrderIds]);
+
+  const zeroPcCount = useMemo(() => {
+    if (!parsedSupervisor) return 0;
+    return parsedSupervisor.orderRows.filter((r) => r.isPcZero).length;
+  }, [parsedSupervisor]);
+
+  const activeScreenshotUrl = pastedScreenshots[screenshotKey] || '';
+
+  // =========================================================================
+  // IMPRESIÓN NATIVA DIRECTA ESTILO INVENTARIO (VENTANA LIMPIA + DIÁLOGO BROTHER)
+  // =========================================================================
+  const executeNativePrintSupervisor = (mode: 'filtered' | 'all') => {
+    setIsPrintModalOpen(false);
+    if (!parsedSupervisor) return;
+
+    const rowsToPrint =
+      mode === 'filtered' ? visibleSupervisorOrders : parsedSupervisor.orderRows;
+    const lineTitle = parsedSupervisor.title || SUPERVISOR_TAB_BY_LINE[selectedLine];
+    const nowFormatted = new Date().toLocaleString('es-DO', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    const printWin = window.open('', '_blank', 'width=1150,height=850');
+    if (!printWin) {
+      setNotification({
+        type: 'error',
+        text: 'El navegador bloqueó la ventana de impresión. Permite las ventanas emergentes para este sitio.',
+      });
+      return;
+    }
+
+    const dayHeadersHtml = parsedSupervisor.dayHeaders
+      .map(
+        (dh) =>
+          `<th colspan="2" style="background:#1e3a8a;color:#fff;padding:4px 6px;border:1px solid #1e293b;font-size:10px;">
+            <div>${escapeHtml(dh.day)}</div>
+            <div style="font-size:9px;font-weight:normal;color:#dbeafe;">${escapeHtml(dh.date)}</div>
+          </th>`
+      )
+      .join('');
+
+    const daySubHeadersHtml = parsedSupervisor.dayHeaders
+      .map(
+        () =>
+          `<th style="background:#2563eb;color:#fff;padding:3px 4px;border:1px solid #1e293b;font-size:8.5px;">REP. SUP</th>
+           <th style="background:#2563eb;color:#fff;padding:3px 4px;border:1px solid #1e293b;font-size:8.5px;">REP. N/S</th>`
+      )
+      .join('');
+
+    const supPairsHtml = parsedSupervisor.supervisorDayPairs
+      .map(
+        (p) =>
+          `<td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:700;">${escapeHtml(p.sup)}</td>
+           <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:700;">${escapeHtml(p.ns)}</td>`
+      )
+      .join('');
+
+    const totalsPairsHtml = parsedSupervisor.totalsRow
+      .map(
+        (p) =>
+          `<td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:800;background:#f1f5f9;">${escapeHtml(p.sup)}</td>
+           <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:800;background:#f1f5f9;">${escapeHtml(p.ns)}</td>`
+      )
+      .join('');
+
+    const ordersHtml = rowsToPrint
+      .map(
+        (r, idx) => `
+        <tr>
+          <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:700;">${escapeHtml(r.orderNo || String(idx + 1))}</td>
+          <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:800;">${escapeHtml(r.shippingPo)}</td>
+          <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;">${escapeHtml(r.shippingQty)}</td>
+          <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:700;">${escapeHtml(r.shippingStyle)}</td>
+          <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;">${escapeHtml(r.shippingColor)}</td>
+          <td style="border:none;width:14px;"></td>
+          <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:800;">${escapeHtml(r.contrato)}</td>
+          <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;">${escapeHtml(r.reportado)}</td>
+          <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;">${escapeHtml(r.ed)}</td>
+          <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:800;${
+            r.isPcZero ? 'background:#bbf7d0;color:#14532d;' : ''
+          }">${escapeHtml(r.pcRaw)}</td>
+        </tr>`
+      )
+      .join('');
+
+    const screenshotHtml = activeScreenshotUrl
+      ? `<div style="margin-top:16px;text-align:center;page-break-inside:avoid;">
+           <img src="${activeScreenshotUrl}" style="max-width:100%;max-height:280px;object-fit:contain;border:1px solid #cbd5e1;padding:4px;" />
+         </div>`
+      : '';
+
+    const htmlDoc = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <title>Control de Producción - ${escapeHtml(lineTitle)} (${escapeHtml(selectedDay)})</title>
+  <style>
+    @page { size: landscape; margin: 10mm; }
+    body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; padding: 12px; background: #fff; }
+    .top-bar { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 6px; margin-bottom: 10px; }
+    .title-main { font-size: 16px; font-weight: 900; letter-spacing: 0.4px; }
+    .sub-info { font-size: 10px; color: #475569; margin-top: 2px; }
+    .badge-box { border: 1.5px solid #0f172a; padding: 4px 10px; border-radius: 6px; text-align: right; font-size: 10px; font-weight: 800; }
+    table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+    .banner-blue { background: #1d4ed8; color: #fff; font-weight: 900; text-align: center; padding: 5px; font-size: 12px; letter-spacing: 0.5px; border: 1px solid #1e293b; }
+  </style>
+</head>
+<body>
+  <div class="top-bar">
+    <div>
+      <div class="title-main">BOOMBAH WORKSPACE • HOJA DEL SUPERVISOR (${escapeHtml(lineTitle)})</div>
+      <div class="sub-info">Impreso por: ${escapeHtml(authenticatedUser || 'OPERADOR')} • ${escapeHtml(nowFormatted)} • Semana: ${escapeHtml(parsedSupervisor.semana || 'Actual')}</div>
+    </div>
+    <div class="badge-box">
+      <div>MÓDULO: ${escapeHtml(lineTitle)} (${escapeHtml(selectedDay)})</div>
+      <div style="font-size:9px;color:#334155;">Órdenes impresas: ${rowsToPrint.length} de ${parsedSupervisor.orderRows.length}</div>
+    </div>
+  </div>
+
+  <div class="banner-blue">${escapeHtml(parsedSupervisor.subtitle)} — ${escapeHtml(lineTitle)}</div>
+  <table style="margin-bottom:12px;">
+    <thead>
+      <tr>
+        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:4px 6px;border:1px solid #1e293b;font-size:9.5px;">NOMBRE SUPERVISOR</th>
+        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:4px 6px;border:1px solid #1e293b;font-size:9.5px;">NO. MÓDULO</th>
+        ${dayHeadersHtml}
+        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:4px 6px;border:1px solid #1e293b;font-size:9px;">PROD. TOTAL SUP.</th>
+        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:4px 6px;border:1px solid #1e293b;font-size:9px;">PROD. DIGITADA N/S</th>
+        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:4px 6px;border:1px solid #1e293b;font-size:9px;">DIFERENCIA</th>
+      </tr>
+      <tr>
+        ${daySubHeadersHtml}
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td style="padding:5px;border:1px solid #94a3b8;text-align:center;font-weight:800;">${escapeHtml(parsedSupervisor.supervisorName)}</td>
+        <td style="padding:5px;border:1px solid #94a3b8;text-align:center;font-weight:800;">${escapeHtml(parsedSupervisor.moduleNumber)}</td>
+        ${supPairsHtml}
+        <td style="padding:5px;border:1px solid #94a3b8;text-align:center;font-weight:800;">${escapeHtml(parsedSupervisor.prodTotalSup)}</td>
+        <td style="padding:5px;border:1px solid #94a3b8;text-align:center;font-weight:800;">${escapeHtml(parsedSupervisor.prodTotalNs)}</td>
+        <td style="padding:5px;border:1px solid #94a3b8;text-align:center;font-weight:800;">${escapeHtml(parsedSupervisor.diferencia)}</td>
+      </tr>
+      <tr>
+        <td colspan="2" style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#f1f5f9;">TOTAL</td>
+        ${totalsPairsHtml}
+        <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#f1f5f9;">${escapeHtml(parsedSupervisor.prodTotalSup)}</td>
+        <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#f1f5f9;">${escapeHtml(parsedSupervisor.prodTotalNs)}</td>
+        <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#f1f5f9;">${escapeHtml(parsedSupervisor.diferencia)}</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <table>
+    <thead>
+      <tr>
+        <th style="background:#1e3a8a;color:#fff;padding:4px;border:1px solid #1e293b;font-size:9.5px;">ORDERS</th>
+        <th colspan="4" style="background:#1d4ed8;color:#fff;padding:4px;border:1px solid #1e293b;font-size:10px;">DATOS QUE VAN PARA EL SHIPPING</th>
+        <th style="border:none;width:14px;"></th>
+        <th colspan="4" style="background:#1d4ed8;color:#fff;padding:4px;border:1px solid #1e293b;font-size:10px;">${escapeHtml(lineTitle)}</th>
+      </tr>
+      <tr>
+        <th style="background:#e2e8f0;color:#0f172a;padding:4px;border:1px solid #94a3b8;font-size:9.5px;">#</th>
+        <th style="background:#e2e8f0;color:#0f172a;padding:4px;border:1px solid #94a3b8;font-size:9.5px;">PO</th>
+        <th style="background:#e2e8f0;color:#0f172a;padding:4px;border:1px solid #94a3b8;font-size:9.5px;">QTY</th>
+        <th style="background:#e2e8f0;color:#0f172a;padding:4px;border:1px solid #94a3b8;font-size:9.5px;">STYLE</th>
+        <th style="background:#e2e8f0;color:#0f172a;padding:4px;border:1px solid #94a3b8;font-size:9.5px;">COLOR</th>
+        <th style="border:none;width:14px;"></th>
+        <th style="background:#e2e8f0;color:#0f172a;padding:4px;border:1px solid #94a3b8;font-size:9.5px;">CONTRATO</th>
+        <th style="background:#e2e8f0;color:#0f172a;padding:4px;border:1px solid #94a3b8;font-size:9.5px;">REPORTADO</th>
+        <th style="background:#e2e8f0;color:#0f172a;padding:4px;border:1px solid #94a3b8;font-size:9.5px;">ED</th>
+        <th style="background:#e2e8f0;color:#0f172a;padding:4px;border:1px solid #94a3b8;font-size:9.5px;">PC</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${ordersHtml}
+    </tbody>
+  </table>
+
+  ${screenshotHtml}
+
+  <script>
+    window.onload = function() {
+      setTimeout(function() {
+        window.focus();
+        window.print();
+      }, 250);
+    };
+  </script>
+</body>
+</html>`;
+
+    printWin.document.open();
+    printWin.document.write(htmlDoc);
+    printWin.document.close();
   };
 
   // =========================================================================
@@ -1002,7 +1332,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       }
     });
 
-    // Detectar discrepancias de módulo en el día activo (ej. reportado en CUSTOM pero capturado en SP1)
     const moduleMismatchAlerts: ModuleMismatchAlert[] = [];
     const alertCountByLine: Record<string, number> = {};
 
@@ -1059,7 +1388,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     };
   }, [weekData, linesData, draftCells, selectedDay]);
 
-  // Totales consolidados del día seleccionado en las 7 líneas
   const dayTotals = useMemo(() => {
     let reportado = 0;
     let pide = 0;
@@ -1082,7 +1410,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const currentLineBlock = linesData[selectedLine];
   const isGlobalSearchActive = searchTerm.trim().length > 0;
 
-  // Buscador global en los 7 módulos del día seleccionado
   const visibleLineRows = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
 
@@ -1145,77 +1472,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       ? selectedRowNumbers[selectedRowNumbers.length - 1]
       : insertAnchorRow;
 
-  // Renderizado fiel de la Hoja del Supervisor (rango A1:Q36)
-  const supervisorTableRender = useMemo(() => {
-    if (!supervisorSheet || supervisorSheet.values.length === 0) return null;
-
-    const { values, backgrounds, fontColors, fontWeights, merged } = supervisorSheet;
-    const skipCells = new Set<string>();
-    const spanMap = new Map<string, { rowSpan: number; colSpan: number }>();
-
-    for (const m of merged) {
-      const r0 = m.row - 1;
-      const c0 = m.col - 1;
-      spanMap.set(`${r0}_${c0}`, { rowSpan: m.numRows, colSpan: m.numCols });
-      for (let rr = r0; rr < r0 + m.numRows; rr++) {
-        for (let cc = c0; cc < c0 + m.numCols; cc++) {
-          if (rr !== r0 || cc !== c0) {
-            skipCells.add(`${rr}_${cc}`);
-          }
-        }
-      }
-    }
-
-    return values.map((rowVals, rIdx) => {
-      // Omitir filas completamente vacías al final del bloque A1:Q36
-      const rowHasText = rowVals.some((v) => String(v || '').trim() !== '');
-      const rowHasFill = (backgrounds[rIdx] || []).some(
-        (bg) => bg && bg.toLowerCase() !== '#ffffff'
-      );
-      if (!rowHasText && !rowHasFill && rIdx > 25) return null;
-
-      return (
-        <tr key={rIdx}>
-          {rowVals.map((val, cIdx) => {
-            const key = `${rIdx}_${cIdx}`;
-            if (skipCells.has(key)) return null;
-            const span = spanMap.get(key);
-            const rawBg = (backgrounds[rIdx]?.[cIdx] || '#ffffff').toLowerCase();
-            const rawFg = (fontColors[rIdx]?.[cIdx] || '#000000').toLowerCase();
-            const isBold = fontWeights[rIdx]?.[cIdx] === 'bold';
-
-            // Adaptar celdas blancas por defecto al modo oscuro legible manteniendo los colores reales de énfasis
-            const isDefaultWhite = rawBg === '#ffffff';
-            const cellStyle: React.CSSProperties = isDefaultWhite
-              ? {
-                  backgroundColor: '#0d1017',
-                  color: '#e5e7eb',
-                  fontWeight: isBold ? 800 : 500,
-                }
-              : {
-                  backgroundColor: rawBg,
-                  color: rawFg,
-                  fontWeight: isBold ? 800 : 600,
-                };
-
-            return (
-              <td
-                key={cIdx}
-                rowSpan={span?.rowSpan}
-                colSpan={span?.colSpan}
-                style={cellStyle}
-                className="border border-white/15 px-2 py-1 text-center font-mono text-[11px] whitespace-nowrap"
-              >
-                {val}
-              </td>
-            );
-          })}
-        </tr>
-      );
-    });
-  }, [supervisorSheet]);
-
-  const activeScreenshotUrl = pastedScreenshots[screenshotKey] || '';
+  const hiddenCountTotal = parsedSupervisor
+    ? parsedSupervisor.orderRows.length - visibleSupervisorOrders.length
+    : 0;
 
   return (
     <div className="space-y-4 pb-12">
@@ -1464,7 +1723,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             </div>
           )}
 
-          {/* Alerta Ámbar Detallada: PO Reportado en una línea pero Capturado en otra (ej. CUSTOM vs SP1) */}
+          {/* Alerta Ámbar Detallada: PO Reportado en una línea pero Capturado en otra */}
           {weeklyValidation.moduleMismatchAlerts.length > 0 && (
             <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-400/60 text-amber-100 text-xs space-y-2 shadow-[0_0_20px_rgba(245,158,11,0.15)]">
               <div className="flex items-center gap-2 font-black uppercase text-amber-300">
@@ -1557,7 +1816,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 ))}
               </div>
 
-              {/* Buscador Global + Mostrar filas vacías + PDF */}
+              {/* Buscador Global + Mostrar filas vacías + Imprimir Hoja Supervisor (estilo Inventario) */}
               <div className="flex flex-wrap items-center gap-2">
                 {!isGlobalSearchActive && (
                   <label className="inline-flex items-center gap-1.5 text-xs text-gray-300 font-bold cursor-pointer bg-[#0d1017] px-3 py-1.5 rounded-xl border border-white/10">
@@ -1573,11 +1832,11 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
                 <button
                   type="button"
-                  onClick={handlePrintLinePdf}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-gray-200 border border-white/10 text-xs font-bold cursor-pointer"
+                  onClick={() => setIsPrintModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#00f2fe]/15 hover:bg-[#00f2fe] text-[#00f2fe] hover:text-[#0b0e14] border border-[#00f2fe]/40 text-xs font-black transition-all cursor-pointer"
                 >
-                  <Printer className="w-3.5 h-3.5 text-[#00f2fe]" />
-                  <span>PDF {selectedLine}</span>
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Imprimir {SUPERVISOR_TAB_BY_LINE[selectedLine]}</span>
                 </button>
 
                 <div className="relative">
@@ -1755,7 +2014,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             )}
 
             {/* Tabla Rápida Tipo Hoja de Cálculo */}
-            <div className="overflow-x-auto max-h-[55vh] custom-scrollbar border border-white/10 rounded-xl">
+            <div className="overflow-x-auto max-h-[52vh] custom-scrollbar border border-white/10 rounded-xl">
               {loadingDay ? (
                 <div className="py-16 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
                   <RefreshCw className="w-4 h-4 animate-spin text-[#00f2fe]" />
@@ -1902,14 +2161,12 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                               #{row.rowNumber}
                             </td>
 
-                            {/* QUIÉN LO REPORTÓ (TABLA/MÓDULO) */}
                             <td className="py-1.5 px-3 font-mono font-black">
                               <span className="px-2 py-0.5 rounded bg-[#00f2fe]/15 border border-[#00f2fe]/35 text-[#00f2fe] text-[10px]">
                                 {rowModule}
                               </span>
                             </td>
 
-                            {/* DÓNDE SE CAPTURÓ (RESULTADO REAL DE LA FÓRMULA PO_NS) */}
                             <td className="py-1.5 px-3 font-mono font-bold">
                               {row.capturadoEn ? (
                                 <div className="inline-flex items-center gap-1.5">
@@ -1940,7 +2197,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                               )}
                             </td>
 
-                            {/* COLUMNA B: ORDEN */}
                             <td className="py-1.5 px-3 font-mono font-bold">
                               <div className="inline-flex items-center gap-2">
                                 <input
@@ -2039,7 +2295,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                               {row.color || '—'}
                             </td>
 
-                            {/* COLUMNA E: REPORTADO */}
                             <td className="py-1.5 px-3 text-right font-mono font-bold">
                               <input
                                 ref={(el) => {
@@ -2084,7 +2339,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                               />
                             </td>
 
-                            {/* COLUMNA F: PIDE */}
                             <td className="py-1.5 px-3 text-right font-mono text-gray-300">
                               {missingInContractsDb ? (
                                 <span
@@ -2103,7 +2357,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                               {row.capturado.toLocaleString()}
                             </td>
 
-                            {/* COLUMNA H: COMENTARIO EDITABLE */}
                             <td className="py-1.5 px-3">
                               <input
                                 ref={(el) => {
@@ -2144,7 +2397,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                               />
                             </td>
 
-                            {/* ACCIONES POR FILA */}
                             {!isGlobalSearchActive && !isReadOnlyBackup && (
                               <td className="py-1.5 px-2 text-center">
                                 <div className="inline-flex items-center gap-1">
@@ -2190,55 +2442,349 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             </div>
           </div>
 
-          {/* SECCIÓN DEBAJO DEL REPORTE: HOJA DEL SUPERVISOR (A1:Q36) + PEGAR CAPTURA DE PANTALLA */}
-          <div className="bg-[#12161f] border border-[#00f2fe]/25 rounded-2xl p-4 shadow-lg space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
-              <div className="flex items-center gap-2">
-                <FileSpreadsheet className="w-4 h-4 text-[#00f2fe]" />
-                <h3 className="text-xs md:text-sm font-black uppercase text-white tracking-wide">
-                  Hoja del Supervisor •{' '}
-                  <span className="text-[#00f2fe]">
-                    {supervisorSheet?.sheetName || SUPERVISOR_TAB_BY_LINE[selectedLine]}
-                  </span>{' '}
-                  <span className="text-gray-400 font-mono text-[11px]">(Rango A1:Q36)</span>
-                </h3>
+          {/* ================================================================= */}
+          {/* VISTA NATIVA DE LA HOJA DEL SUPERVISOR (ESTILO LIMPIO + FILTRO PC=0) */}
+          {/* ================================================================= */}
+          <div className="bg-[#12161f] border border-[#00f2fe]/25 rounded-2xl p-4 md:p-5 shadow-lg space-y-4">
+            {/* Barra de herramientas de la Hoja del Supervisor */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-blue-500/15 border border-blue-400/35 text-blue-300">
+                  <FileSpreadsheet className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black uppercase text-white tracking-wide flex flex-wrap items-center gap-2">
+                    <span>
+                      Hoja del Supervisor •{' '}
+                      <span className="text-[#00f2fe]">
+                        {parsedSupervisor?.title || SUPERVISOR_TAB_BY_LINE[selectedLine]}
+                      </span>
+                    </span>
+                    {parsedSupervisor?.supervisorName && (
+                      <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-white/10 text-gray-200">
+                        Sup: {parsedSupervisor.supervisorName} • Módulo{' '}
+                        {parsedSupervisor.moduleNumber}
+                      </span>
+                    )}
+                  </h3>
+                  <p className="text-[11px] text-gray-400">
+                    Desmarca las órdenes completadas o usa &ldquo;Ocultar PC = 0&rdquo; para que no
+                    salgan en la impresión
+                  </p>
+                </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => loadSupervisorSheet(selectedLine, selectedFileId)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 text-xs font-bold border border-white/10 cursor-pointer"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${
-                    loadingSupervisor ? 'animate-spin text-[#00f2fe]' : ''
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Botón rápido para ocultar/mostrar órdenes con PC = 0 */}
+                <button
+                  type="button"
+                  onClick={() => setHideZeroPcRows((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-black transition-all cursor-pointer ${
+                    hideZeroPcRows
+                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                      : 'bg-[#0d1017] border-white/15 text-gray-300 hover:border-white/30'
                   }`}
-                />
-                <span>Refrescar Hoja Supervisor</span>
-              </button>
-            </div>
-
-            {/* Tabla fiel de A1:Q36 de la Hoja del Supervisor */}
-            <div className="overflow-x-auto border border-white/15 rounded-xl bg-[#0d1017]">
-              {loadingSupervisor ? (
-                <div className="py-12 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
-                  <RefreshCw className="w-4 h-4 animate-spin text-[#00f2fe]" />
+                >
+                  {hideZeroPcRows ? (
+                    <Eye className="w-3.5 h-3.5" />
+                  ) : (
+                    <EyeOff className="w-3.5 h-3.5 text-amber-300" />
+                  )}
                   <span>
-                    Cargando hoja del supervisor ({SUPERVISOR_TAB_BY_LINE[selectedLine]})...
+                    {hideZeroPcRows
+                      ? `Mostrando pendientes (${zeroPcCount} en 0 ocultas)`
+                      : `Ocultar PC = 0 (${zeroPcCount})`}
                   </span>
-                </div>
-              ) : supervisorTableRender ? (
-                <table className="w-full border-collapse">
-                  <tbody>{supervisorTableRender}</tbody>
-                </table>
-              ) : (
-                <div className="py-10 text-center text-xs text-gray-500">
-                  No se pudo cargar el rango A1:Q36 de {SUPERVISOR_TAB_BY_LINE[selectedLine]}.
-                </div>
-              )}
+                </button>
+
+                {hiddenCountTotal > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHideZeroPcRows(false);
+                      setHiddenOrderIds({});
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-amber-300 border border-white/10 text-xs font-bold cursor-pointer"
+                  >
+                    <CheckSquare className="w-3.5 h-3.5" />
+                    <span>Mostrar todas ({parsedSupervisor?.orderRows.length || 0})</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setIsPrintModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs transition-all cursor-pointer shadow-[0_0_12px_rgba(0,242,254,0.25)]"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Imprimir Hoja</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => loadSupervisorSheet(selectedLine, selectedFileId)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 text-xs font-bold border border-white/10 cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${
+                      loadingSupervisor ? 'animate-spin text-[#00f2fe]' : ''
+                    }`}
+                  />
+                  <span>Refrescar</span>
+                </button>
+              </div>
             </div>
 
-            {/* ZONA DEBAJO PARA PEGAR LA CAPTURA DE PANTALLA DEL REPORTE (Ctrl + V) */}
+            {loadingSupervisor ? (
+              <div className="py-12 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
+                <RefreshCw className="w-4 h-4 animate-spin text-[#00f2fe]" />
+                <span>
+                  Cargando datos nativos de {SUPERVISOR_TAB_BY_LINE[selectedLine]}...
+                </span>
+              </div>
+            ) : parsedSupervisor ? (
+              <div className="space-y-4">
+                {/* 1. Tabla Nativa de Resumen Semanal del Supervisor */}
+                <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#0d1017]">
+                  <div className="bg-blue-700/80 text-white text-center font-black uppercase text-xs py-1.5 tracking-wider border-b border-white/15">
+                    {parsedSupervisor.subtitle} • {parsedSupervisor.title}
+                    {parsedSupervisor.semana ? ` (Semana ${parsedSupervisor.semana})` : ''}
+                  </div>
+
+                  <table className="w-full text-center text-[11px] font-mono border-collapse">
+                    <thead>
+                      <tr className="bg-[#161c28] text-gray-200 border-b border-white/10">
+                        <th rowSpan={2} className="px-2.5 py-2 border-r border-white/10 font-black">
+                          SUPERVISOR
+                        </th>
+                        <th rowSpan={2} className="px-2 py-2 border-r border-white/10 font-black">
+                          MÓDULO
+                        </th>
+                        {parsedSupervisor.dayHeaders.map((dh, idx) => (
+                          <th
+                            key={idx}
+                            colSpan={2}
+                            className="px-2 py-1.5 border-r border-white/10 font-black text-[#00f2fe]"
+                          >
+                            <div>{dh.day}</div>
+                            <div className="text-[9px] text-gray-400 font-normal">{dh.date}</div>
+                          </th>
+                        ))}
+                        <th
+                          rowSpan={2}
+                          className="px-2 py-2 border-r border-white/10 font-black text-pink-300"
+                        >
+                          TOTAL SUP.
+                        </th>
+                        <th
+                          rowSpan={2}
+                          className="px-2 py-2 border-r border-white/10 font-black text-emerald-300"
+                        >
+                          DIGITADA N/S
+                        </th>
+                        <th rowSpan={2} className="px-2 py-2 font-black text-amber-300">
+                          DIFERENCIA
+                        </th>
+                      </tr>
+                      <tr className="bg-[#121722] text-[9px] text-gray-400 border-b border-white/10">
+                        {parsedSupervisor.dayHeaders.map((_, idx) => (
+                          <React.Fragment key={idx}>
+                            <th className="px-1.5 py-1 border-r border-white/5">REP. SUP</th>
+                            <th className="px-1.5 py-1 border-r border-white/10">REP. N/S</th>
+                          </React.Fragment>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/10">
+                      <tr className="text-white font-bold">
+                        <td className="px-2.5 py-2 border-r border-white/10 font-black">
+                          {parsedSupervisor.supervisorName || '—'}
+                        </td>
+                        <td className="px-2 py-2 border-r border-white/10 text-[#00f2fe] font-black">
+                          {parsedSupervisor.moduleNumber || '—'}
+                        </td>
+                        {parsedSupervisor.supervisorDayPairs.map((p, idx) => (
+                          <React.Fragment key={idx}>
+                            <td className="px-1.5 py-2 border-r border-white/5 text-pink-300">
+                              {p.sup}
+                            </td>
+                            <td className="px-1.5 py-2 border-r border-white/10 text-emerald-300">
+                              {p.ns || '0'}
+                            </td>
+                          </React.Fragment>
+                        ))}
+                        <td className="px-2 py-2 border-r border-white/10 font-black text-pink-300">
+                          {parsedSupervisor.prodTotalSup}
+                        </td>
+                        <td className="px-2 py-2 border-r border-white/10 font-black text-emerald-300">
+                          {parsedSupervisor.prodTotalNs}
+                        </td>
+                        <td className="px-2 py-2 font-black text-amber-300">
+                          {parsedSupervisor.diferencia}
+                        </td>
+                      </tr>
+
+                      <tr className="bg-white/[0.04] font-black text-gray-200">
+                        <td colSpan={2} className="px-2.5 py-1.5 border-r border-white/10 uppercase">
+                          TOTAL
+                        </td>
+                        {parsedSupervisor.totalsRow.map((p, idx) => (
+                          <React.Fragment key={idx}>
+                            <td className="px-1.5 py-1.5 border-r border-white/5">{p.sup}</td>
+                            <td className="px-1.5 py-1.5 border-r border-white/10">{p.ns}</td>
+                          </React.Fragment>
+                        ))}
+                        <td className="px-2 py-1.5 border-r border-white/10">
+                          {parsedSupervisor.prodTotalSup}
+                        </td>
+                        <td className="px-2 py-1.5 border-r border-white/10">
+                          {parsedSupervisor.prodTotalNs}
+                        </td>
+                        <td className="px-2 py-1.5">{parsedSupervisor.diferencia}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* 2. Tabla Nativa Comparativa (Shipping vs Módulo) con Checkbox para Ocultar de Impresión */}
+                <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#0d1017]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-[#161c28] border-b border-white/10 text-xs">
+                    <span className="font-black uppercase text-amber-300">
+                      {parsedSupervisor.kpiBanner || 'Comparativo Shipping vs Módulo'}
+                    </span>
+                    <span className="font-mono text-[11px] text-gray-300">
+                      Se imprimirán{' '}
+                      <strong className="text-[#00f2fe]">{visibleSupervisorOrders.length}</strong> de{' '}
+                      <strong>{parsedSupervisor.orderRows.length}</strong> órdenes
+                    </span>
+                  </div>
+
+                  <table className="w-full text-center text-xs font-mono border-collapse">
+                    <thead>
+                      <tr className="bg-[#121722] text-[10px] font-black uppercase border-b border-white/10">
+                        <th className="py-2 px-2.5 w-12 text-gray-400">Imprimir</th>
+                        <th className="py-2 px-2 text-gray-400">#</th>
+                        <th
+                          colSpan={4}
+                          className="py-2 px-3 bg-blue-600/25 text-blue-200 border-x border-white/10"
+                        >
+                          DATOS QUE VAN PARA EL SHIPPING
+                        </th>
+                        <th
+                          colSpan={4}
+                          className="py-2 px-3 bg-cyan-600/20 text-[#00f2fe]"
+                        >
+                          {parsedSupervisor.title}
+                        </th>
+                      </tr>
+                      <tr className="bg-[#0f141e] text-[10px] font-bold uppercase text-gray-400 border-b border-white/10">
+                        <th className="py-2 px-2.5">
+                          <input
+                            type="checkbox"
+                            checked={
+                              parsedSupervisor.orderRows.length > 0 &&
+                              visibleSupervisorOrders.length === parsedSupervisor.orderRows.length
+                            }
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setHideZeroPcRows(false);
+                                setHiddenOrderIds({});
+                              } else {
+                                const allHidden: Record<string, boolean> = {};
+                                parsedSupervisor.orderRows.forEach((r) => {
+                                  allHidden[r.id] = true;
+                                });
+                                setHiddenOrderIds(allHidden);
+                              }
+                            }}
+                            title="Marcar o desmarcar todas las órdenes para imprimir"
+                            className="accent-[#00f2fe] cursor-pointer"
+                          />
+                        </th>
+                        <th className="py-2 px-2">Orden</th>
+                        <th className="py-2 px-2.5 border-l border-white/10">PO</th>
+                        <th className="py-2 px-2.5">QTY</th>
+                        <th className="py-2 px-2.5">STYLE</th>
+                        <th className="py-2 px-2.5 border-r border-white/10">COLOR</th>
+                        <th className="py-2 px-2.5">CONTRATO</th>
+                        <th className="py-2 px-2.5">REPORTADO</th>
+                        <th className="py-2 px-2.5">ED</th>
+                        <th className="py-2 px-2.5">PC</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5">
+                      {visibleSupervisorOrders.length === 0 ? (
+                        <tr>
+                          <td colSpan={10} className="py-8 text-center text-xs text-gray-500">
+                            Todas las órdenes están ocultas para impresión. Pulsa &ldquo;Mostrar
+                            todas&rdquo; para volver a verlas.
+                          </td>
+                        </tr>
+                      ) : (
+                        visibleSupervisorOrders.map((r) => (
+                          <tr
+                            key={r.id}
+                            className={`transition-colors ${
+                              r.isPcZero
+                                ? 'bg-emerald-500/10 hover:bg-emerald-500/15'
+                                : 'hover:bg-white/5'
+                            }`}
+                          >
+                            <td className="py-2 px-2.5">
+                              <input
+                                type="checkbox"
+                                checked={!hiddenOrderIds[r.id]}
+                                onChange={() =>
+                                  setHiddenOrderIds((prev) => ({
+                                    ...prev,
+                                    [r.id]: !prev[r.id],
+                                  }))
+                                }
+                                title="Desmarcar para ocultar esta orden de la impresión"
+                                className="accent-[#00f2fe] cursor-pointer"
+                              />
+                            </td>
+                            <td className="py-2 px-2 text-gray-400 font-bold">{r.orderNo}</td>
+                            <td className="py-2 px-2.5 border-l border-white/10 font-black text-white">
+                              {r.shippingPo}
+                            </td>
+                            <td className="py-2 px-2.5 text-gray-200">{r.shippingQty}</td>
+                            <td className="py-2 px-2.5 font-bold text-gray-200">
+                              {r.shippingStyle}
+                            </td>
+                            <td className="py-2 px-2.5 border-r border-white/10 text-gray-300">
+                              {r.shippingColor}
+                            </td>
+                            <td className="py-2 px-2.5 font-black text-[#00f2fe]">
+                              {r.contrato}
+                            </td>
+                            <td className="py-2 px-2.5 text-emerald-300 font-bold">
+                              {r.reportado || '0'}
+                            </td>
+                            <td className="py-2 px-2.5 text-gray-300">{r.ed || '0'}</td>
+                            <td className="py-2 px-2.5">
+                              {r.isPcZero ? (
+                                <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-emerald-500 text-black font-black text-[11px]">
+                                  0
+                                </span>
+                              ) : (
+                                <span className="font-black text-amber-300">{r.pcRaw}</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : (
+              <div className="py-10 text-center text-xs text-gray-500">
+                No se pudo cargar la hoja del supervisor ({SUPERVISOR_TAB_BY_LINE[selectedLine]}).
+              </div>
+            )}
+
+            {/* 3. ZONA DEBAJO PARA PEGAR LA CAPTURA DE PANTALLA DEL REPORTE (Ctrl + V) */}
             <div
               tabIndex={0}
               onPaste={handlePasteScreenshot}
@@ -2288,17 +2834,17 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                   <img
                     src={activeScreenshotUrl}
                     alt={`Captura de pantalla ${SUPERVISOR_TAB_BY_LINE[selectedLine]}`}
-                    className="max-h-[420px] w-auto object-contain"
+                    className="max-h-[360px] w-auto object-contain"
                   />
                 </div>
               ) : (
-                <div className="py-8 text-center text-xs text-gray-400">
+                <div className="py-6 text-center text-xs text-gray-400">
                   Haz clic dentro de este recuadro y presiona{' '}
                   <kbd className="px-2 py-0.5 rounded bg-white/10 text-white font-mono">
                     Ctrl + V
                   </kbd>{' '}
-                  para pegar aquí la captura de Código Dept./Módulo (igual que debajo de la fila 25 en
-                  la hoja).
+                  para pegar aquí la captura de Código Dept./Módulo (se incluirá automáticamente al
+                  imprimir la hoja).
                 </div>
               )}
             </div>
@@ -2361,6 +2907,82 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 Sin datos disponibles en la pestaña {activeView}.
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL DE IMPRESIÓN ESTILO INVENTARIO - DESGLOSE OPERATIVO */}
+      {/* ===================================================================== */}
+      {isPrintModalOpen && parsedSupervisor && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+          <div className="bg-[#12161f] border border-[#00f2fe]/45 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <span className="text-xs font-black uppercase text-[#00f2fe] flex items-center gap-2">
+                <Printer className="w-4 h-4" /> IMPRIMIR HOJA SUPERVISOR:{' '}
+                {SUPERVISOR_TAB_BY_LINE[selectedLine]}
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsPrintModalOpen(false)}
+                className="text-gray-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-gray-300 leading-relaxed">
+              Selecciona qué órdenes deseas incluir en la hoja de impresión (incluye resumen semanal
+              y captura pegada):
+            </p>
+
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => executeNativePrintSupervisor('filtered')}
+                className="w-full p-3.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/50 text-left flex items-center justify-between transition-all cursor-pointer"
+              >
+                <div>
+                  <div className="text-xs font-black text-emerald-300">
+                    Solo las Órdenes Seleccionadas / Visibles
+                  </div>
+                  <div className="text-[11px] text-gray-400 mt-0.5">
+                    Excluye las filas ocultas o con PC = 0 desmarcadas
+                  </div>
+                </div>
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-500 text-black font-mono font-black text-xs">
+                  {visibleSupervisorOrders.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => executeNativePrintSupervisor('all')}
+                className="w-full p-3.5 rounded-xl bg-[#0d1017] hover:bg-white/5 border border-white/15 text-left flex items-center justify-between transition-all cursor-pointer"
+              >
+                <div>
+                  <div className="text-xs font-black text-white">
+                    Todas las Órdenes del Módulo ({SUPERVISOR_TAB_BY_LINE[selectedLine]})
+                  </div>
+                  <div className="text-[11px] text-gray-400 mt-0.5">
+                    Listado completo incluyendo las que tienen PC = 0
+                  </div>
+                </div>
+                <span className="px-2.5 py-1 rounded-lg bg-[#00f2fe] text-[#0b0e14] font-mono font-black text-xs">
+                  {parsedSupervisor.orderRows.length}
+                </span>
+              </button>
+            </div>
+
+            <div className="flex justify-end pt-2 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => setIsPrintModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-white/10 text-xs font-bold text-gray-300 hover:text-white cursor-pointer"
+              >
+                Cancelar
+              </button>
+            </div>
           </div>
         </div>
       )}
