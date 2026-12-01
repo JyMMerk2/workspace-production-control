@@ -119,6 +119,8 @@ interface POOccurrenceDetailF {
   line: LineaCuadreF;
   rowNumber: number;
   reportado: number;
+  capturado: number;
+  capturadoEn: string;
   pide: number;
   isTeamSpirit: boolean;
 }
@@ -128,6 +130,7 @@ interface POValidationStatusF {
   totalReportadoWeek: number;
   maxPide: number;
   occurrences: POOccurrenceDetailF[];
+  activeDayCapturedBreakdown: { label: string; qty: number }[];
   sameDayDuplicateDays: DiaSemana[];
   isSameDayDuplicateInActiveDay: boolean;
   isTeamSpirit: boolean;
@@ -220,12 +223,13 @@ function detectsTeamSpiritF(orden: string, comentario: string, estilo: string): 
   return /\bteam\s*spirit\b/.test(combined) || /\bts\b/.test(combined);
 }
 
-function detectsSharedPOF(orden: string, comentario: string, estilo: string): boolean {
-  const combined = `${orden} ${comentario} ${estilo}`
+// Detecta si el comentario indica COMPARTIDO o PO COMPARTIDO
+function detectsSharedCommentF(comentario: string): boolean {
+  const clean = String(comentario || '')
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');
-  return /\bpo\s*compartido\b/.test(combined) || /\bcompartido\b/.test(combined);
+  return /\bpo\s*compartido\b/.test(clean) || /\bcompartido\b/.test(clean);
 }
 
 function normalizeModuleCodeF(val: string): string {
@@ -1196,7 +1200,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       const metaC1 = parseFloat(String(r9[14] || '1705').replace(/,/g, '')) || 0;
       const metaC2 = parseFloat(String(r13[14] || '780').replace(/,/g, '')) || 0;
 
-      // Fila CELDA 1 - APPAREL
       const c1Pairs = dayColStarts.map((colIdx, idx) => {
         const live = c1Days[idx];
         return {
@@ -1220,7 +1223,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         faltaAlmacen: almacenC1,
       });
 
-      // Fila REVERSIBLE
       const revPairs = dayColStarts.map((colIdx, idx) => {
         const live = c1Days[idx];
         return {
@@ -1242,7 +1244,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         faltaAlmacen: 0,
       });
 
-      // Fila FB. REV.
       const fbRevPairs = dayColStarts.map((colIdx, idx) => {
         const live = c1Days[idx];
         return {
@@ -1264,7 +1265,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         faltaAlmacen: 0,
       });
 
-      // Subtotal CELDA 1
       summaryRowsList.push({
         id: 'c1_subtotal',
         supervisorName: '',
@@ -1278,7 +1278,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         faltaAlmacen: almacenC1,
       });
 
-      // Fila CELDA 2 - APPAREL
       const c2Pairs = dayColStarts.map((colIdx, idx) => {
         const live = c2Days[idx];
         return {
@@ -1302,7 +1301,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         faltaAlmacen: almacenC2,
       });
 
-      // Fila FALDITAS
       const faldPairs = dayColStarts.map((colIdx, idx) => {
         const live = c2Days[idx];
         return {
@@ -1324,7 +1322,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         faltaAlmacen: 0,
       });
 
-      // Subtotal CELDA 2
       summaryRowsList.push({
         id: 'c2_subtotal',
         supervisorName: '',
@@ -1338,7 +1335,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         faltaAlmacen: almacenC2,
       });
 
-      // TOTAL GENERAL (C1 + C2)
       const grandPairs = dayColStarts.map((_, idx) => ({
         sup: c1Pairs[idx].sup + c2Pairs[idx].sup,
         ns: c1Pairs[idx].ns + c2Pairs[idx].ns,
@@ -1358,7 +1354,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         faltaAlmacen: almacenC1 + almacenC2,
       });
     } else {
-      // Hojas individuales: C3, C4, P1, P2, H
       const lineDays = calcLineMetrics(selectedLine);
       const almacenSingle =
         parseFloat(faltaAlmacenByLine[getAlmacenKeyForLine(selectedLine)] || '0') || 0;
@@ -1404,7 +1399,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       });
     }
 
-    // Parseo de tablas de órdenes comparativas
     const c1OrdersList: ParsedSupervisorOrderRowF[] = [];
     const c2OrdersList: ParsedSupervisorOrderRowF[] = [];
     const singleOrdersList: ParsedSupervisorOrderRowF[] = [];
@@ -1941,7 +1935,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   };
 
   // =========================================================================
-  // VALIDACIÓN SEMANAL DE PO REPETIDOS + PO COMPARTIDO + DISCREPANCIA DE LÍNEA
+  // VALIDACIÓN SEMANAL DE PO REPETIDOS + PO COMPARTIDO + DESGLOSE POR MÓDULO
   // =========================================================================
   const weeklyValidation = useMemo(() => {
     const poMap = new Map<
@@ -1981,12 +1975,13 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             draftCells[repKey] !== undefined
               ? parseFloat(draftCells[repKey]) || 0
               : Number(r.reportado) || 0;
+          const effectiveCap = Number(r.capturado) || 0;
           const effectivePide = Number(r.pide) || 0;
           const effectiveCom =
             draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
 
           const rowIsTS = detectsTeamSpiritF(effectiveOrden, effectiveCom, r.estilo);
-          const rowIsShared = detectsSharedPOF(effectiveOrden, effectiveCom, r.estilo);
+          const rowIsShared = detectsSharedCommentF(effectiveCom);
 
           if (!poMap.has(effectiveOrden)) {
             poMap.set(effectiveOrden, {
@@ -2011,6 +2006,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             line: lineKey,
             rowNumber: r.rowNumber,
             reportado: effectiveRep,
+            capturado: effectiveCap,
+            capturadoEn: (r.capturadoEn || '').trim(),
             pide: effectivePide,
             isTeamSpirit: rowIsTS,
           });
@@ -2046,11 +2043,29 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         sameDayDuplicateDays.length === 0 &&
         !isOverPide;
 
+      // Desglose de cuánto tiene capturado en cada módulo en el día seleccionado
+      const capByModule = new Map<string, number>();
+      const activeDayOccs = entry.occurrences.filter((o) => o.day === selectedDay);
+      for (const occ of activeDayOccs) {
+        capByModule.set(occ.line, (capByModule.get(occ.line) || 0) + occ.capturado);
+        if (occ.capturadoEn) {
+          const normCap = normalizeModuleCodeF(occ.capturadoEn);
+          if (normCap && normCap !== occ.line && !capByModule.has(normCap)) {
+            capByModule.set(normCap, 0);
+          }
+        }
+      }
+      const activeDayCapturedBreakdown: { label: string; qty: number }[] = [];
+      capByModule.forEach((qty, label) => {
+        activeDayCapturedBreakdown.push({ label, qty });
+      });
+
       const status: POValidationStatusF = {
         po,
         totalReportadoWeek: entry.totalReportadoWeek,
         maxPide: entry.maxPide,
         occurrences: entry.occurrences,
+        activeDayCapturedBreakdown,
         sameDayDuplicateDays,
         isSameDayDuplicateInActiveDay,
         isTeamSpirit: entry.isTeamSpirit,
@@ -2078,6 +2093,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         for (const r of blk.rows) {
           const ordenKey = `${selectedDay}_${lineKey}_${r.rowNumber}_orden`;
           const repKey = `${selectedDay}_${lineKey}_${r.rowNumber}_reportado`;
+          const comKey = `${selectedDay}_${lineKey}_${r.rowNumber}_comentario`;
+
           const effectiveOrden = (
             draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
           )
@@ -2087,15 +2104,20 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             draftCells[repKey] !== undefined
               ? parseFloat(draftCells[repKey]) || 0
               : Number(r.reportado) || 0;
+          const effectiveCom =
+            draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
 
           const st = effectiveOrden ? statusByPO.get(effectiveOrden) : undefined;
           const hasDupOrExcess = Boolean(
             st && (st.isSameDayDuplicateInActiveDay || st.isOverPide)
           );
 
+          // No dispara alerta de módulo si el comentario dice COMPARTIDO
+          const rowIsSharedComment =
+            detectsSharedCommentF(effectiveCom) || Boolean(st?.isSharedPO);
           const capturedNorm = r.capturadoEn ? normalizeModuleCodeF(r.capturadoEn) : '';
           const hasModuleMismatch = Boolean(
-            effectiveOrden && capturedNorm && capturedNorm !== lineKey
+            !rowIsSharedComment && effectiveOrden && capturedNorm && capturedNorm !== lineKey
           );
 
           if (hasModuleMismatch) {
@@ -2921,8 +2943,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                             detectsTeamSpiritF(ordenDisplay, comDisplay, row.estilo)
                         );
                         const isRowSharedPO = Boolean(
-                          poStatus?.isSharedPO ||
-                            detectsSharedPOF(ordenDisplay, comDisplay, row.estilo)
+                          detectsSharedCommentF(comDisplay) || poStatus?.isSharedPO
                         );
 
                         const missingInContractsDb = Boolean(
@@ -2933,7 +2954,10 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                           ? normalizeModuleCodeF(row.capturadoEn)
                           : '';
                         const hasModuleMismatch = Boolean(
-                          normalizedOrden && capturedNorm && capturedNorm !== rowModule
+                          !isRowSharedPO &&
+                            normalizedOrden &&
+                            capturedNorm &&
+                            capturedNorm !== rowModule
                         );
 
                         const hasRedAlert = Boolean(
@@ -3001,7 +3025,20 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                             </td>
 
                             <td className="py-1.5 px-3 font-mono font-bold">
-                              {row.capturadoEn ? (
+                              {isRowSharedPO &&
+                              poStatus &&
+                              poStatus.activeDayCapturedBreakdown.length > 0 ? (
+                                <div className="inline-flex flex-wrap items-center gap-1">
+                                  {poStatus.activeDayCapturedBreakdown.map((item) => (
+                                    <span
+                                      key={item.label}
+                                      className="px-2 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/50 text-indigo-200 text-[10px] font-black whitespace-nowrap"
+                                    >
+                                      {item.label}: {item.qty}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : row.capturadoEn ? (
                                 <div className="inline-flex items-center gap-1.5">
                                   <span
                                     className={`px-2 py-0.5 rounded text-[10px] font-black ${
