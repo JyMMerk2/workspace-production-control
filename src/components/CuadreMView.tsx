@@ -1314,7 +1314,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   // PARSEO DINÁMICO DE AUDITORÍA / MATCH (CAPTURADO EN NEWSOFT VS REPORTADO)
   // =========================================================================
   const matchBlock = useMemo<MatchBlockM | null>(() => {
-    if (!supervisorSheet || !supervisorSheet.values || supervisorSheet.values.length < 9) {
+    if (!supervisorSheet || !supervisorSheet.values || supervisorSheet.values.length < 8) {
       return null;
     }
     const vals = supervisorSheet.values;
@@ -1365,8 +1365,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     const reportedRows: MatchReportedItemM[] = [];
     const capMetaByPo = new Map<string, { estilo: string; color: string; ts: string }>();
 
-    // Columna R (17) = TS | Cols S:V (18..21) = PO, ESTILO, COLOR, CAPTURADO
-    for (let r = 8; r < vals.length; r++) {
+    // Columna R (17) = TS | Cols S:V (18..21) = PO, ESTILO, COLOR, CAPTURADO (empieza en Fila 8 -> índice 7)
+    for (let r = 7; r < vals.length; r++) {
       const row = vals[r] || [];
       const bgRow = bgs[r] || [];
 
@@ -1397,7 +1397,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       }
     }
 
-    for (let r = 8; r < vals.length; r++) {
+    // Cols W:X o W:Y = REPORTADO (empieza en Fila 8 -> índice 7)
+    for (let r = 7; r < vals.length; r++) {
       const row = vals[r] || [];
       const bgRow = bgs[r] || [];
 
