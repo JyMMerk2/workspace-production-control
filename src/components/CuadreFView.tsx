@@ -1740,7 +1740,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   // PARSEO DINÁMICO DE AUDITORÍA / MATCH (CAPTURADO EN NEWSOFT VS REPORTADO)
   // =========================================================================
   const matchBlocks = useMemo<MatchBlockF[]>(() => {
-    if (!supervisorSheet || !supervisorSheet.values || supervisorSheet.values.length < 9) {
+    if (!supervisorSheet || !supervisorSheet.values || supervisorSheet.values.length < 8) {
       return [];
     }
     const vals = supervisorSheet.values;
@@ -1782,7 +1782,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       const reportedRows: MatchReportedItemF[] = [];
       const capMetaByPo = new Map<string, { color: string; ts: string }>();
 
-      for (let r = 8; r < vals.length; r++) {
+      // Empieza en Fila 8 (índice 7) para incluir la primera fila de órdenes capturadas
+      for (let r = 7; r < vals.length; r++) {
         const row = vals[r] || [];
         const bgRow = bgs[r] || [];
 
@@ -1809,7 +1810,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         }
       }
 
-      for (let r = 8; r < vals.length; r++) {
+      // Empieza en Fila 8 (índice 7); ignora automáticamente el subtítulo "CELDA X PO LUNES"
+      for (let r = 7; r < vals.length; r++) {
         const row = vals[r] || [];
         const bgRow = bgs[r] || [];
 
