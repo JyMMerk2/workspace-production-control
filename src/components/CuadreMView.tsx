@@ -117,6 +117,8 @@ interface POOccurrenceDetail {
   line: LineaProduccion;
   rowNumber: number;
   reportado: number;
+  capturado: number;
+  capturadoEn: string;
   pide: number;
   isTeamSpirit: boolean;
 }
@@ -126,6 +128,7 @@ interface POValidationStatus {
   totalReportadoWeek: number;
   maxPide: number;
   occurrences: POOccurrenceDetail[];
+  activeDayCapturedBreakdown: { label: string; qty: number }[];
   sameDayDuplicateDays: DiaSemana[];
   isSameDayDuplicateInActiveDay: boolean;
   isTeamSpirit: boolean;
@@ -185,11 +188,17 @@ interface ParsedSupervisorView {
   orderRows: ParsedSupervisorOrderRow[];
 }
 
+interface ScreenshotItem {
+  id: string;
+  label: string;
+  dataUrl: string;
+}
+
 interface CuadreMViewProps {
   authenticatedUser?: string | null;
 }
 
-const SCREENSHOT_STORAGE_PREFIX = 'boombah_cuadrem_sup_screenshot_v1_';
+const SCREENSHOT_STORAGE_PREFIX = 'boombah_cuadrem_sup_screenshots_v2_';
 const ALMACEN_STORAGE_PREFIX = 'boombah_cuadrem_falta_almacen_v1_';
 
 function detectsTeamSpirit(orden: string, comentario: string, estilo: string): boolean {
@@ -197,12 +206,12 @@ function detectsTeamSpirit(orden: string, comentario: string, estilo: string): b
   return /\bteam\s*spirit\b/.test(combined) || /\bts\b/.test(combined);
 }
 
-function detectsSharedPO(orden: string, comentario: string, estilo: string): boolean {
-  const combined = `${orden} ${comentario} ${estilo}`
+function detectsSharedComment(comentario: string): boolean {
+  const clean = String(comentario || '')
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');
-  return /\bpo\s*compartido\b/.test(combined) || /\bcompartido\b/.test(combined);
+  return /\bpo\s*compartido\b/.test(clean) || /\bcompartido\b/.test(clean);
 }
 
 // Normaliza el nombre del módulo para comparar "Reportado En" vs "Capturado En"
@@ -272,13 +281,15 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [loadingDay, setLoadingDay] = useState<boolean>(false);
   const [lastSync, setLastSync] = useState<string>('');
 
-  // Datos de la Hoja del Supervisor + Falta por Almacén + Filtros de Impresión
+  // Datos de la Hoja del Supervisor + Falta por Almacén + Capturas Múltiples + Filtros de Impresión
   const [supervisorSheet, setSupervisorSheet] = useState<SupervisorSheetData | null>(null);
   const [loadingSupervisor, setLoadingSupervisor] = useState<boolean>(false);
   const [hideZeroPcRows, setHideZeroPcRows] = useState<boolean>(false);
   const [hiddenOrderIds, setHiddenOrderIds] = useState<Record<string, boolean>>({});
   const [isPrintModalOpen, setIsPrintModalOpen] = useState<boolean>(false);
-  const [pastedScreenshots, setPastedScreenshots] = useState<Record<string, string>>({});
+  const [pastedScreenshotsMap, setPastedScreenshotsMap] = useState<
+    Record<string, ScreenshotItem[]>
+  >({});
   const [faltaAlmacenByLine, setFaltaAlmacenByLine] = useState<Record<string, string>>({});
 
   // Datos de pestañas de resumen / validación (incluye RG y RG/DIA nativo)
@@ -322,9 +333,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
   const linesData = useMemo(() => weekData[selectedDay] || {}, [weekData, selectedDay]);
 
+  const supervisorTabName = SUPERVISOR_TAB_BY_LINE[selectedLine];
   const screenshotKey = useMemo(
-    () => `${SCREENSHOT_STORAGE_PREFIX}${selectedFileId || 'active'}_${selectedLine}`,
-    [selectedFileId, selectedLine]
+    () => `${SCREENSHOT_STORAGE_PREFIX}${selectedFileId || 'active'}_${supervisorTabName}`,
+    [selectedFileId, supervisorTabName]
   );
 
   const almacenKey = useMemo(
@@ -339,7 +351,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     try {
       const saved = localStorage.getItem(screenshotKey);
       if (saved) {
-        setPastedScreenshots((prev) => ({ ...prev, [screenshotKey]: saved }));
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          setPastedScreenshotsMap((prev) => ({ ...prev, [screenshotKey]: parsed }));
+        }
       }
       const savedAlmacen = localStorage.getItem(almacenKey);
       if (savedAlmacen !== null) {
@@ -374,23 +389,69 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     [almacenKey, isReadOnlyBackup, selectedFileId, selectedLine]
   );
 
-  const saveScreenshotDataUrl = useCallback(
+  const addScreenshotItem = useCallback(
     (dataUrl: string) => {
-      setPastedScreenshots((prev) => ({ ...prev, [screenshotKey]: dataUrl }));
-      try {
-        localStorage.setItem(screenshotKey, dataUrl);
-      } catch {
-        setNotification({
-          type: 'error',
-          text: 'La imagen es muy pesada para guardarla en caché local, pero se muestra en pantalla.',
-        });
-      }
+      setPastedScreenshotsMap((prev) => {
+        const currentList = prev[screenshotKey] || [];
+        const nextList: ScreenshotItem[] = [
+          ...currentList,
+          {
+            id: `img_${Date.now()}_${Math.round(Math.random() * 10000)}`,
+            label: `${supervisorTabName} #${currentList.length + 1}`,
+            dataUrl,
+          },
+        ];
+        try {
+          localStorage.setItem(screenshotKey, JSON.stringify(nextList));
+        } catch {
+          setNotification({
+            type: 'error',
+            text: 'Las imágenes superan el límite de caché local, pero se muestran y se imprimen correctamente.',
+          });
+        }
+        return { ...prev, [screenshotKey]: nextList };
+      });
+    },
+    [screenshotKey, supervisorTabName]
+  );
+
+  const updateScreenshotLabel = useCallback(
+    (itemId: string, newLabel: string) => {
+      setPastedScreenshotsMap((prev) => {
+        const currentList = prev[screenshotKey] || [];
+        const nextList = currentList.map((it) =>
+          it.id === itemId ? { ...it, label: newLabel } : it
+        );
+        try {
+          localStorage.setItem(screenshotKey, JSON.stringify(nextList));
+        } catch {
+          // Ignorar
+        }
+        return { ...prev, [screenshotKey]: nextList };
+      });
     },
     [screenshotKey]
   );
 
-  const handleClearScreenshot = () => {
-    setPastedScreenshots((prev) => {
+  const removeSingleScreenshot = useCallback(
+    (itemId: string) => {
+      setPastedScreenshotsMap((prev) => {
+        const currentList = prev[screenshotKey] || [];
+        const nextList = currentList.filter((it) => it.id !== itemId);
+        try {
+          if (nextList.length === 0) localStorage.removeItem(screenshotKey);
+          else localStorage.setItem(screenshotKey, JSON.stringify(nextList));
+        } catch {
+          // Ignorar
+        }
+        return { ...prev, [screenshotKey]: nextList };
+      });
+    },
+    [screenshotKey]
+  );
+
+  const handleClearAllScreenshots = () => {
+    setPastedScreenshotsMap((prev) => {
       const next = { ...prev };
       delete next[screenshotKey];
       return next;
@@ -405,37 +466,38 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const handlePasteScreenshot = (e: React.ClipboardEvent) => {
     const items = e.clipboardData?.items;
     if (!items) return;
+    let pastedAny = false;
     for (let i = 0; i < items.length; i++) {
       if (items[i].type.indexOf('image') !== -1) {
         const file = items[i].getAsFile();
         if (!file) continue;
+        pastedAny = true;
         const reader = new FileReader();
         reader.onload = (ev) => {
           if (typeof ev.target?.result === 'string') {
-            saveScreenshotDataUrl(ev.target.result);
+            addScreenshotItem(ev.target.result);
             setNotification({
               type: 'success',
-              text: `Captura pegada en la Hoja del Supervisor (${SUPERVISOR_TAB_BY_LINE[selectedLine]}).`,
+              text: `Captura agregada en la Hoja del Supervisor (${supervisorTabName}).`,
             });
           }
         };
         reader.readAsDataURL(file);
-        e.preventDefault();
-        break;
       }
     }
+    if (pastedAny) e.preventDefault();
   };
 
   const handleFileUploadScreenshot = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      if (typeof ev.target?.result === 'string') {
-        saveScreenshotDataUrl(ev.target.result);
-      }
-    };
-    reader.readAsDataURL(file);
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    Array.from(files).forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        if (typeof ev.target?.result === 'string') addScreenshotItem(ev.target.result);
+      };
+      reader.readAsDataURL(file);
+    });
     e.target.value = '';
   };
 
@@ -1146,7 +1208,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     return parsedSupervisor.orderRows.filter((r) => r.isPcZero).length;
   }, [parsedSupervisor]);
 
-  const activeScreenshotUrl = pastedScreenshots[screenshotKey] || '';
+  const activeScreenshotsList = pastedScreenshotsMap[screenshotKey] || [];
 
   // =========================================================================
   // IMPRESIÓN NATIVA DIRECTA PARA HOJA DEL SUPERVISOR (INCLUYE FALTA POR ALMACÉN)
@@ -1229,11 +1291,22 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       )
       .join('');
 
-    const screenshotHtml = activeScreenshotUrl
-      ? `<div style="margin-top:16px;text-align:center;page-break-inside:avoid;">
-           <img src="${activeScreenshotUrl}" style="max-width:100%;max-height:280px;object-fit:contain;border:1px solid #cbd5e1;padding:4px;" />
-         </div>`
-      : '';
+    const screenshotHtml =
+      activeScreenshotsList.length > 0
+        ? `<div style="margin-top:16px;display:grid;grid-template-columns:${
+            activeScreenshotsList.length > 1 ? '1fr 1fr' : '1fr'
+          };gap:12px;page-break-inside:avoid;">
+            ${activeScreenshotsList
+              .map(
+                (item) => `
+              <div style="border:1px solid #cbd5e1;padding:6px;text-align:center;border-radius:4px;">
+                <div style="font-size:10px;font-weight:900;color:#1e3a8a;margin-bottom:4px;text-transform:uppercase;">${escapeHtml(item.label)}</div>
+                <img src="${item.dataUrl}" style="max-width:100%;max-height:240px;object-fit:contain;" />
+              </div>`
+              )
+              .join('')}
+           </div>`
+        : '';
 
     const htmlDoc = `<!DOCTYPE html>
 <html>
@@ -1449,7 +1522,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   };
 
   // =========================================================================
-  // VALIDACIÓN SEMANAL DE PO REPETIDOS + PO COMPARTIDO + DISCREPANCIA DE LÍNEA
+  // VALIDACIÓN SEMANAL DE PO REPETIDOS + PO COMPARTIDO + DESGLOSE POR MÓDULO
   // =========================================================================
   const weeklyValidation = useMemo(() => {
     const poMap = new Map<
@@ -1489,12 +1562,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             draftCells[repKey] !== undefined
               ? parseFloat(draftCells[repKey]) || 0
               : Number(r.reportado) || 0;
+          const effectiveCap = Number(r.capturado) || 0;
           const effectivePide = Number(r.pide) || 0;
           const effectiveCom =
             draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
 
           const rowIsTS = detectsTeamSpirit(effectiveOrden, effectiveCom, r.estilo);
-          const rowIsShared = detectsSharedPO(effectiveOrden, effectiveCom, r.estilo);
+          const rowIsShared = detectsSharedComment(effectiveCom);
 
           if (!poMap.has(effectiveOrden)) {
             poMap.set(effectiveOrden, {
@@ -1519,6 +1593,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             line: lineKey,
             rowNumber: r.rowNumber,
             reportado: effectiveRep,
+            capturado: effectiveCap,
+            capturadoEn: (r.capturadoEn || '').trim(),
             pide: effectivePide,
             isTeamSpirit: rowIsTS,
           });
@@ -1556,11 +1632,29 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         sameDayDuplicateDays.length === 0 &&
         !isOverPide;
 
+      // Desglose de cuánto tiene capturado en cada módulo en el día seleccionado
+      const capByModule = new Map<string, number>();
+      const activeDayOccs = entry.occurrences.filter((o) => o.day === selectedDay);
+      for (const occ of activeDayOccs) {
+        capByModule.set(occ.line, (capByModule.get(occ.line) || 0) + occ.capturado);
+        if (occ.capturadoEn) {
+          const normCap = normalizeModuleCode(occ.capturadoEn);
+          if (normCap && normCap !== occ.line && !capByModule.has(normCap)) {
+            capByModule.set(normCap, 0);
+          }
+        }
+      }
+      const activeDayCapturedBreakdown: { label: string; qty: number }[] = [];
+      capByModule.forEach((qty, label) => {
+        activeDayCapturedBreakdown.push({ label, qty });
+      });
+
       const status: POValidationStatus = {
         po,
         totalReportadoWeek: entry.totalReportadoWeek,
         maxPide: entry.maxPide,
         occurrences: entry.occurrences,
+        activeDayCapturedBreakdown,
         sameDayDuplicateDays,
         isSameDayDuplicateInActiveDay,
         isTeamSpirit: entry.isTeamSpirit,
@@ -1588,6 +1682,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         for (const r of blk.rows) {
           const ordenKey = `${selectedDay}_${lineKey}_${r.rowNumber}_orden`;
           const repKey = `${selectedDay}_${lineKey}_${r.rowNumber}_reportado`;
+          const comKey = `${selectedDay}_${lineKey}_${r.rowNumber}_comentario`;
+
           const effectiveOrden = (
             draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
           )
@@ -1597,15 +1693,20 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             draftCells[repKey] !== undefined
               ? parseFloat(draftCells[repKey]) || 0
               : Number(r.reportado) || 0;
+          const effectiveCom =
+            draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
 
           const st = effectiveOrden ? statusByPO.get(effectiveOrden) : undefined;
           const hasDupOrExcess = Boolean(
             st && (st.isSameDayDuplicateInActiveDay || st.isOverPide)
           );
 
+          // No dispara alerta de módulo si el comentario dice COMPARTIDO
+          const rowIsSharedComment =
+            detectsSharedComment(effectiveCom) || Boolean(st?.isSharedPO);
           const capturedNorm = r.capturadoEn ? normalizeModuleCode(r.capturadoEn) : '';
           const hasModuleMismatch = Boolean(
-            effectiveOrden && capturedNorm && capturedNorm !== lineKey
+            !rowIsSharedComment && effectiveOrden && capturedNorm && capturedNorm !== lineKey
           );
 
           if (hasModuleMismatch) {
@@ -2355,8 +2456,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                             detectsTeamSpirit(ordenDisplay, comDisplay, row.estilo)
                         );
                         const isRowSharedPO = Boolean(
-                          poStatus?.isSharedPO ||
-                            detectsSharedPO(ordenDisplay, comDisplay, row.estilo)
+                          detectsSharedComment(comDisplay) || poStatus?.isSharedPO
                         );
 
                         const missingInContractsDb = Boolean(
@@ -2367,7 +2467,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                           ? normalizeModuleCode(row.capturadoEn)
                           : '';
                         const hasModuleMismatch = Boolean(
-                          normalizedOrden && capturedNorm && capturedNorm !== rowModule
+                          !isRowSharedPO &&
+                            normalizedOrden &&
+                            capturedNorm &&
+                            capturedNorm !== rowModule
                         );
 
                         const hasRedAlert = Boolean(
@@ -2435,7 +2538,20 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                             </td>
 
                             <td className="py-1.5 px-3 font-mono font-bold">
-                              {row.capturadoEn ? (
+                              {isRowSharedPO &&
+                              poStatus &&
+                              poStatus.activeDayCapturedBreakdown.length > 0 ? (
+                                <div className="inline-flex flex-wrap items-center gap-1">
+                                  {poStatus.activeDayCapturedBreakdown.map((item) => (
+                                    <span
+                                      key={item.label}
+                                      className="px-2 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/50 text-indigo-200 text-[10px] font-black whitespace-nowrap"
+                                    >
+                                      {item.label}: {item.qty}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : row.capturadoEn ? (
                                 <div className="inline-flex items-center gap-1.5">
                                   <span
                                     className={`px-2 py-0.5 rounded text-[10px] font-black ${
@@ -3117,7 +3233,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               </div>
             )}
 
-            {/* 3. ZONA DEBAJO PARA PEGAR LA CAPTURA DE PANTALLA DEL REPORTE (Ctrl + V) */}
+            {/* 3. Galería de Capturas de Pantalla Múltiples (Ctrl + V) */}
             <div
               tabIndex={0}
               onPaste={handlePasteScreenshot}
@@ -3127,8 +3243,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 <div className="flex items-center gap-2 text-xs font-black uppercase text-[#00f2fe]">
                   <ClipboardPaste className="w-4 h-4" />
                   <span>
-                    Captura de Pantalla del Supervisor (
-                    {SUPERVISOR_TAB_BY_LINE[selectedLine]}) — Haz clic aquí y presiona Ctrl + V
+                    Capturas de Pantalla ({supervisorTabName}) — Haz clic aquí y presiona Ctrl + V
+                    para agregar una o varias fotos ({activeScreenshotsList.length})
                   </span>
                 </div>
 
@@ -3137,6 +3253,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                     ref={fileInputRef}
                     type="file"
                     accept="image/*"
+                    multiple
                     onChange={handleFileUploadScreenshot}
                     className="hidden"
                   />
@@ -3146,29 +3263,59 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-gray-200 border border-white/10 text-xs font-bold cursor-pointer"
                   >
                     <ImageIcon className="w-3.5 h-3.5 text-[#00f2fe]" />
-                    <span>Subir Imagen</span>
+                    <span>Subir Imagen(es)</span>
                   </button>
 
-                  {activeScreenshotUrl && (
+                  {activeScreenshotsList.length > 0 && (
                     <button
                       type="button"
-                      onClick={handleClearScreenshot}
+                      onClick={handleClearAllScreenshots}
                       className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40 text-xs font-bold cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      <span>Quitar Captura</span>
+                      <span>Quitar Todas ({activeScreenshotsList.length})</span>
                     </button>
                   )}
                 </div>
               </div>
 
-              {activeScreenshotUrl ? (
-                <div className="rounded-xl overflow-hidden border border-white/15 bg-white p-2 flex justify-center">
-                  <img
-                    src={activeScreenshotUrl}
-                    alt={`Captura de pantalla ${SUPERVISOR_TAB_BY_LINE[selectedLine]}`}
-                    className="max-h-[360px] w-auto object-contain"
-                  />
+              {activeScreenshotsList.length > 0 ? (
+                <div
+                  className={`grid gap-4 ${
+                    activeScreenshotsList.length > 1 ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'
+                  }`}
+                >
+                  {activeScreenshotsList.map((item) => (
+                    <div
+                      key={item.id}
+                      className="rounded-xl overflow-hidden border border-white/15 bg-[#12161f] p-2.5 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <input
+                          type="text"
+                          value={item.label}
+                          onChange={(e) => updateScreenshotLabel(item.id, e.target.value)}
+                          placeholder="Etiqueta (ej. CTM #1, SP1 #2)..."
+                          className="px-2.5 py-1 rounded-lg bg-[#0d1017] border border-white/15 focus:border-[#00f2fe] text-xs font-black uppercase text-[#00f2fe] outline-none flex-1"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => removeSingleScreenshot(item.id)}
+                          title="Eliminar esta captura"
+                          className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="rounded-lg overflow-hidden bg-white p-2 flex justify-center">
+                        <img
+                          src={item.dataUrl}
+                          alt={item.label}
+                          className="max-h-[300px] w-auto object-contain"
+                        />
+                      </div>
+                    </div>
+                  ))}
                 </div>
               ) : (
                 <div className="py-6 text-center text-xs text-gray-400">
@@ -3176,7 +3323,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                   <kbd className="px-2 py-0.5 rounded bg-white/10 text-white font-mono">
                     Ctrl + V
                   </kbd>{' '}
-                  para pegar aquí la captura de Código Dept./Módulo (se incluirá automáticamente al
+                  para pegar una o varias capturas de Código Dept./Módulo (todas saldrán juntas al
                   imprimir la hoja).
                 </div>
               )}
@@ -3328,7 +3475,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
             <p className="text-xs text-gray-300 leading-relaxed">
               Selecciona qué órdenes deseas incluir en la hoja de impresión (incluye resumen semanal,
-              Falta por Almacén y captura pegada):
+              Falta por Almacén y las {activeScreenshotsList.length} captura(s) pegada(s)):
             </p>
 
             <div className="space-y-2.5">
