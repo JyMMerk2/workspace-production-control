@@ -221,7 +221,7 @@ interface CuadreFViewProps {
 const SCREENSHOT_STORAGE_PREFIX_F = 'boombah_cuadref_sup_screenshots_v2_';
 const ALMACEN_STORAGE_PREFIX_F = 'boombah_cuadref_falta_almacen_v1_';
 
-// Evita decimales flotantes largos como 99.60000000000001 -> 99.6
+// Evita decimales flotantes largos como 99.60000000000001 -> 99.6 respetando decimales reales
 function roundCleanF(num: number): number {
   if (!Number.isFinite(num)) return 0;
   return Math.round((num + Number.EPSILON) * 100) / 100;
@@ -1207,8 +1207,9 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     };
 
     const summaryRowsList: SupervisorSubRowF[] = [];
-    let totalPlusRevHeaderTop = (vals[6]?.[18] || 'TOTAL + REVERSIBLES').trim();
-    let totalPlusRevHeaderValue = (vals[7]?.[18] || '').trim();
+    const totalPlusRevHeaderTop = (vals[6]?.[18] || 'TOTAL + REVERSIBLES').trim();
+    const sheetS8Raw = (vals[7]?.[18] || '').trim();
+    const totalPlusRevHeaderValue = sheetS8Raw !== '' ? sheetS8Raw : '0';
 
     if (isDualC1C2) {
       const c1Days = calcLineMetrics('CELDA 1');
@@ -1224,8 +1225,11 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       const r9 = vals[8] || [];
       const r10 = vals[9] || [];
       const r11 = vals[10] || [];
+      const r12 = vals[11] || [];
       const r13 = vals[12] || [];
       const r14 = vals[13] || [];
+      const r15 = vals[14] || [];
+      const r16 = vals[15] || [];
 
       const supNameC1 = (r9[0] || 'ELVIS').trim();
       const supNameC2 = (r13[0] || supNameC1).trim();
@@ -1296,13 +1300,15 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       });
       const faldTotSup = roundCleanF(faldPairs.reduce((a, b) => a + b.sup, 0));
 
-      // Cálculo en vivo de TOTAL + REVERSIBLES (S8 = c1TotNs + revTotSup + fbRevTotSup)
-      const liveTotalPlusRev = roundCleanF(c1TotNs + revTotSup + fbRevTotSup);
-      totalPlusRevHeaderValue = String(liveTotalPlusRev);
-
-      const c2MetaStatus =
-        (vals[12]?.[18] || '').trim() ||
-        (c2TotNs >= metaC2 ? 'META COMPLETA' : 'META INCOMPLETA');
+      // Valores exactos de la columna S (S9:S16) tal como están calculados en Google Sheets (con sus decimales)
+      const s9Val = (r9[18] || '').trim();
+      const s10Val = (r10[18] || '').trim() || String(revTotSup);
+      const s11Val = (r11[18] || '').trim() || String(fbRevTotSup);
+      const s12Val = (r12[18] || '').trim();
+      const s13Val = (r13[18] || '').trim() || 'REVERSIBLES C2';
+      const s14Val = (r14[18] || '').trim() || String(faldTotSup);
+      const s15Val = (r15[18] || '').trim();
+      const s16Val = (r16[18] || '').trim() || '0';
 
       summaryRowsList.push({
         id: 'c1_main',
@@ -1315,7 +1321,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         prodTotalNs: c1TotNs,
         diferencia: roundCleanF(c1TotNs - c1TotSup),
         faltaAlmacen: almacenC1,
-        extraSVal: (r9[18] || '').trim(),
+        extraSVal: s9Val,
       });
 
       summaryRowsList.push({
@@ -1329,7 +1335,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         prodTotalNs: 0,
         diferencia: 0,
         faltaAlmacen: 0,
-        extraSVal: String(revTotSup),
+        extraSVal: s10Val,
       });
 
       summaryRowsList.push({
@@ -1343,7 +1349,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         prodTotalNs: 0,
         diferencia: 0,
         faltaAlmacen: 0,
-        extraSVal: String(fbRevTotSup),
+        extraSVal: s11Val,
       });
 
       summaryRowsList.push({
@@ -1357,7 +1363,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         prodTotalNs: c1TotNs,
         diferencia: roundCleanF(c1TotNs - c1TotSup),
         faltaAlmacen: almacenC1,
-        extraSVal: (vals[11]?.[18] || '').trim(),
+        extraSVal: s12Val,
       });
 
       summaryRowsList.push({
@@ -1371,7 +1377,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         prodTotalNs: c2TotNs,
         diferencia: roundCleanF(c2TotNs - c2TotSup),
         faltaAlmacen: almacenC2,
-        extraSVal: c2MetaStatus,
+        extraSVal: s13Val,
       });
 
       summaryRowsList.push({
@@ -1385,7 +1391,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         prodTotalNs: 0,
         diferencia: 0,
         faltaAlmacen: 0,
-        extraSVal: String(faldTotSup),
+        extraSVal: s14Val,
       });
 
       summaryRowsList.push({
@@ -1399,7 +1405,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         prodTotalNs: c2TotNs,
         diferencia: roundCleanF(c2TotNs - c2TotSup),
         faltaAlmacen: almacenC2,
-        extraSVal: (vals[14]?.[18] || '').trim(),
+        extraSVal: s15Val,
       });
 
       const grandPairs = dayColStarts.map((_, idx) => ({
@@ -1419,7 +1425,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         prodTotalNs: grandNs,
         diferencia: roundCleanF(grandNs - grandSup),
         faltaAlmacen: roundCleanF(almacenC1 + almacenC2),
-        extraSVal: (vals[15]?.[18] || '0').trim(),
+        extraSVal: s16Val,
       });
     } else {
       const lineDays = calcLineMetrics(selectedLine);
