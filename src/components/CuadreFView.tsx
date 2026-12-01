@@ -131,6 +131,7 @@ interface POValidationStatusF {
   sameDayDuplicateDays: DiaSemana[];
   isSameDayDuplicateInActiveDay: boolean;
   isTeamSpirit: boolean;
+  isSharedPO: boolean;
   isOverPide: boolean;
   isMultiDayValidPartial: boolean;
   excessAmount: number;
@@ -211,6 +212,14 @@ const ALMACEN_STORAGE_PREFIX_F = 'boombah_cuadref_falta_almacen_v1_';
 function detectsTeamSpiritF(orden: string, comentario: string, estilo: string): boolean {
   const combined = `${orden} ${comentario} ${estilo}`.toLowerCase();
   return /\bteam\s*spirit\b/.test(combined) || /\bts\b/.test(combined);
+}
+
+function detectsSharedPOF(orden: string, comentario: string, estilo: string): boolean {
+  const combined = `${orden} ${comentario} ${estilo}`
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  return /\bpo\s*compartido\b/.test(combined) || /\bcompartido\b/.test(combined);
 }
 
 function normalizeModuleCodeF(val: string): string {
@@ -1851,7 +1860,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   };
 
   // =========================================================================
-  // VALIDACIÓN SEMANAL DE PO REPETIDOS + DISCREPANCIA DE LÍNEA
+  // VALIDACIÓN SEMANAL DE PO REPETIDOS + PO COMPARTIDO + DISCREPANCIA DE LÍNEA
   // =========================================================================
   const weeklyValidation = useMemo(() => {
     const poMap = new Map<
@@ -1861,6 +1870,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         totalReportadoWeek: number;
         maxPide: number;
         isTeamSpirit: boolean;
+        isSharedPO: boolean;
         occurrences: POOccurrenceDetailF[];
       }
     >();
@@ -1895,6 +1905,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
 
           const rowIsTS = detectsTeamSpiritF(effectiveOrden, effectiveCom, r.estilo);
+          const rowIsShared = detectsSharedPOF(effectiveOrden, effectiveCom, r.estilo);
 
           if (!poMap.has(effectiveOrden)) {
             poMap.set(effectiveOrden, {
@@ -1902,6 +1913,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
               totalReportadoWeek: 0,
               maxPide: 0,
               isTeamSpirit: rowIsTS,
+              isSharedPO: rowIsShared,
               occurrences: [],
             });
           }
@@ -1909,6 +1921,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           const entry = poMap.get(effectiveOrden)!;
           entry.totalReportadoWeek += effectiveRep;
           if (rowIsTS) entry.isTeamSpirit = true;
+          if (rowIsShared) entry.isSharedPO = true;
           if (effectivePide > entry.maxPide) {
             entry.maxPide = effectivePide;
           }
@@ -1938,13 +1951,18 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         if (cnt > 1) sameDayDuplicateDays.push(d);
       });
 
-      const isSameDayDuplicateInActiveDay = (countByDay.get(selectedDay) || 0) > 1;
+      // Si dice PO COMPARTIDO o Team Spirit, NO se marca como repetido
+      const isSameDayDuplicateInActiveDay =
+        !entry.isSharedPO && !entry.isTeamSpirit && (countByDay.get(selectedDay) || 0) > 1;
+
+      // Si la cantidad reportada acumulada excede la cantidad que pide (incluso en PO Compartido), sí alerta
       const isOverPide =
         !entry.isTeamSpirit && entry.maxPide > 0 && entry.totalReportadoWeek > entry.maxPide;
       const excessAmount = isOverPide ? entry.totalReportadoWeek - entry.maxPide : 0;
 
       const isMultiDayValidPartial =
         !entry.isTeamSpirit &&
+        !entry.isSharedPO &&
         entry.occurrences.length > 1 &&
         sameDayDuplicateDays.length === 0 &&
         !isOverPide;
@@ -1957,6 +1975,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         sameDayDuplicateDays,
         isSameDayDuplicateInActiveDay,
         isTeamSpirit: entry.isTeamSpirit,
+        isSharedPO: entry.isSharedPO,
         isOverPide,
         isMultiDayValidPartial,
         excessAmount,
@@ -2406,7 +2425,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
                       {alert.isOverPide && (
                         <span className="font-bold text-rose-200">
-                          Excede cantidad pedida: Reportado{' '}
+                          Excede cantidad pedida{alert.isSharedPO ? ' (PO Compartido)' : ''}:
+                          Reportado{' '}
                           <strong className="text-white">{alert.totalReportadoWeek}</strong> vs Pide{' '}
                           <strong className="text-amber-300">{alert.maxPide}</strong> (
                           <strong className="text-rose-300">+{alert.excessAmount} de más</strong>)
@@ -2821,6 +2841,10 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                           poStatus?.isTeamSpirit ||
                             detectsTeamSpiritF(ordenDisplay, comDisplay, row.estilo)
                         );
+                        const isRowSharedPO = Boolean(
+                          poStatus?.isSharedPO ||
+                            detectsSharedPOF(ordenDisplay, comDisplay, row.estilo)
+                        );
 
                         const missingInContractsDb = Boolean(
                           normalizedOrden && !isRowTS && Number(row.pide) === 0
@@ -2837,7 +2861,11 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                           poStatus && (poStatus.isSameDayDuplicateInActiveDay || poStatus.isOverPide)
                         );
                         const isValidMultiDayPartial = Boolean(
-                          poStatus && !hasRedAlert && !isRowTS && poStatus.isMultiDayValidPartial
+                          poStatus &&
+                            !hasRedAlert &&
+                            !isRowTS &&
+                            !isRowSharedPO &&
+                            poStatus.isMultiDayValidPartial
                         );
 
                         const cuadraOk =
@@ -2966,7 +2994,12 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                                 />
 
                                 {hasRedAlert && poStatus && (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 text-white text-[9px] font-black uppercase shrink-0">
+                                  <span
+                                    title={poStatus.occurrences
+                                      .map((o) => `${o.day} (${o.line} #${o.rowNumber}: ${o.reportado})`)
+                                      .join(' + ')}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 text-white text-[9px] font-black uppercase shrink-0"
+                                  >
                                     <AlertTriangle className="w-3 h-3" />
                                     <span>
                                       {poStatus.isOverPide
@@ -2979,6 +3012,26 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                                 {!hasRedAlert && isRowTS && (
                                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/50 text-sky-300 text-[9px] font-black uppercase shrink-0">
                                     <span>Team Spirit</span>
+                                  </span>
+                                )}
+
+                                {!hasRedAlert && !isRowTS && isRowSharedPO && (
+                                  <span
+                                    title={
+                                      poStatus
+                                        ? `PO Compartido (${poStatus.occurrences
+                                            .map((o) => `${o.day} [${o.line} #${o.rowNumber}: ${o.reportado}]`)
+                                            .join(' + ')}) = ${poStatus.totalReportadoWeek}/${poStatus.maxPide}`
+                                        : 'PO Compartido'
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/50 text-indigo-300 text-[9px] font-black uppercase shrink-0"
+                                  >
+                                    <span>
+                                      PO Compartido
+                                      {poStatus && poStatus.maxPide > 0
+                                        ? ` (${poStatus.totalReportadoWeek}/${poStatus.maxPide})`
+                                        : ''}
+                                    </span>
                                   </span>
                                 )}
 
