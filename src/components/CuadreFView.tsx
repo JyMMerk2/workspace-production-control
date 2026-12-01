@@ -1089,7 +1089,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   };
 
   // =========================================================================
-  // PARSEO NATIVO DE LA HOJA DEL SUPERVISOR (INCLUYE C1 y C2 COMPLETA)
+  // PARSEO NATIVO DE LA HOJA DEL SUPERVISOR (REP. SUP EN VIVO + REP. N/S POR DÍA DESDE CAPTURA)
   // =========================================================================
   const parsedSupervisor = useMemo<ParsedSupervisorViewF | null>(() => {
     if (!supervisorSheet || !supervisorSheet.values || supervisorSheet.values.length < 18) {
@@ -1115,10 +1115,9 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       return DIAS_SEMANA.map((dayKey) => {
         const blk = weekData[dayKey]?.[targetL];
         if (!blk) {
-          return { sup: 0, ns: 0, rev: 0, fbRev: 0, falditas: 0, hasData: false };
+          return { sup: 0, rev: 0, fbRev: 0, falditas: 0, hasData: false };
         }
         let supSum = 0;
-        let nsRealSum = 0;
         let revSum = 0;
         let fbRevSum = 0;
         let falditasSum = 0;
@@ -1139,7 +1138,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             draftCells[repKey] !== undefined
               ? parseFloat(draftCells[repKey]) || 0
               : Number(r.reportado) || 0;
-          const effCap = Number(r.capturado) || 0;
           const effRev =
             draftCells[revKey] !== undefined
               ? parseFloat(draftCells[revKey]) || 0
@@ -1154,7 +1152,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
               : Number(r.falditas) || 0;
 
           supSum += effRep;
-          nsRealSum += effCap;
           revSum += effRev;
           fbRevSum += effFbRev;
           falditasSum += effFalditas;
@@ -1168,7 +1165,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         }
         return {
           sup: supSum,
-          ns: nsRealSum,
           rev: revSum,
           fbRev: fbRevSum,
           falditas: falditasSum,
@@ -1203,8 +1199,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       const c1Pairs = dayColStarts.map((colIdx, idx) => {
         const live = c1Days[idx];
         return {
-          sup: live.hasData ? live.sup : parseFloat(String(r9[colIdx] || '0')) || 0,
-          ns: live.hasData ? live.ns : parseFloat(String(r9[colIdx + 1] || '0')) || 0,
+          sup: live.hasData ? live.sup : parseFloat(String(r9[colIdx] || '0').replace(/,/g, '')) || 0,
+          ns: parseFloat(String(r9[colIdx + 1] || '0').replace(/,/g, '')) || 0,
         };
       });
       const c1TotSup = c1Pairs.reduce((a, b) => a + b.sup, 0);
@@ -1226,8 +1222,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       const revPairs = dayColStarts.map((colIdx, idx) => {
         const live = c1Days[idx];
         return {
-          sup: live.hasData ? live.rev : parseFloat(String(r10[colIdx] || '0')) || 0,
-          ns: parseFloat(String(r10[colIdx + 1] || '0')) || 0,
+          sup: live.hasData ? live.rev : parseFloat(String(r10[colIdx] || '0').replace(/,/g, '')) || 0,
+          ns: parseFloat(String(r10[colIdx + 1] || '0').replace(/,/g, '')) || 0,
         };
       });
       const revTotSup = revPairs.reduce((a, b) => a + b.sup, 0);
@@ -1247,8 +1243,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       const fbRevPairs = dayColStarts.map((colIdx, idx) => {
         const live = c1Days[idx];
         return {
-          sup: live.hasData ? live.fbRev : parseFloat(String(r11[colIdx] || '0')) || 0,
-          ns: parseFloat(String(r11[colIdx + 1] || '0')) || 0,
+          sup: live.hasData ? live.fbRev : parseFloat(String(r11[colIdx] || '0').replace(/,/g, '')) || 0,
+          ns: parseFloat(String(r11[colIdx + 1] || '0').replace(/,/g, '')) || 0,
         };
       });
       const fbRevTotSup = fbRevPairs.reduce((a, b) => a + b.sup, 0);
@@ -1281,8 +1277,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       const c2Pairs = dayColStarts.map((colIdx, idx) => {
         const live = c2Days[idx];
         return {
-          sup: live.hasData ? live.sup : parseFloat(String(r13[colIdx] || '0')) || 0,
-          ns: live.hasData ? live.ns : parseFloat(String(r13[colIdx + 1] || '0')) || 0,
+          sup: live.hasData ? live.sup : parseFloat(String(r13[colIdx] || '0').replace(/,/g, '')) || 0,
+          ns: parseFloat(String(r13[colIdx + 1] || '0').replace(/,/g, '')) || 0,
         };
       });
       const c2TotSup = c2Pairs.reduce((a, b) => a + b.sup, 0);
@@ -1304,8 +1300,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       const faldPairs = dayColStarts.map((colIdx, idx) => {
         const live = c2Days[idx];
         return {
-          sup: live.hasData ? live.falditas : parseFloat(String(r14[colIdx] || '0')) || 0,
-          ns: parseFloat(String(r14[colIdx + 1] || '0')) || 0,
+          sup: live.hasData ? live.falditas : parseFloat(String(r14[colIdx] || '0').replace(/,/g, '')) || 0,
+          ns: parseFloat(String(r14[colIdx + 1] || '0').replace(/,/g, '')) || 0,
         };
       });
       const faldTotSup = faldPairs.reduce((a, b) => a + b.sup, 0);
@@ -1365,8 +1361,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       const pairs = dayColStarts.map((colIdx, idx) => {
         const live = lineDays[idx];
         return {
-          sup: live.hasData ? live.sup : parseFloat(String(supRow[colIdx] || '0')) || 0,
-          ns: live.hasData ? live.ns : parseFloat(String(supRow[colIdx + 1] || '0')) || 0,
+          sup: live.hasData ? live.sup : parseFloat(String(supRow[colIdx] || '0').replace(/,/g, '')) || 0,
+          ns: parseFloat(String(supRow[colIdx + 1] || '0').replace(/,/g, '')) || 0,
         };
       });
       const totSup = pairs.reduce((a, b) => a + b.sup, 0);
