@@ -1209,7 +1209,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     const summaryRowsList: SupervisorSubRowF[] = [];
     const totalPlusRevHeaderTop = (vals[6]?.[18] || 'TOTAL + REVERSIBLES').trim();
     const sheetS8Raw = (vals[7]?.[18] || '').trim();
-    const totalPlusRevHeaderValue = sheetS8Raw !== '' ? sheetS8Raw : '0';
+    let totalPlusRevHeaderValue = sheetS8Raw !== '' ? sheetS8Raw : '0';
 
     if (isDualC1C2) {
       const c1Days = calcLineMetrics('CELDA 1');
@@ -1225,7 +1225,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       const r9 = vals[8] || [];
       const r10 = vals[9] || [];
       const r11 = vals[10] || [];
-      const r12 = vals[11] || [];
       const r13 = vals[12] || [];
       const r14 = vals[13] || [];
       const r15 = vals[14] || [];
@@ -1300,13 +1299,17 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       });
       const faldTotSup = roundCleanF(faldPairs.reduce((a, b) => a + b.sup, 0));
 
-      // Valores exactos de la columna S (S9:S16) tal como están calculados en Google Sheets (con sus decimales)
+      // Valores exactos de la columna S (S8:S16) calculados en vivo con sus decimales
+      const totalRevCelda1 = roundCleanF(revTotSup + fbRevTotSup); // S12 = SUMA(S11, S10) -> 102.1
+      const totalPlusRevC1 = roundCleanF(c1TotNs + totalRevCelda1); // S8 = 585 + 102.1 -> 687.1
+      totalPlusRevHeaderValue = String(totalPlusRevC1);
+
       const s9Val = (r9[18] || '').trim();
-      const s10Val = (r10[18] || '').trim() || String(revTotSup);
-      const s11Val = (r11[18] || '').trim() || String(fbRevTotSup);
-      const s12Val = (r12[18] || '').trim();
+      const s10Val = String(revTotSup);
+      const s11Val = String(fbRevTotSup);
+      const s12Val = String(totalRevCelda1);
       const s13Val = (r13[18] || '').trim() || 'REVERSIBLES C2';
-      const s14Val = (r14[18] || '').trim() || String(faldTotSup);
+      const s14Val = String(faldTotSup);
       const s15Val = (r15[18] || '').trim();
       const s16Val = (r16[18] || '').trim() || '0';
 
