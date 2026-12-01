@@ -1035,7 +1035,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   };
 
   // =========================================================================
-  // PARSEO NATIVO DE LA HOJA DEL SUPERVISOR CON CÁLCULO REAL POR FILA (0 MS)
+  // PARSEO NATIVO DE LA HOJA DEL SUPERVISOR (REP. SUP EN VIVO + REP. N/S POR DÍA DESDE CAPTURA)
   // =========================================================================
   const parsedSupervisor = useMemo<ParsedSupervisorView | null>(() => {
     if (!supervisorSheet || !supervisorSheet.values || supervisorSheet.values.length < 18) {
@@ -1057,14 +1057,14 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     const supervisorName = (supRow[0] || '').trim();
     const moduleNumber = (supRow[1] || '').trim();
 
-    // Calcular en tiempo real (0ms) sumando fila por fila Reportado (Col E) y Capturado real (Col G)
+    // Calcular en tiempo real (0ms) Reportado por día (Col E) y acumulado por contrato
+    // Nota: REP. N/S (ns) se toma directo de la Hoja del Supervisor (que busca en CAPTURA!D:I por día)
     const liveReportedByContract = new Map<string, number>();
     const liveDaySums = DIAS_SEMANA.map((dayKey) => {
       const blk = weekData[dayKey]?.[selectedLine];
-      if (!blk) return { sup: 0, ns: 0, hasData: false };
+      if (!blk) return { sup: 0, hasData: false };
 
       let supSum = 0;
-      let nsRealSum = 0;
       for (const r of blk.rows) {
         const ordenKey = `${dayKey}_${selectedLine}_${r.rowNumber}_orden`;
         const repKey = `${dayKey}_${selectedLine}_${r.rowNumber}_reportado`;
@@ -1077,10 +1077,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           draftCells[repKey] !== undefined
             ? parseFloat(draftCells[repKey]) || 0
             : Number(r.reportado) || 0;
-        const effCap = Number(r.capturado) || 0;
 
         supSum += effRep;
-        nsRealSum += effCap;
         if (effOrden) {
           liveReportedByContract.set(
             effOrden,
@@ -1090,7 +1088,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       }
       return {
         sup: supSum,
-        ns: nsRealSum,
         hasData: true,
       };
     });
@@ -1101,7 +1098,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       const live = liveDaySums[idx];
       return {
         sup: live && live.hasData ? live.sup : sheetSup,
-        ns: live && live.hasData ? live.ns : sheetNs,
+        ns: sheetNs,
       };
     });
 
@@ -1112,7 +1109,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       const live = liveDaySums[idx];
       return {
         sup: live && live.hasData ? live.sup : sheetSup,
-        ns: live && live.hasData ? live.ns : sheetNs,
+        ns: sheetNs,
       };
     });
 
