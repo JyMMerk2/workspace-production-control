@@ -26,6 +26,8 @@ import {
   EyeOff,
   Eye,
   CheckSquare,
+  GitCompare,
+  Filter,
 } from 'lucide-react';
 
 // URL /exec de la implementación de Apps Script de 7.0 CUADRE M
@@ -68,6 +70,10 @@ type VistaCuadreM =
   | 'IMPORTE DE META'
   | 'TABLAS REVISION CAPTURADO POR M'
   | 'VERIFICACION CAPTURA LINEA';
+
+type SubModoLineaM = 'CAPTURA' | 'MATCH';
+type MatchFilterStateM = 'ALL' | 'MATCHED' | 'ONLY_CAPTURED' | 'ONLY_REPORTED';
+type MatchCategoryFilterM = 'ALL' | 'CUSTOM' | 'SIZING_PACK' | 'STOCK' | 'TS';
 
 interface CuadreLineRow {
   rowNumber: number;
@@ -188,6 +194,40 @@ interface ParsedSupervisorView {
   orderRows: ParsedSupervisorOrderRow[];
 }
 
+interface MatchCapturedItemM {
+  id: string;
+  ts: string;
+  po: string;
+  estilo: string;
+  color: string;
+  capturado: string;
+  status: 'MATCHED' | 'ONLY_CAPTURED';
+  category: Exclude<MatchCategoryFilterM, 'ALL'>;
+}
+
+interface MatchReportedItemM {
+  id: string;
+  po: string;
+  estilo: string;
+  color: string;
+  qty: string;
+  status: 'MATCHED' | 'ONLY_REPORTED';
+  category: Exclude<MatchCategoryFilterM, 'ALL'>;
+}
+
+interface MatchBlockM {
+  title: string;
+  hasReportedStyleCol: boolean;
+  totalCapturado: string;
+  personalizadas: string;
+  stock: string;
+  meta: string;
+  falta: string;
+  percent: string;
+  capturedRows: MatchCapturedItemM[];
+  reportedRows: MatchReportedItemM[];
+}
+
 interface ScreenshotItem {
   id: string;
   label: string;
@@ -200,6 +240,73 @@ interface CuadreMViewProps {
 
 const SCREENSHOT_STORAGE_PREFIX = 'boombah_cuadrem_sup_screenshots_v2_';
 const ALMACEN_STORAGE_PREFIX = 'boombah_cuadrem_falta_almacen_v1_';
+
+function classifyBgColorM(hex: string): 'GREEN' | 'YELLOW' | 'WHITE' {
+  const c = String(hex || '').trim().toLowerCase();
+  if (!c || c === '#ffffff' || c === '#f3f3f3' || c === '#f8f9fa' || c === 'white') {
+    return 'WHITE';
+  }
+  if (
+    c === '#00ff00' ||
+    c === '#34a853' ||
+    c === '#6aa84f' ||
+    c === '#93c47d' ||
+    c === '#b6d7a8' ||
+    c === '#d9ead3' ||
+    c === '#b7e1cd' ||
+    c === '#d4edda' ||
+    c === '#00b050'
+  ) {
+    return 'GREEN';
+  }
+  if (
+    c === '#ffff00' ||
+    c === '#fff2cc' ||
+    c === '#fce5cd' ||
+    c === '#ffe599' ||
+    c === '#ffd966' ||
+    c === '#f1c232' ||
+    c === '#fff3cd'
+  ) {
+    return 'YELLOW';
+  }
+  const m = /^#?([0-9a-f]{6})$/i.exec(c);
+  if (m) {
+    const r = parseInt(m[1].slice(0, 2), 16);
+    const g = parseInt(m[1].slice(2, 4), 16);
+    const b = parseInt(m[1].slice(4, 6), 16);
+    if (g > r + 25 && g > b + 25) return 'GREEN';
+    if (r > 200 && g > 180 && b < 190) return 'YELLOW';
+  }
+  return 'WHITE';
+}
+
+function classifyOrderCategoryM(
+  colorRaw: string,
+  tsRaw: string,
+  poRaw = '',
+  estiloRaw = ''
+): Exclude<MatchCategoryFilterM, 'ALL'> {
+  const colorUp = String(colorRaw || '').trim().toUpperCase();
+  const tsUp = String(tsRaw || '').trim().toUpperCase();
+  const combined = `${poRaw} ${estiloRaw} ${colorRaw} ${tsRaw}`.toUpperCase();
+
+  if (
+    tsUp === 'TS' ||
+    /\bTS\b/.test(tsUp) ||
+    /\bTEAM\s*SPIRIT\b/.test(combined) ||
+    /\bTS\b/.test(colorUp)
+  ) {
+    return 'TS';
+  }
+  if (colorUp.includes('SIZING PACK') || colorUp.includes('SIZING')) {
+    return 'SIZING_PACK';
+  }
+  if (colorUp === 'CTM' || /\bCTM\b/.test(colorUp) || colorUp.includes('CUSTOM')) {
+    return 'CUSTOM';
+  }
+  return 'STOCK';
+}
 
 function detectsTeamSpirit(orden: string, comentario: string, estilo: string): boolean {
   const combined = `${orden} ${comentario} ${estilo}`.toLowerCase();
@@ -264,6 +371,14 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [activeView, setActiveView] = useState<VistaCuadreM>('DIAS_LINEAS');
   const [selectedDay, setSelectedDay] = useState<DiaSemana>('LUNES');
   const [selectedLine, setSelectedLine] = useState<LineaProduccion>('CUSTOM');
+  const [lineSubMode, setLineSubMode] = useState<SubModoLineaM>('CAPTURA');
+
+  // Filtros de Auditoría / Match
+  const [matchFilter, setMatchFilter] = useState<MatchFilterStateM>('ALL');
+  const [matchCategoryFilter, setMatchCategoryFilter] = useState<MatchCategoryFilterM>('ALL');
+  const [matchSelectedStyles, setMatchSelectedStyles] = useState<string[]>([]);
+  const [matchSearchTerm, setMatchSearchTerm] = useState<string>('');
+
   const [showEmptyRows, setShowEmptyRows] = useState<boolean>(true);
   const [searchTerm, setSearchTerm] = useState<string>('');
 
@@ -281,8 +396,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [loadingDay, setLoadingDay] = useState<boolean>(false);
   const [lastSync, setLastSync] = useState<string>('');
 
-  // Datos de la Hoja del Supervisor + Falta por Almacén + Capturas Múltiples + Filtros de Impresión
+  // Datos de la Hoja del Supervisor + Caché en memoria (0ms) + Falta por Almacén + Capturas
   const [supervisorSheet, setSupervisorSheet] = useState<SupervisorSheetData | null>(null);
+  const supervisorCacheRef = useRef<Record<string, SupervisorSheetData>>({});
   const [loadingSupervisor, setLoadingSupervisor] = useState<boolean>(false);
   const [hideZeroPcRows, setHideZeroPcRows] = useState<boolean>(false);
   const [hiddenOrderIds, setHiddenOrderIds] = useState<Record<string, boolean>>({});
@@ -292,13 +408,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   >({});
   const [faltaAlmacenByLine, setFaltaAlmacenByLine] = useState<Record<string, string>>({});
 
-  // Datos de pestañas de resumen / validación (incluye RG y RG/DIA nativo)
+  // Datos de pestañas de resumen / validación
   const [summaryRows, setSummaryRows] = useState<string[][]>([]);
   const [summaryBg, setSummaryBg] = useState<string[][]>([]);
   const [loadingSummary, setLoadingSummary] = useState<boolean>(false);
   const [summarySearchTerm, setSummarySearchTerm] = useState<string>('');
 
-  // Selección múltiple de filas + Inserción masiva (Arriba o Abajo) + Confirmación Borrar Todo
+  // Selección múltiple de filas + Inserción masiva
   const [selectedRowNumbers, setSelectedRowNumbers] = useState<number[]>([]);
   const [insertCount, setInsertCount] = useState<number>(1);
   const [insertPosition, setInsertPosition] = useState<'above' | 'below'>('above');
@@ -546,7 +662,17 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
   const loadSupervisorSheet = useCallback(
     async (line: LineaProduccion, fileId: string, silent = false) => {
-      if (!silent) setLoadingSupervisor(true);
+      const tabName = SUPERVISOR_TAB_BY_LINE[line];
+      const cacheKey = `${fileId || 'active'}_${tabName}`;
+      const cached = supervisorCacheRef.current[cacheKey];
+
+      if (cached) {
+        setSupervisorSheet(cached);
+        setLoadingSupervisor(false);
+      } else if (!silent) {
+        setLoadingSupervisor(true);
+      }
+
       try {
         const res = await callCuadreMGAS({
           action: 'GET_SUPERVISOR_SHEET',
@@ -554,15 +680,18 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           fileId,
         });
         if (res && res.success) {
-          setSupervisorSheet({
-            sheetName: res.sheetName || SUPERVISOR_TAB_BY_LINE[line],
+          const parsedData: SupervisorSheetData = {
+            sheetName: res.sheetName || tabName,
             faltaAlmacen: Number(res.faltaAlmacen) || 0,
             values: res.values || [],
             backgrounds: res.backgrounds || [],
             fontColors: res.fontColors || [],
             fontWeights: res.fontWeights || [],
             merged: res.merged || [],
-          });
+          };
+          supervisorCacheRef.current[cacheKey] = parsedData;
+          setSupervisorSheet(parsedData);
+
           if (res.faltaAlmacen !== undefined) {
             const key = `${ALMACEN_STORAGE_PREFIX}${fileId || 'active'}_${line}`;
             setFaltaAlmacenByLine((prev) => {
@@ -573,14 +702,14 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               };
             });
           }
-          if (!silent) setHiddenOrderIds({});
-        } else if (!silent) {
+          if (!silent && !cached) setHiddenOrderIds({});
+        } else if (!silent && !cached) {
           setSupervisorSheet(null);
         }
       } catch {
-        if (!silent) setSupervisorSheet(null);
+        if (!silent && !cached) setSupervisorSheet(null);
       } finally {
-        if (!silent) setLoadingSupervisor(false);
+        setLoadingSupervisor(false);
       }
     },
     []
@@ -632,6 +761,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   useEffect(() => {
     setSelectedRowNumbers([]);
     setConfirmClearAllArmed(false);
+    setMatchSelectedStyles([]);
   }, [selectedDay, selectedLine]);
 
   useEffect(() => {
@@ -640,7 +770,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     return () => clearTimeout(timer);
   }, [confirmClearAllArmed]);
 
-  // Procesador secuencial en segundo plano para enviar cambios a Google Sheets
   const processMutationQueue = useCallback(async () => {
     if (isProcessingQueueRef.current) return;
     isProcessingQueueRef.current = true;
@@ -703,7 +832,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     setPendingSyncCount(0);
   }, [loadSupervisorSheet]);
 
-  // Confirmar cambio de una celda
   const commitCellChange = useCallback(
     (
       row: CuadreLineRow,
@@ -827,7 +955,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     }
   };
 
-  // Insertar 1 o N filas ARRIBA o ABAJO
   const handleInsertRows = async (
     anchorRowNumber: number,
     position: 'above' | 'below',
@@ -877,7 +1004,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     }
   };
 
-  // Eliminar 1 o varias filas
   const handleDeleteRows = async (rowsToRemove: number[]) => {
     if (isReadOnlyBackup || isRowActionLoading || rowsToRemove.length === 0) return;
     setIsRowActionLoading(true);
@@ -915,7 +1041,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     }
   };
 
-  // Borrar TODO el contenido de la línea activa con 1 solo clic
   const handleClearAllInLine = async () => {
     if (isReadOnlyBackup || isRowActionLoading) return;
     const block = linesData[selectedLine];
@@ -950,7 +1075,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     );
   };
 
-  // Ejecutar envío de reporte
   const handleSendReport = async () => {
     setSendingReport(true);
     setNotification(null);
@@ -976,7 +1100,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     }
   };
 
-  // Ejecutar Reiniciar Semana
   const handleRestartWeek = async () => {
     setRestartingWeek(true);
     setNotification(null);
@@ -984,6 +1107,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       const res = await callCuadreMGAS({ action: 'RESTART_WEEK' });
       if (res && res.success) {
         setIsRestartModalOpen(false);
+        supervisorCacheRef.current = {};
         if (Array.isArray(res.backups)) {
           setBackups(res.backups);
         } else {
@@ -1008,7 +1132,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     }
   };
 
-  // Ejecutar Borrar Contratos Cerrados (CE)
   const handleDeleteClosedContracts = async () => {
     if (isReadOnlyBackup) return;
     setDeletingClosed(true);
@@ -1035,7 +1158,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   };
 
   // =========================================================================
-  // PARSEO NATIVO DE LA HOJA DEL SUPERVISOR (REP. SUP EN VIVO + REP. N/S POR DÍA DESDE CAPTURA)
+  // PARSEO NATIVO DE LA HOJA DEL SUPERVISOR (REP. SUP EN VIVO + REP. N/S POR DÍA)
   // =========================================================================
   const parsedSupervisor = useMemo<ParsedSupervisorView | null>(() => {
     if (!supervisorSheet || !supervisorSheet.values || supervisorSheet.values.length < 18) {
@@ -1057,8 +1180,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     const supervisorName = (supRow[0] || '').trim();
     const moduleNumber = (supRow[1] || '').trim();
 
-    // Calcular en tiempo real (0ms) Reportado por día (Col E) y acumulado por contrato
-    // Nota: REP. N/S (ns) se toma directo de la Hoja del Supervisor (que busca en CAPTURA!D:I por día)
     const liveReportedByContract = new Map<string, number>();
     const liveDaySums = DIAS_SEMANA.map((dayKey) => {
       const blk = weekData[dayKey]?.[selectedLine];
@@ -1113,7 +1234,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       };
     });
 
-    // Réplica exacta de P10 = SUMA(D10,F10,H10,J10,L10,N10) + R10 (Falta por Almacén)
     const prodTotalSup = supervisorDayPairs.reduce((acc, d) => acc + d.sup, 0);
     const prodTotalNsBase = supervisorDayPairs.reduce((acc, d) => acc + d.ns, 0);
     const prodTotalNs = prodTotalNsBase + activeFaltaAlmacenNum;
@@ -1121,7 +1241,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
     const kpiBanner = (vals[13]?.[0] || '').trim();
 
-    // Filas de órdenes comparativas (desde fila 17 -> índice 16 hasta fila 36) con actualización en vivo
     const orderRows: ParsedSupervisorOrderRow[] = [];
     for (let r = 16; r < vals.length; r++) {
       const row = vals[r] || [];
@@ -1190,6 +1309,367 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       orderRows,
     };
   }, [supervisorSheet, selectedLine, weekData, draftCells, activeFaltaAlmacenNum]);
+
+  // =========================================================================
+  // PARSEO DINÁMICO DE AUDITORÍA / MATCH (CAPTURADO EN NEWSOFT VS REPORTADO)
+  // =========================================================================
+  const matchBlock = useMemo<MatchBlockM | null>(() => {
+    if (!supervisorSheet || !supervisorSheet.values || supervisorSheet.values.length < 9) {
+      return null;
+    }
+    const vals = supervisorSheet.values;
+    const bgs = supervisorSheet.backgrounds || [];
+
+    // Mapa auxiliar PO -> Estilo/Color/TS desde captura semanal y tabla Shipping
+    const poInfoFromWeek = new Map<string, { estilo: string; color: string; isTS: boolean }>();
+    for (const dayKey of DIAS_SEMANA) {
+      const dayBlocks = weekData[dayKey];
+      if (!dayBlocks) continue;
+      for (const lKey of LINEAS_PRODUCCION) {
+        const blk = dayBlocks[lKey];
+        if (!blk) continue;
+        for (const r of blk.rows) {
+          const poUp = (r.orden || '').trim().toUpperCase();
+          if (!poUp) continue;
+          const isTs = detectsTeamSpirit(r.orden, r.comentario, r.estilo);
+          const prev = poInfoFromWeek.get(poUp);
+          poInfoFromWeek.set(poUp, {
+            estilo: (r.estilo || prev?.estilo || '').trim(),
+            color: (r.color || prev?.color || '').trim(),
+            isTS: isTs || Boolean(prev?.isTS),
+          });
+        }
+      }
+    }
+
+    if (parsedSupervisor) {
+      parsedSupervisor.orderRows.forEach((or) => {
+        const poUp = (or.shippingPo || or.contrato || '').trim().toUpperCase();
+        if (!poUp) return;
+        const prev = poInfoFromWeek.get(poUp);
+        poInfoFromWeek.set(poUp, {
+          estilo: (or.shippingStyle || prev?.estilo || '').trim(),
+          color: (or.shippingColor || prev?.color || '').trim(),
+          isTS: Boolean(prev?.isTS),
+        });
+      });
+    }
+
+    // Detectar si el bloque REPORTADO tiene columna de ESTILO (como UBL3: W=PO, X=ESTILO, Y=QTY)
+    // o 2 columnas (como CTM, SP1, SP2, BB1, BB2, UBL4: W=PO, X=QTY)
+    const headerRow7 = vals[6] || [];
+    const colXHeader = String(headerRow7[23] || '').trim().toUpperCase();
+    const hasReportedStyleCol = colXHeader.includes('ESTILO');
+
+    const capturedRows: MatchCapturedItemM[] = [];
+    const reportedRows: MatchReportedItemM[] = [];
+    const capMetaByPo = new Map<string, { estilo: string; color: string; ts: string }>();
+
+    // Columna R (17) = TS | Cols S:V (18..21) = PO, ESTILO, COLOR, CAPTURADO
+    for (let r = 8; r < vals.length; r++) {
+      const row = vals[r] || [];
+      const bgRow = bgs[r] || [];
+
+      const tsVal = (row[17] || '').trim();
+      const capPo = (row[18] || '').trim();
+      const capStyle = (row[19] || '').trim();
+      const capColor = (row[20] || '').trim();
+      const capQty = (row[21] || '').trim();
+
+      if (capPo && !capPo.toUpperCase().startsWith('PO')) {
+        const bgType = classifyBgColorM(bgRow[18] || '');
+        const cat = classifyOrderCategoryM(capColor, tsVal, capPo, capStyle);
+        capMetaByPo.set(capPo.toUpperCase(), {
+          estilo: capStyle,
+          color: capColor,
+          ts: tsVal,
+        });
+        capturedRows.push({
+          id: `${selectedLine}_cap_${r}_${capPo}`,
+          ts: tsVal,
+          po: capPo,
+          estilo: capStyle,
+          color: capColor,
+          capturado: capQty,
+          status: bgType === 'GREEN' ? 'MATCHED' : 'ONLY_CAPTURED',
+          category: cat,
+        });
+      }
+    }
+
+    for (let r = 8; r < vals.length; r++) {
+      const row = vals[r] || [];
+      const bgRow = bgs[r] || [];
+
+      const repPo = (row[22] || '').trim();
+      const repStyleRaw = hasReportedStyleCol ? (row[23] || '').trim() : '';
+      const repQty = hasReportedStyleCol ? (row[24] || '').trim() : (row[23] || '').trim();
+
+      if (
+        repPo &&
+        !repPo.toUpperCase().startsWith('PO') &&
+        !repPo.toUpperCase().includes('REPORTADO')
+      ) {
+        const bgType = classifyBgColorM(bgRow[22] || '');
+        const poUp = repPo.toUpperCase();
+        const fromCap = capMetaByPo.get(poUp);
+        const fromWeek = poInfoFromWeek.get(poUp);
+        const effStyle = repStyleRaw || fromCap?.estilo || fromWeek?.estilo || '';
+        const effColor = fromCap?.color || fromWeek?.color || '';
+        const effTs = fromCap?.ts || (fromWeek?.isTS ? 'TS' : '');
+        const cat = classifyOrderCategoryM(effColor, effTs, repPo, effStyle);
+
+        reportedRows.push({
+          id: `${selectedLine}_rep_${r}_${repPo}`,
+          po: repPo,
+          estilo: effStyle,
+          color: effColor,
+          qty: repQty,
+          status: bgType === 'GREEN' ? 'MATCHED' : 'ONLY_REPORTED',
+          category: cat,
+        });
+      }
+    }
+
+    const totalCapturado = (vals[4]?.[22] || '0').trim();
+    const personalizadas = hasReportedStyleCol
+      ? (vals[4]?.[24] || '0').trim()
+      : (vals[4]?.[23] || '0').trim();
+    const stock = hasReportedStyleCol
+      ? (vals[4]?.[25] || '0').trim()
+      : (vals[4]?.[24] || '0').trim();
+    const meta = hasReportedStyleCol
+      ? (vals[5]?.[26] || '0').trim()
+      : (vals[5]?.[25] || '0').trim();
+    const falta = hasReportedStyleCol
+      ? (vals[5]?.[27] || '0').trim()
+      : (vals[5]?.[26] || '0').trim();
+    const percent = hasReportedStyleCol
+      ? (vals[6]?.[27] || '0%').trim()
+      : (vals[6]?.[26] || '0%').trim();
+
+    return {
+      title: selectedLine,
+      hasReportedStyleCol,
+      totalCapturado,
+      personalizadas,
+      stock,
+      meta,
+      falta,
+      percent,
+      capturedRows,
+      reportedRows,
+    };
+  }, [supervisorSheet, selectedLine, weekData, parsedSupervisor]);
+
+  const availableMatchStyles = useMemo(() => {
+    if (!matchBlock) return [];
+    const stylesSet = new Set<string>();
+    matchBlock.capturedRows.forEach((c) => {
+      if (c.estilo) stylesSet.add(c.estilo.toUpperCase());
+    });
+    matchBlock.reportedRows.forEach((r) => {
+      if (r.estilo) stylesSet.add(r.estilo.toUpperCase());
+    });
+    return Array.from(stylesSet).sort();
+  }, [matchBlock]);
+
+  const toggleMatchStyle = (styleUpper: string) => {
+    setMatchSelectedStyles((prev) =>
+      prev.includes(styleUpper)
+        ? prev.filter((s) => s !== styleUpper)
+        : [...prev, styleUpper]
+    );
+  };
+
+  // =========================================================================
+  // IMPRESIÓN NATIVA DE AUDITORÍA / MATCH (CAPTURADO EN NEWSOFT VS REPORTADO)
+  // =========================================================================
+  const executeNativePrintMatch = () => {
+    if (!matchBlock) return;
+
+    const nowFormatted = new Date().toLocaleString('es-DO', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    const filterLabelMap: Record<MatchFilterStateM, string> = {
+      ALL: 'Todos los estados',
+      MATCHED: 'Reportado y Capturado (Verde)',
+      ONLY_CAPTURED: 'Solo Capturado (Amarillo)',
+      ONLY_REPORTED: 'Falta por Capturar (Blanco)',
+    };
+
+    const catLabelMap: Record<MatchCategoryFilterM, string> = {
+      ALL: 'Todas las categorías',
+      CUSTOM: 'Personalizadas (CTM)',
+      SIZING_PACK: 'Sizing Packs',
+      STOCK: 'Stock',
+      TS: 'TS (Team Spirit)',
+    };
+
+    const q = matchSearchTerm.trim().toLowerCase();
+
+    const filteredCap = matchBlock.capturedRows.filter((item) => {
+      if (
+        q &&
+        !item.po.toLowerCase().includes(q) &&
+        !item.estilo.toLowerCase().includes(q) &&
+        !item.color.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      if (matchFilter === 'MATCHED' && item.status !== 'MATCHED') return false;
+      if (matchFilter === 'ONLY_CAPTURED' && item.status !== 'ONLY_CAPTURED') return false;
+      if (matchFilter === 'ONLY_REPORTED') return false;
+      if (matchCategoryFilter !== 'ALL' && item.category !== matchCategoryFilter) return false;
+      if (
+        matchSelectedStyles.length > 0 &&
+        !matchSelectedStyles.includes(item.estilo.toUpperCase())
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const filteredRep = matchBlock.reportedRows.filter((item) => {
+      if (
+        q &&
+        !item.po.toLowerCase().includes(q) &&
+        !item.estilo.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      if (matchFilter === 'MATCHED' && item.status !== 'MATCHED') return false;
+      if (matchFilter === 'ONLY_REPORTED' && item.status !== 'ONLY_REPORTED') return false;
+      if (matchFilter === 'ONLY_CAPTURED') return false;
+      if (matchCategoryFilter !== 'ALL' && item.category !== matchCategoryFilter) return false;
+      if (
+        matchSelectedStyles.length > 0 &&
+        !matchSelectedStyles.includes(item.estilo.toUpperCase())
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const capRowsHtml =
+      filteredCap.length === 0
+        ? `<tr><td colspan="5" style="border:1px solid #94a3b8;padding:8px;text-align:center;color:#64748b;">Sin registros con el filtro seleccionado</td></tr>`
+        : filteredCap
+            .map(
+              (c) => `<tr>
+                <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;font-weight:800;">${escapeHtml(c.ts)}</td>
+                <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;font-weight:800;${
+                  c.status === 'MATCHED' ? 'background:#bbf7d0;' : 'background:#fef08a;'
+                }">${escapeHtml(c.po)}</td>
+                <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;">${escapeHtml(c.estilo)}</td>
+                <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;">${escapeHtml(c.color)}</td>
+                <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:right;font-weight:800;">${escapeHtml(c.capturado)}</td>
+              </tr>`
+            )
+            .join('');
+
+    const repRowsHtml =
+      filteredRep.length === 0
+        ? `<tr><td colspan="3" style="border:1px solid #94a3b8;padding:8px;text-align:center;color:#64748b;">Sin registros con el filtro seleccionado</td></tr>`
+        : filteredRep
+            .map(
+              (r) => `<tr>
+                <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;font-weight:800;${
+                  r.status === 'MATCHED' ? 'background:#bbf7d0;' : 'background:#ffffff;'
+                }">${escapeHtml(r.po)}</td>
+                <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;">${escapeHtml(r.estilo || '—')}</td>
+                <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:right;font-weight:800;">${escapeHtml(r.qty)}</td>
+              </tr>`
+            )
+            .join('');
+
+    const printWin = window.open('', '_blank', 'width=1250,height=850');
+    if (!printWin) {
+      setNotification({
+        type: 'error',
+        text: 'El navegador bloqueó la ventana de impresión. Permite las ventanas emergentes.',
+      });
+      return;
+    }
+
+    const htmlDoc = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <title>Auditoría Match Cuadre M - ${escapeHtml(supervisorTabName)}</title>
+  <style>
+    @page { size: landscape; margin: 9mm; }
+    body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; padding: 10px; background: #fff; }
+    .top-bar { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 5px; margin-bottom: 8px; }
+    .title-main { font-size: 15px; font-weight: 900; }
+    .sub-info { font-size: 9.5px; color: #475569; margin-top: 2px; }
+    .badge-box { border: 1.5px solid #0f172a; padding: 3px 9px; border-radius: 6px; text-align: right; font-size: 9.5px; font-weight: 800; }
+  </style>
+</head>
+<body>
+  <div class="top-bar">
+    <div>
+      <div class="title-main">BOOMBAH WORKSPACE • AUDITORÍA / MATCH CUADRE M (${escapeHtml(supervisorTabName)})</div>
+      <div class="sub-info">Impreso por: ${escapeHtml(authenticatedUser || 'OPERADOR')} • ${escapeHtml(nowFormatted)} • Estado: ${escapeHtml(filterLabelMap[matchFilter])} • Categoría: ${escapeHtml(catLabelMap[matchCategoryFilter])}${matchSelectedStyles.length > 0 ? ` • Estilos: ${escapeHtml(matchSelectedStyles.join(', '))}` : ''}${q ? ` • Búsqueda: "${escapeHtml(q)}"` : ''}</div>
+    </div>
+    <div class="badge-box">
+      <div>CAPTURADO EN NEWSOFT VS REPORTADO</div>
+      <div style="font-size:8.5px;color:#334155;">Verde: Match | Amarillo: Solo Capturado | Blanco: Falta Capturar</div>
+    </div>
+  </div>
+
+  <div style="background:#1e3a8a;color:#fff;padding:5px 8px;font-weight:900;font-size:11px;display:flex;justify-content:space-between;border:1px solid #0f172a;margin-bottom:6px;">
+    <span>LÍNEA: ${escapeHtml(matchBlock.title)}</span>
+    <span>Total Cap: ${escapeHtml(matchBlock.totalCapturado)} | Pers: ${escapeHtml(matchBlock.personalizadas)} (${escapeHtml(matchBlock.percent)}) | Stock: ${escapeHtml(matchBlock.stock)} | Meta: ${escapeHtml(matchBlock.meta)} | Falta: ${escapeHtml(matchBlock.falta)}</span>
+  </div>
+
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;">
+    <table style="width:58%;border-collapse:collapse;font-size:10px;">
+      <thead>
+        <tr><th colspan="5" style="background:#1d4ed8;color:#fff;padding:4px;border:1px solid #1e293b;">CAPTURADO EN NEWSOFT (${filteredCap.length})</th></tr>
+        <tr>
+          <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">TS</th>
+          <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">PO CAPTURADO</th>
+          <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">ESTILO</th>
+          <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">COLOR</th>
+          <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;"># CAPTURADO</th>
+        </tr>
+      </thead>
+      <tbody>${capRowsHtml}</tbody>
+    </table>
+    <table style="width:40%;border-collapse:collapse;font-size:10px;">
+      <thead>
+        <tr><th colspan="3" style="background:#4338ca;color:#fff;padding:4px;border:1px solid #1e293b;">REPORTADO POR SUPERVISOR (${filteredRep.length})</th></tr>
+        <tr>
+          <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">PO REPORTADO</th>
+          <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">ESTILO</th>
+          <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">QTY REPORTADA</th>
+        </tr>
+      </thead>
+      <tbody>${repRowsHtml}</tbody>
+    </table>
+  </div>
+
+  <script>
+    window.onload = function() {
+      setTimeout(function() {
+        window.focus();
+        window.print();
+      }, 250);
+    };
+  </script>
+</body>
+</html>`;
+
+    printWin.document.open();
+    printWin.document.write(htmlDoc);
+    printWin.document.close();
+  };
 
   const visibleSupervisorOrders = useMemo(() => {
     if (!parsedSupervisor) return [];
@@ -1415,7 +1895,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   };
 
   // =========================================================================
-  // IMPRESIÓN NATIVA DIRECTA PARA RG Y RG/DIA (MISMA LÓGICA LIMPIA)
+  // IMPRESIÓN NATIVA DIRECTA PARA RG Y RG/DIA
   // =========================================================================
   const executeNativePrintSummaryTab = () => {
     const nonEmptyRows = filteredSummaryRows.filter((r) =>
@@ -1613,11 +2093,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         if (cnt > 1) sameDayDuplicateDays.push(d);
       });
 
-      // Si dice PO COMPARTIDO o Team Spirit, NO se marca como repetido
       const isSameDayDuplicateInActiveDay =
         !entry.isSharedPO && !entry.isTeamSpirit && (countByDay.get(selectedDay) || 0) > 1;
 
-      // Si la cantidad reportada acumulada excede la cantidad que pide (incluso en PO Compartido), sí alerta
       const isOverPide =
         !entry.isTeamSpirit && entry.maxPide > 0 && entry.totalReportadoWeek > entry.maxPide;
       const excessAmount = isOverPide ? entry.totalReportadoWeek - entry.maxPide : 0;
@@ -1629,7 +2107,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         sameDayDuplicateDays.length === 0 &&
         !isOverPide;
 
-      // Desglose de cuánto tiene capturado en cada módulo en el día seleccionado
       const capByModule = new Map<string, number>();
       const activeDayOccs = entry.occurrences.filter((o) => o.day === selectedDay);
       for (const occ of activeDayOccs) {
@@ -1698,7 +2175,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             st && (st.isSameDayDuplicateInActiveDay || st.isOverPide)
           );
 
-          // No dispara alerta de módulo si el comentario dice COMPARTIDO
           const rowIsSharedComment =
             detectsSharedComment(effectiveCom) || Boolean(st?.isSharedPO);
           const capturedNorm = r.capturadoEn ? normalizeModuleCode(r.capturadoEn) : '';
@@ -1820,7 +2296,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     ? parsedSupervisor.orderRows.length - visibleSupervisorOrders.length
     : 0;
 
-  // Filtrado nativo para RG, RG/DIA y demás pestañas de resumen
   const filteredSummaryRows = useMemo(() => {
     const q = summarySearchTerm.trim().toLowerCase();
     if (!q) return summaryRows;
@@ -1829,6 +2304,57 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       return rowVals.some((cell) => String(cell || '').toLowerCase().includes(q));
     });
   }, [summaryRows, summarySearchTerm]);
+
+  const filteredMatchCaptured = useMemo(() => {
+    if (!matchBlock) return [];
+    const q = matchSearchTerm.trim().toLowerCase();
+    return matchBlock.capturedRows.filter((item) => {
+      if (
+        q &&
+        !item.po.toLowerCase().includes(q) &&
+        !item.estilo.toLowerCase().includes(q) &&
+        !item.color.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      if (matchFilter === 'MATCHED' && item.status !== 'MATCHED') return false;
+      if (matchFilter === 'ONLY_CAPTURED' && item.status !== 'ONLY_CAPTURED') return false;
+      if (matchFilter === 'ONLY_REPORTED') return false;
+      if (matchCategoryFilter !== 'ALL' && item.category !== matchCategoryFilter) return false;
+      if (
+        matchSelectedStyles.length > 0 &&
+        !matchSelectedStyles.includes(item.estilo.toUpperCase())
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [matchBlock, matchSearchTerm, matchFilter, matchCategoryFilter, matchSelectedStyles]);
+
+  const filteredMatchReported = useMemo(() => {
+    if (!matchBlock) return [];
+    const q = matchSearchTerm.trim().toLowerCase();
+    return matchBlock.reportedRows.filter((item) => {
+      if (
+        q &&
+        !item.po.toLowerCase().includes(q) &&
+        !item.estilo.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      if (matchFilter === 'MATCHED' && item.status !== 'MATCHED') return false;
+      if (matchFilter === 'ONLY_REPORTED' && item.status !== 'ONLY_REPORTED') return false;
+      if (matchFilter === 'ONLY_CAPTURED') return false;
+      if (matchCategoryFilter !== 'ALL' && item.category !== matchCategoryFilter) return false;
+      if (
+        matchSelectedStyles.length > 0 &&
+        !matchSelectedStyles.includes(item.estilo.toUpperCase())
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [matchBlock, matchSearchTerm, matchFilter, matchCategoryFilter, matchSelectedStyles]);
 
   return (
     <div className="space-y-4 pb-12">
@@ -1866,7 +2392,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             </div>
           </div>
 
-          {/* Botones de Acción */}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -2029,7 +2554,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       {/* VISTA 1: CAPTURA DIARIA POR DÍA Y LÍNEA */}
       {activeView === 'DIAS_LINEAS' && (
         <div className="space-y-4">
-          {/* Alerta Roja Detallada: PO Repetido en el mismo día O Exceso Semanal sobre Cantidad Pedida */}
           {weeklyValidation.activeDayAlerts.length > 0 && (
             <div className="p-3.5 rounded-2xl bg-rose-500/20 border border-rose-500/60 text-rose-100 text-xs space-y-2 shadow-[0_0_20px_rgba(244,63,94,0.2)]">
               <div className="flex items-center gap-2 font-black uppercase text-rose-300">
@@ -2078,7 +2602,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             </div>
           )}
 
-          {/* Alerta Ámbar Detallada: PO Reportado en una línea pero Capturado en otra */}
           {weeklyValidation.moduleMismatchAlerts.length > 0 && (
             <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-400/60 text-amber-100 text-xs space-y-2 shadow-[0_0_20px_rgba(245,158,11,0.15)]">
               <div className="flex items-center gap-2 font-black uppercase text-amber-300">
@@ -2150,7 +2673,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             </div>
           </div>
 
-          {/* Selector de Día + Buscador Global + Tabla de Captura */}
+          {/* Selector de Día + Buscador Global + Tabla de Captura / Auditoría Match */}
           <div className="bg-[#12161f] border border-white/10 rounded-2xl p-4 space-y-3 shadow-lg">
             <div className="flex flex-wrap items-center justify-between gap-3">
               {/* Pestañas de Días */}
@@ -2173,7 +2696,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
               {/* Buscador Global + Mostrar filas vacías + Imprimir Hoja Supervisor */}
               <div className="flex flex-wrap items-center gap-2">
-                {!isGlobalSearchActive && (
+                {!isGlobalSearchActive && lineSubMode === 'CAPTURA' && (
                   <label className="inline-flex items-center gap-1.5 text-xs text-gray-300 font-bold cursor-pointer bg-[#0d1017] px-3 py-1.5 rounded-xl border border-white/10">
                     <input
                       type="checkbox"
@@ -2221,138 +2744,178 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               </div>
             </div>
 
-            {/* Pestañas de las 7 Líneas de Producción */}
+            {/* Pestañas de las 7 Líneas + Sub-pestaña Captura vs Auditoría Match */}
             {!isGlobalSearchActive ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="inline-flex items-center gap-1 text-[11px] font-black uppercase text-gray-400 mr-1">
-                    <Layers className="w-3.5 h-3.5 text-[#39ff14]" />
-                    <span>Línea:</span>
+              <div className="space-y-2.5 pt-2 border-t border-white/10">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex items-center gap-1 text-[11px] font-black uppercase text-gray-400 mr-1">
+                      <Layers className="w-3.5 h-3.5 text-[#39ff14]" />
+                      <span>Línea:</span>
+                    </div>
+
+                    {LINEAS_PRODUCCION.map((lineKey) => {
+                      const blk = linesData[lineKey];
+                      const totalCap = blk
+                        ? blk.rows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0)
+                        : 0;
+                      const totalRep = blk ? blk.sumReportado : 0;
+                      const isSelected = selectedLine === lineKey;
+                      const lineAlertCount = weeklyValidation.alertCountByLine[lineKey] || 0;
+
+                      return (
+                        <button
+                          key={lineKey}
+                          type="button"
+                          onClick={() => setSelectedLine(lineKey)}
+                          className={`px-3.5 py-2 rounded-xl border text-xs font-black transition-all flex items-center gap-2 cursor-pointer ${
+                            lineAlertCount > 0
+                              ? isSelected
+                                ? 'bg-rose-500/25 border-rose-400 text-rose-200'
+                                : 'bg-rose-500/15 border-rose-500/50 text-rose-300 hover:border-rose-400'
+                              : isSelected
+                              ? 'bg-[#39ff14]/20 border-[#39ff14]/60 text-[#39ff14]'
+                              : 'bg-[#0d1017] border-white/10 text-gray-300 hover:border-white/30'
+                          }`}
+                        >
+                          <span>{lineKey}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-black/40 font-mono text-[10px] text-white">
+                            Cap: {totalCap} / Rep: {totalRep}
+                          </span>
+                          {lineAlertCount > 0 && (
+                            <span
+                              title={`${lineAlertCount} fila(s) por revisar`}
+                              className="px-1.5 py-0.5 rounded bg-rose-600 text-white font-mono text-[9px] font-black"
+                            >
+                              {lineAlertCount} REV
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
 
-                  {LINEAS_PRODUCCION.map((lineKey) => {
-                    const blk = linesData[lineKey];
-                    const totalCap = blk
-                      ? blk.rows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0)
-                      : 0;
-                    const totalRep = blk ? blk.sumReportado : 0;
-                    const isSelected = selectedLine === lineKey;
-                    const lineAlertCount = weeklyValidation.alertCountByLine[lineKey] || 0;
+                  {/* Barra de Gestión de Filas (solo en modo Captura) */}
+                  {!isReadOnlyBackup && lineSubMode === 'CAPTURA' && (
+                    <div className="flex flex-wrap items-center gap-2 bg-[#0d1017] px-3 py-1.5 rounded-xl border border-white/10">
+                      <span className="text-[10px] font-bold uppercase text-gray-400">Insertar</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={insertCount}
+                        onChange={(e) =>
+                          setInsertCount(Math.max(1, Math.min(20, Number(e.target.value) || 1)))
+                        }
+                        className="w-11 px-1.5 py-0.5 text-center rounded bg-[#12161f] border border-white/15 text-xs font-mono font-bold text-[#00f2fe] outline-none"
+                      />
 
-                    return (
-                      <button
-                        key={lineKey}
-                        type="button"
-                        onClick={() => setSelectedLine(lineKey)}
-                        className={`px-3.5 py-2 rounded-xl border text-xs font-black transition-all flex items-center gap-2 cursor-pointer ${
-                          lineAlertCount > 0
-                            ? isSelected
-                              ? 'bg-rose-500/25 border-rose-400 text-rose-200'
-                              : 'bg-rose-500/15 border-rose-500/50 text-rose-300 hover:border-rose-400'
-                            : isSelected
-                            ? 'bg-[#39ff14]/20 border-[#39ff14]/60 text-[#39ff14]'
-                            : 'bg-[#0d1017] border-white/10 text-gray-300 hover:border-white/30'
-                        }`}
+                      <select
+                        value={insertPosition}
+                        onChange={(e) => setInsertPosition(e.target.value as 'above' | 'below')}
+                        className="px-2 py-0.5 rounded bg-[#12161f] border border-white/15 text-[11px] font-bold text-amber-300 outline-none cursor-pointer"
                       >
-                        <span>{lineKey}</span>
-                        <span className="px-1.5 py-0.5 rounded bg-black/40 font-mono text-[10px] text-white">
-                          Cap: {totalCap} / Rep: {totalRep}
-                        </span>
-                        {lineAlertCount > 0 && (
-                          <span
-                            title={`${lineAlertCount} fila(s) por revisar`}
-                            className="px-1.5 py-0.5 rounded bg-rose-600 text-white font-mono text-[9px] font-black"
-                          >
-                            {lineAlertCount} REV
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
+                        <option value="above">Arriba de</option>
+                        <option value="below">Abajo de</option>
+                      </select>
 
-                {/* Barra de Gestión de Filas */}
-                {!isReadOnlyBackup && (
-                  <div className="flex flex-wrap items-center gap-2 bg-[#0d1017] px-3 py-1.5 rounded-xl border border-white/10">
-                    <span className="text-[10px] font-bold uppercase text-gray-400">Insertar</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={20}
-                      value={insertCount}
-                      onChange={(e) =>
-                        setInsertCount(Math.max(1, Math.min(20, Number(e.target.value) || 1)))
-                      }
-                      className="w-11 px-1.5 py-0.5 text-center rounded bg-[#12161f] border border-white/15 text-xs font-mono font-bold text-[#00f2fe] outline-none"
-                    />
+                      <span className="text-[10px] font-bold uppercase text-gray-400">fila #</span>
+                      <input
+                        type="number"
+                        min={2}
+                        max={98}
+                        value={effectiveAnchorRow}
+                        onChange={(e) => {
+                          const val = Math.max(2, Math.min(98, Number(e.target.value) || 2));
+                          setInsertAnchorRow(val);
+                          setSelectedRowNumbers([]);
+                        }}
+                        className="w-11 px-1.5 py-0.5 text-center rounded bg-[#12161f] border border-white/15 text-xs font-mono font-bold text-white outline-none"
+                      />
 
-                    <select
-                      value={insertPosition}
-                      onChange={(e) => setInsertPosition(e.target.value as 'above' | 'below')}
-                      className="px-2 py-0.5 rounded bg-[#12161f] border border-white/15 text-[11px] font-bold text-amber-300 outline-none cursor-pointer"
-                    >
-                      <option value="above">Arriba de</option>
-                      <option value="below">Abajo de</option>
-                    </select>
-
-                    <span className="text-[10px] font-bold uppercase text-gray-400">fila #</span>
-                    <input
-                      type="number"
-                      min={2}
-                      max={98}
-                      value={effectiveAnchorRow}
-                      onChange={(e) => {
-                        const val = Math.max(2, Math.min(98, Number(e.target.value) || 2));
-                        setInsertAnchorRow(val);
-                        setSelectedRowNumbers([]);
-                      }}
-                      className="w-11 px-1.5 py-0.5 text-center rounded bg-[#12161f] border border-white/15 text-xs font-mono font-bold text-white outline-none"
-                    />
-
-                    <button
-                      type="button"
-                      disabled={isRowActionLoading}
-                      onClick={() =>
-                        handleInsertRows(effectiveAnchorRow, insertPosition, insertCount)
-                      }
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#00f2fe]/20 hover:bg-[#00f2fe] text-[#00f2fe] hover:text-[#0b0e14] border border-[#00f2fe]/40 text-[11px] font-black transition-all cursor-pointer disabled:opacity-40"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Agregar</span>
-                    </button>
-
-                    {selectedRowNumbers.length > 0 && (
                       <button
                         type="button"
                         disabled={isRowActionLoading}
-                        onClick={() => handleDeleteRows(selectedRowNumbers)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-black transition-all cursor-pointer disabled:opacity-40"
+                        onClick={() =>
+                          handleInsertRows(effectiveAnchorRow, insertPosition, insertCount)
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#00f2fe]/20 hover:bg-[#00f2fe] text-[#00f2fe] hover:text-[#0b0e14] border border-[#00f2fe]/40 text-[11px] font-black transition-all cursor-pointer disabled:opacity-40"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Agregar</span>
+                      </button>
+
+                      {selectedRowNumbers.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={isRowActionLoading}
+                          onClick={() => handleDeleteRows(selectedRowNumbers)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-black transition-all cursor-pointer disabled:opacity-40"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Eliminar ({selectedRowNumbers.length})</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={isRowActionLoading}
+                        onClick={handleClearAllInLine}
+                        title={`Borrar todas las filas de ${selectedLine} (${selectedDay})`}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer disabled:opacity-40 ${
+                          confirmClearAllArmed
+                            ? 'bg-rose-600 hover:bg-rose-500 text-white border border-rose-300 animate-pulse'
+                            : 'bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40'
+                        }`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        <span>Eliminar ({selectedRowNumbers.length})</span>
+                        <span>
+                          {confirmClearAllArmed
+                            ? `¿Confirmar Borrar Todo ${selectedLine}?`
+                            : 'Borrar Todo'}
+                        </span>
                       </button>
-                    )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Sub-pestaña debajo de Línea para alternar entre Captura y Auditoría/Match */}
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0d1017] p-1.5 rounded-xl border border-white/10">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setLineSubMode('CAPTURA')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                        lineSubMode === 'CAPTURA'
+                          ? 'bg-[#00f2fe] text-[#0b0e14]'
+                          : 'text-gray-400 hover:text-white hover:bg-white/5'
+                      }`}
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      <span>Captura Diaria ({selectedLine})</span>
+                    </button>
 
                     <button
                       type="button"
-                      disabled={isRowActionLoading}
-                      onClick={handleClearAllInLine}
-                      title={`Borrar todas las filas de ${selectedLine} (${selectedDay})`}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer disabled:opacity-40 ${
-                        confirmClearAllArmed
-                          ? 'bg-rose-600 hover:bg-rose-500 text-white border border-rose-300 animate-pulse'
-                          : 'bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40'
+                      onClick={() => setLineSubMode('MATCH')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                        lineSubMode === 'MATCH'
+                          ? 'bg-emerald-400 text-[#0b0e14] shadow-[0_0_12px_rgba(52,211,153,0.3)]'
+                          : 'text-emerald-300/80 hover:text-emerald-200 hover:bg-emerald-500/10 border border-emerald-500/25'
                       }`}
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <GitCompare className="w-3.5 h-3.5" />
                       <span>
-                        {confirmClearAllArmed
-                          ? `¿Confirmar Borrar Todo ${selectedLine}?`
-                          : 'Borrar Todo'}
+                        Auditoría / Match ({supervisorTabName}: Capturado vs Reportado)
                       </span>
                     </button>
                   </div>
-                )}
+
+                  <span className="text-[11px] text-gray-400 px-2">
+                    Línea activa: <strong className="text-[#00f2fe]">{selectedLine}</strong> (Hoja{' '}
+                    <strong className="text-white">{supervisorTabName}</strong>)
+                  </span>
+                </div>
               </div>
             ) : (
               <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -2370,235 +2933,355 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               </div>
             )}
 
-            {/* Tabla Rápida Tipo Hoja de Cálculo */}
-            <div className="overflow-x-auto max-h-[52vh] custom-scrollbar border border-white/10 rounded-xl">
-              {loadingDay ? (
-                <div className="py-16 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
-                  <RefreshCw className="w-4 h-4 animate-spin text-[#00f2fe]" />
-                  <span>Cargando datos de la semana...</span>
-                </div>
-              ) : (
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead className="sticky top-0 bg-[#0d1017] z-10">
-                    <tr className="border-b border-white/10 text-gray-400 font-bold uppercase text-[10px]">
-                      {!isGlobalSearchActive && !isReadOnlyBackup && (
-                        <th className="py-3 px-2 text-center w-9">
-                          <input
-                            type="checkbox"
-                            checked={
-                              visibleLineRows.length > 0 &&
-                              selectedRowNumbers.length === visibleLineRows.length
-                            }
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                setSelectedRowNumbers(visibleLineRows.map((r) => r.rowNumber));
-                              } else {
-                                setSelectedRowNumbers([]);
+            {/* SUB-VISTA A: TABLA RÁPIDA DE CAPTURA DIARIA */}
+            {(isGlobalSearchActive || lineSubMode === 'CAPTURA') && (
+              <div className="overflow-x-auto max-h-[52vh] custom-scrollbar border border-white/10 rounded-xl">
+                {loadingDay ? (
+                  <div className="py-16 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
+                    <RefreshCw className="w-4 h-4 animate-spin text-[#00f2fe]" />
+                    <span>Cargando datos de la semana...</span>
+                  </div>
+                ) : (
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="sticky top-0 bg-[#0d1017] z-10">
+                      <tr className="border-b border-white/10 text-gray-400 font-bold uppercase text-[10px]">
+                        {!isGlobalSearchActive && !isReadOnlyBackup && (
+                          <th className="py-3 px-2 text-center w-9">
+                            <input
+                              type="checkbox"
+                              checked={
+                                visibleLineRows.length > 0 &&
+                                selectedRowNumbers.length === visibleLineRows.length
                               }
-                            }}
-                            className="accent-rose-500 cursor-pointer"
-                            title="Seleccionar todas las filas visibles"
-                          />
-                        </th>
-                      )}
-                      <th className="py-3 px-2.5 text-center w-14">Fila</th>
-                      <th className="py-3 px-3">Reportado En (Módulo)</th>
-                      <th className="py-3 px-3 text-amber-300">Capturado En (Fórmula PO_NS)</th>
-                      <th className="py-3 px-3 text-[#00f2fe]">Orden (Col B)</th>
-                      <th className="py-3 px-3">Estilo</th>
-                      <th className="py-3 px-3">Color</th>
-                      <th className="py-3 px-3 text-right text-emerald-400">Reportado (Col E)</th>
-                      <th className="py-3 px-3 text-right">Pide</th>
-                      <th className="py-3 px-3 text-right">Capturado</th>
-                      <th className="py-3 px-3 text-purple-300">Comentario (Col H)</th>
-                      {!isGlobalSearchActive && !isReadOnlyBackup && (
-                        <th className="py-3 px-2 text-center w-28">Insertar / Borrar</th>
-                      )}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-white/5">
-                    {visibleLineRows.length === 0 ? (
-                      <tr>
-                        <td colSpan={12} className="py-12 text-center text-xs text-gray-500">
-                          {isGlobalSearchActive
-                            ? `No se encontró "${searchTerm}" en ninguno de los 7 módulos de ${selectedDay}.`
-                            : 'No hay filas para mostrar.'}
-                        </td>
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setSelectedRowNumbers(visibleLineRows.map((r) => r.rowNumber));
+                                } else {
+                                  setSelectedRowNumbers([]);
+                                }
+                              }}
+                              className="accent-rose-500 cursor-pointer"
+                              title="Seleccionar todas las filas visibles"
+                            />
+                          </th>
+                        )}
+                        <th className="py-3 px-2.5 text-center w-14">Fila</th>
+                        <th className="py-3 px-3">Reportado En (Módulo)</th>
+                        <th className="py-3 px-3 text-amber-300">Capturado En (Fórmula PO_NS)</th>
+                        <th className="py-3 px-3 text-[#00f2fe]">Orden (Col B)</th>
+                        <th className="py-3 px-3">Estilo</th>
+                        <th className="py-3 px-3">Color</th>
+                        <th className="py-3 px-3 text-right text-emerald-400">Reportado (Col E)</th>
+                        <th className="py-3 px-3 text-right">Pide</th>
+                        <th className="py-3 px-3 text-right">Capturado</th>
+                        <th className="py-3 px-3 text-purple-300">Comentario (Col H)</th>
+                        {!isGlobalSearchActive && !isReadOnlyBackup && (
+                          <th className="py-3 px-2 text-center w-28">Insertar / Borrar</th>
+                        )}
                       </tr>
-                    ) : (
-                      visibleLineRows.map((row, rowIndex) => {
-                        const rowModule = row.moduleKey;
-                        const ordenKey = `${selectedDay}_${rowModule}_${row.rowNumber}_orden`;
-                        const repKey = `${selectedDay}_${rowModule}_${row.rowNumber}_reportado`;
-                        const comKey = `${selectedDay}_${rowModule}_${row.rowNumber}_comentario`;
+                    </thead>
+                    <tbody className="divide-y divide-white/5">
+                      {visibleLineRows.length === 0 ? (
+                        <tr>
+                          <td colSpan={12} className="py-12 text-center text-xs text-gray-500">
+                            {isGlobalSearchActive
+                              ? `No se encontró "${searchTerm}" en ninguno de los 7 módulos de ${selectedDay}.`
+                              : 'No hay filas para mostrar.'}
+                          </td>
+                        </tr>
+                      ) : (
+                        visibleLineRows.map((row, rowIndex) => {
+                          const rowModule = row.moduleKey;
+                          const ordenKey = `${selectedDay}_${rowModule}_${row.rowNumber}_orden`;
+                          const repKey = `${selectedDay}_${rowModule}_${row.rowNumber}_reportado`;
+                          const comKey = `${selectedDay}_${rowModule}_${row.rowNumber}_comentario`;
 
-                        const ordenDisplay =
-                          draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : row.orden;
-                        const repDisplay =
-                          draftCells[repKey] !== undefined
-                            ? draftCells[repKey]
-                            : row.reportado === 0 && row.orden === ''
-                            ? ''
-                            : String(row.reportado);
-                        const comDisplay =
-                          draftCells[comKey] !== undefined ? draftCells[comKey] : row.comentario;
+                          const ordenDisplay =
+                            draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : row.orden;
+                          const repDisplay =
+                            draftCells[repKey] !== undefined
+                              ? draftCells[repKey]
+                              : row.reportado === 0 && row.orden === ''
+                              ? ''
+                              : String(row.reportado);
+                          const comDisplay =
+                            draftCells[comKey] !== undefined ? draftCells[comKey] : row.comentario;
 
-                        const normalizedOrden = ordenDisplay.trim().toUpperCase();
-                        const poStatus = normalizedOrden
-                          ? weeklyValidation.statusByPO.get(normalizedOrden)
-                          : undefined;
+                          const normalizedOrden = ordenDisplay.trim().toUpperCase();
+                          const poStatus = normalizedOrden
+                            ? weeklyValidation.statusByPO.get(normalizedOrden)
+                            : undefined;
 
-                        const isRowTS = Boolean(
-                          poStatus?.isTeamSpirit ||
-                            detectsTeamSpirit(ordenDisplay, comDisplay, row.estilo)
-                        );
-                        const isRowSharedPO = Boolean(
-                          detectsSharedComment(comDisplay) || poStatus?.isSharedPO
-                        );
+                          const isRowTS = Boolean(
+                            poStatus?.isTeamSpirit ||
+                              detectsTeamSpirit(ordenDisplay, comDisplay, row.estilo)
+                          );
+                          const isRowSharedPO = Boolean(
+                            detectsSharedComment(comDisplay) || poStatus?.isSharedPO
+                          );
 
-                        const missingInContractsDb = Boolean(
-                          normalizedOrden && !isRowTS && Number(row.pide) === 0
-                        );
+                          const missingInContractsDb = Boolean(
+                            normalizedOrden && !isRowTS && Number(row.pide) === 0
+                          );
 
-                        const capturedNorm = row.capturadoEn
-                          ? normalizeModuleCode(row.capturadoEn)
-                          : '';
-                        const hasModuleMismatch = Boolean(
-                          !isRowSharedPO &&
-                            normalizedOrden &&
-                            capturedNorm &&
-                            capturedNorm !== rowModule
-                        );
-
-                        const hasRedAlert = Boolean(
-                          poStatus && (poStatus.isSameDayDuplicateInActiveDay || poStatus.isOverPide)
-                        );
-                        const isValidMultiDayPartial = Boolean(
-                          poStatus &&
-                            !hasRedAlert &&
-                            !isRowTS &&
+                          const capturedNorm = row.capturadoEn
+                            ? normalizeModuleCode(row.capturadoEn)
+                            : '';
+                          const hasModuleMismatch = Boolean(
                             !isRowSharedPO &&
-                            poStatus.isMultiDayValidPartial
-                        );
+                              normalizedOrden &&
+                              capturedNorm &&
+                              capturedNorm !== rowModule
+                          );
 
-                        const cuadraOk =
-                          !hasRedAlert &&
-                          !hasModuleMismatch &&
-                          !missingInContractsDb &&
-                          row.reportado > 0 &&
-                          row.reportado === row.capturado;
+                          const hasRedAlert = Boolean(
+                            poStatus &&
+                              (poStatus.isSameDayDuplicateInActiveDay || poStatus.isOverPide)
+                          );
+                          const isValidMultiDayPartial = Boolean(
+                            poStatus &&
+                              !hasRedAlert &&
+                              !isRowTS &&
+                              !isRowSharedPO &&
+                              poStatus.isMultiDayValidPartial
+                          );
 
-                        const isRowSelected = selectedRowNumbers.includes(row.rowNumber);
+                          const cuadraOk =
+                            !hasRedAlert &&
+                            !hasModuleMismatch &&
+                            !missingInContractsDb &&
+                            row.reportado > 0 &&
+                            row.reportado === row.capturado;
 
-                        return (
-                          <tr
-                            key={`${rowModule}_${row.rowNumber}`}
-                            className={`transition-colors ${
-                              hasRedAlert
-                                ? 'bg-rose-500/20 hover:bg-rose-500/25 border-l-4 border-l-rose-500'
-                                : hasModuleMismatch
-                                ? 'bg-amber-500/15 hover:bg-amber-500/20 border-l-4 border-l-amber-400'
-                                : isRowSelected
-                                ? 'bg-amber-500/15'
-                                : cuadraOk
-                                ? 'bg-emerald-500/10 hover:bg-emerald-500/15'
-                                : 'hover:bg-white/5'
-                            }`}
-                          >
-                            {!isGlobalSearchActive && !isReadOnlyBackup && (
-                              <td className="py-1.5 px-2 text-center">
-                                <input
-                                  type="checkbox"
-                                  checked={isRowSelected}
-                                  onChange={() => toggleSelectRow(row.rowNumber)}
-                                  className="accent-rose-500 cursor-pointer"
-                                />
-                              </td>
-                            )}
+                          const isRowSelected = selectedRowNumbers.includes(row.rowNumber);
 
-                            <td
-                              className={`py-1.5 px-2.5 text-center font-mono ${
+                          return (
+                            <tr
+                              key={`${rowModule}_${row.rowNumber}`}
+                              className={`transition-colors ${
                                 hasRedAlert
-                                  ? 'text-rose-300 font-black'
+                                  ? 'bg-rose-500/20 hover:bg-rose-500/25 border-l-4 border-l-rose-500'
                                   : hasModuleMismatch
-                                  ? 'text-amber-300 font-black'
-                                  : 'text-gray-500'
+                                  ? 'bg-amber-500/15 hover:bg-amber-500/20 border-l-4 border-l-amber-400'
+                                  : isRowSelected
+                                  ? 'bg-amber-500/15'
+                                  : cuadraOk
+                                  ? 'bg-emerald-500/10 hover:bg-emerald-500/15'
+                                  : 'hover:bg-white/5'
                               }`}
                             >
-                              #{row.rowNumber}
-                            </td>
+                              {!isGlobalSearchActive && !isReadOnlyBackup && (
+                                <td className="py-1.5 px-2 text-center">
+                                  <input
+                                    type="checkbox"
+                                    checked={isRowSelected}
+                                    onChange={() => toggleSelectRow(row.rowNumber)}
+                                    className="accent-rose-500 cursor-pointer"
+                                  />
+                                </td>
+                              )}
 
-                            <td className="py-1.5 px-3 font-mono font-black">
-                              <span className="px-2 py-0.5 rounded bg-[#00f2fe]/15 border border-[#00f2fe]/35 text-[#00f2fe] text-[10px]">
-                                {rowModule}
-                              </span>
-                            </td>
+                              <td
+                                className={`py-1.5 px-2.5 text-center font-mono ${
+                                  hasRedAlert
+                                    ? 'text-rose-300 font-black'
+                                    : hasModuleMismatch
+                                    ? 'text-amber-300 font-black'
+                                    : 'text-gray-500'
+                                }`}
+                              >
+                                #{row.rowNumber}
+                              </td>
 
-                            <td className="py-1.5 px-3 font-mono font-bold">
-                              {isRowSharedPO &&
-                              poStatus &&
-                              poStatus.activeDayCapturedBreakdown.length > 0 ? (
-                                <div className="inline-flex flex-wrap items-center gap-1">
-                                  {poStatus.activeDayCapturedBreakdown.map((item) => (
+                              <td className="py-1.5 px-3 font-mono font-black">
+                                <span className="px-2 py-0.5 rounded bg-[#00f2fe]/15 border border-[#00f2fe]/35 text-[#00f2fe] text-[10px]">
+                                  {rowModule}
+                                </span>
+                              </td>
+
+                              <td className="py-1.5 px-3 font-mono font-bold">
+                                {isRowSharedPO &&
+                                poStatus &&
+                                poStatus.activeDayCapturedBreakdown.length > 0 ? (
+                                  <div className="inline-flex flex-wrap items-center gap-1">
+                                    {poStatus.activeDayCapturedBreakdown.map((item) => (
+                                      <span
+                                        key={item.label}
+                                        className="px-2 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/50 text-indigo-200 text-[10px] font-black whitespace-nowrap"
+                                      >
+                                        {item.label}: {item.qty}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : row.capturadoEn ? (
+                                  <div className="inline-flex items-center gap-1.5">
                                     <span
-                                      key={item.label}
-                                      className="px-2 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/50 text-indigo-200 text-[10px] font-black whitespace-nowrap"
+                                      className={`px-2 py-0.5 rounded text-[10px] font-black ${
+                                        hasModuleMismatch
+                                          ? 'bg-amber-500 text-black'
+                                          : 'bg-emerald-500/15 border border-emerald-500/35 text-emerald-300'
+                                      }`}
                                     >
-                                      {item.label}: {item.qty}
+                                      {row.capturadoEn}
                                     </span>
-                                  ))}
-                                </div>
-                              ) : row.capturadoEn ? (
-                                <div className="inline-flex items-center gap-1.5">
-                                  <span
-                                    className={`px-2 py-0.5 rounded text-[10px] font-black ${
-                                      hasModuleMismatch
-                                        ? 'bg-amber-500 text-black'
-                                        : 'bg-emerald-500/15 border border-emerald-500/35 text-emerald-300'
-                                    }`}
-                                  >
-                                    {row.capturadoEn}
+                                    {hasModuleMismatch && (
+                                      <span
+                                        title={`Reportado en ${rowModule} pero capturado en ${row.capturadoEn}`}
+                                        className="text-[9px] font-black uppercase text-amber-300 whitespace-nowrap"
+                                      >
+                                        ⚠ Revisar módulo
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : normalizedOrden ? (
+                                  <span className="text-[10px] text-gray-500 italic">
+                                    Sin captura PO_NS
                                   </span>
-                                  {hasModuleMismatch && (
+                                ) : (
+                                  <span className="text-gray-600">—</span>
+                                )}
+                              </td>
+
+                              <td className="py-1.5 px-3 font-mono font-bold">
+                                <div className="inline-flex items-center gap-2">
+                                  <input
+                                    ref={(el) => {
+                                      inputRefs.current[`${rowModule}_${row.rowNumber}_orden`] = el;
+                                    }}
+                                    type="text"
+                                    disabled={isReadOnlyBackup}
+                                    value={ordenDisplay}
+                                    placeholder="+ Orden"
+                                    onChange={(e) => {
+                                      const val = e.target.value.toUpperCase();
+                                      setDraftCells((prev) => ({ ...prev, [ordenKey]: val }));
+                                    }}
+                                    onBlur={(e) => {
+                                      const val = e.target.value;
+                                      setDraftCells((prev) => {
+                                        const next = { ...prev };
+                                        delete next[ordenKey];
+                                        return next;
+                                      });
+                                      commitCellChange(row, 'orden', val, rowModule);
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        const val = (e.target as HTMLInputElement).value;
+                                        setDraftCells((prev) => {
+                                          const next = { ...prev };
+                                          delete next[ordenKey];
+                                          return next;
+                                        });
+                                        commitCellChange(row, 'orden', val, rowModule);
+                                        focusNextField(rowIndex, 'orden', visibleLineRows);
+                                      }
+                                    }}
+                                    className={`w-32 px-2.5 py-1 rounded-lg border font-mono font-bold uppercase placeholder-gray-600 outline-none transition-colors disabled:opacity-60 ${
+                                      hasRedAlert
+                                        ? 'bg-rose-950/80 border-rose-500 text-rose-200 focus:border-rose-400 shadow-[0_0_10px_rgba(244,63,94,0.35)]'
+                                        : hasModuleMismatch
+                                        ? 'bg-amber-950/60 border-amber-400 text-amber-200 focus:border-amber-300'
+                                        : 'bg-[#0d1017]/80 border-white/10 focus:border-[#00f2fe] focus:bg-[#0d1017] text-[#00f2fe]'
+                                    }`}
+                                  />
+
+                                  {hasRedAlert && poStatus && (
                                     <span
-                                      title={`Reportado en ${rowModule} pero capturado en ${row.capturadoEn}`}
-                                      className="text-[9px] font-black uppercase text-amber-300 whitespace-nowrap"
+                                      title={poStatus.occurrences
+                                        .map((o) => `${o.day} (${o.line} #${o.rowNumber}: ${o.reportado})`)
+                                        .join(' + ')}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 text-white text-[9px] font-black uppercase tracking-wider shrink-0"
                                     >
-                                      ⚠ Revisar módulo
+                                      <AlertTriangle className="w-3 h-3" />
+                                      <span>
+                                        {poStatus.isOverPide
+                                          ? `Exceso (${poStatus.totalReportadoWeek}/${poStatus.maxPide})`
+                                          : `Repetido en ${selectedDay}`}
+                                      </span>
+                                    </span>
+                                  )}
+
+                                  {!hasRedAlert && isRowTS && (
+                                    <span
+                                      title={
+                                        poStatus
+                                          ? `Team Spirit (${poStatus.occurrences
+                                              .map((o) => `${o.day}: ${o.reportado}`)
+                                              .join(' + ')})`
+                                          : 'Team Spirit'
+                                      }
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/50 text-sky-300 text-[9px] font-black uppercase tracking-wider shrink-0"
+                                    >
+                                      <span>Team Spirit</span>
+                                    </span>
+                                  )}
+
+                                  {!hasRedAlert && !isRowTS && isRowSharedPO && (
+                                    <span
+                                      title={
+                                        poStatus
+                                          ? `PO Compartido (${poStatus.occurrences
+                                              .map((o) => `${o.day} [${o.line} #${o.rowNumber}: ${o.reportado}]`)
+                                              .join(' + ')}) = ${poStatus.totalReportadoWeek}/${poStatus.maxPide}`
+                                          : 'PO Compartido'
+                                      }
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/50 text-indigo-300 text-[9px] font-black uppercase tracking-wider shrink-0"
+                                    >
+                                      <span>
+                                        PO Compartido
+                                        {poStatus && poStatus.maxPide > 0
+                                          ? ` (${poStatus.totalReportadoWeek}/${poStatus.maxPide})`
+                                          : ''}
+                                      </span>
+                                    </span>
+                                  )}
+
+                                  {isValidMultiDayPartial && poStatus && (
+                                    <span
+                                      title={`Entrega parcial válida en la semana: ${poStatus.occurrences
+                                        .map((o) => `${o.day} (${o.reportado})`)
+                                        .join(' + ')} = ${poStatus.totalReportadoWeek}/${poStatus.maxPide}`}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[9px] font-black uppercase tracking-wider shrink-0"
+                                    >
+                                      <span>
+                                        Parcial OK ({poStatus.totalReportadoWeek}/{poStatus.maxPide})
+                                      </span>
                                     </span>
                                   )}
                                 </div>
-                              ) : normalizedOrden ? (
-                                <span className="text-[10px] text-gray-500 italic">
-                                  Sin captura PO_NS
-                                </span>
-                              ) : (
-                                <span className="text-gray-600">—</span>
-                              )}
-                            </td>
+                              </td>
 
-                            <td className="py-1.5 px-3 font-mono font-bold">
-                              <div className="inline-flex items-center gap-2">
+                              <td className="py-1.5 px-3 font-bold text-white">
+                                {row.estilo || '—'}
+                              </td>
+                              <td className="py-1.5 px-3 font-mono text-gray-300">
+                                {row.color || '—'}
+                              </td>
+
+                              <td className="py-1.5 px-3 text-right font-mono font-bold">
                                 <input
                                   ref={(el) => {
-                                    inputRefs.current[`${rowModule}_${row.rowNumber}_orden`] = el;
+                                    inputRefs.current[`${rowModule}_${row.rowNumber}_reportado`] =
+                                      el;
                                   }}
-                                  type="text"
+                                  type="number"
                                   disabled={isReadOnlyBackup}
-                                  value={ordenDisplay}
-                                  placeholder="+ Orden"
+                                  value={repDisplay}
+                                  placeholder="0"
                                   onChange={(e) => {
-                                    const val = e.target.value.toUpperCase();
-                                    setDraftCells((prev) => ({ ...prev, [ordenKey]: val }));
+                                    const val = e.target.value;
+                                    setDraftCells((prev) => ({ ...prev, [repKey]: val }));
                                   }}
                                   onBlur={(e) => {
                                     const val = e.target.value;
                                     setDraftCells((prev) => {
                                       const next = { ...prev };
-                                      delete next[ordenKey];
+                                      delete next[repKey];
                                       return next;
                                     });
-                                    commitCellChange(row, 'orden', val, rowModule);
+                                    commitCellChange(row, 'reportado', val, rowModule);
                                   }}
                                   onKeyDown={(e) => {
                                     if (e.key === 'Enter') {
@@ -2606,240 +3289,457 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                                       const val = (e.target as HTMLInputElement).value;
                                       setDraftCells((prev) => {
                                         const next = { ...prev };
-                                        delete next[ordenKey];
+                                        delete next[repKey];
                                         return next;
                                       });
-                                      commitCellChange(row, 'orden', val, rowModule);
-                                      focusNextField(rowIndex, 'orden', visibleLineRows);
+                                      commitCellChange(row, 'reportado', val, rowModule);
+                                      focusNextField(rowIndex, 'reportado', visibleLineRows);
                                     }
                                   }}
-                                  className={`w-32 px-2.5 py-1 rounded-lg border font-mono font-bold uppercase placeholder-gray-600 outline-none transition-colors disabled:opacity-60 ${
+                                  className={`w-22 px-2.5 py-1 text-right rounded-lg border font-mono font-bold placeholder-gray-600 outline-none transition-colors disabled:opacity-60 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
                                     hasRedAlert
-                                      ? 'bg-rose-950/80 border-rose-500 text-rose-200 focus:border-rose-400 shadow-[0_0_10px_rgba(244,63,94,0.35)]'
-                                      : hasModuleMismatch
-                                      ? 'bg-amber-950/60 border-amber-400 text-amber-200 focus:border-amber-300'
-                                      : 'bg-[#0d1017]/80 border-white/10 focus:border-[#00f2fe] focus:bg-[#0d1017] text-[#00f2fe]'
+                                      ? 'bg-rose-950/60 border-rose-500/70 text-rose-200 focus:border-rose-400'
+                                      : 'bg-[#0d1017]/80 border-white/10 focus:border-emerald-400 focus:bg-[#0d1017] text-emerald-300'
                                   }`}
                                 />
+                              </td>
 
-                                {hasRedAlert && poStatus && (
+                              <td className="py-1.5 px-3 text-right font-mono text-gray-300">
+                                {missingInContractsDb ? (
                                   <span
-                                    title={poStatus.occurrences
-                                      .map((o) => `${o.day} (${o.line} #${o.rowNumber}: ${o.reportado})`)
-                                      .join(' + ')}
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 text-white text-[9px] font-black uppercase tracking-wider shrink-0"
+                                    title="Este PO no aparece en la base de contratos (Pide = 0)"
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[9px] font-black uppercase tracking-wider whitespace-nowrap"
                                   >
-                                    <AlertTriangle className="w-3 h-3" />
-                                    <span>
-                                      {poStatus.isOverPide
-                                        ? `Exceso (${poStatus.totalReportadoWeek}/${poStatus.maxPide})`
-                                        : `Repetido en ${selectedDay}`}
-                                    </span>
+                                    <Database className="w-3 h-3 shrink-0" />
+                                    <span>Actualizar DATABASE DE CONTRATOS</span>
                                   </span>
+                                ) : (
+                                  row.pide.toLocaleString()
                                 )}
+                              </td>
 
-                                {!hasRedAlert && isRowTS && (
-                                  <span
-                                    title={
-                                      poStatus
-                                        ? `Team Spirit (${poStatus.occurrences
-                                            .map((o) => `${o.day}: ${o.reportado}`)
-                                            .join(' + ')})`
-                                        : 'Team Spirit'
-                                    }
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/50 text-sky-300 text-[9px] font-black uppercase tracking-wider shrink-0"
-                                  >
-                                    <span>Team Spirit</span>
-                                  </span>
-                                )}
+                              <td className="py-1.5 px-3 text-right font-mono font-black text-white">
+                                {row.capturado.toLocaleString()}
+                              </td>
 
-                                {!hasRedAlert && !isRowTS && isRowSharedPO && (
-                                  <span
-                                    title={
-                                      poStatus
-                                        ? `PO Compartido (${poStatus.occurrences
-                                            .map((o) => `${o.day} [${o.line} #${o.rowNumber}: ${o.reportado}]`)
-                                            .join(' + ')}) = ${poStatus.totalReportadoWeek}/${poStatus.maxPide}`
-                                        : 'PO Compartido'
-                                    }
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/50 text-indigo-300 text-[9px] font-black uppercase tracking-wider shrink-0"
-                                  >
-                                    <span>
-                                      PO Compartido
-                                      {poStatus && poStatus.maxPide > 0
-                                        ? ` (${poStatus.totalReportadoWeek}/${poStatus.maxPide})`
-                                        : ''}
-                                    </span>
-                                  </span>
-                                )}
-
-                                {isValidMultiDayPartial && poStatus && (
-                                  <span
-                                    title={`Entrega parcial válida en la semana: ${poStatus.occurrences
-                                      .map((o) => `${o.day} (${o.reportado})`)
-                                      .join(' + ')} = ${poStatus.totalReportadoWeek}/${poStatus.maxPide}`}
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[9px] font-black uppercase tracking-wider shrink-0"
-                                  >
-                                    <span>
-                                      Parcial OK ({poStatus.totalReportadoWeek}/{poStatus.maxPide})
-                                    </span>
-                                  </span>
-                                )}
-                              </div>
-                            </td>
-
-                            <td className="py-1.5 px-3 font-bold text-white">
-                              {row.estilo || '—'}
-                            </td>
-                            <td className="py-1.5 px-3 font-mono text-gray-300">
-                              {row.color || '—'}
-                            </td>
-
-                            <td className="py-1.5 px-3 text-right font-mono font-bold">
-                              <input
-                                ref={(el) => {
-                                  inputRefs.current[`${rowModule}_${row.rowNumber}_reportado`] =
-                                    el;
-                                }}
-                                type="number"
-                                disabled={isReadOnlyBackup}
-                                value={repDisplay}
-                                placeholder="0"
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setDraftCells((prev) => ({ ...prev, [repKey]: val }));
-                                }}
-                                onBlur={(e) => {
-                                  const val = e.target.value;
-                                  setDraftCells((prev) => {
-                                    const next = { ...prev };
-                                    delete next[repKey];
-                                    return next;
-                                  });
-                                  commitCellChange(row, 'reportado', val, rowModule);
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    const val = (e.target as HTMLInputElement).value;
-                                    setDraftCells((prev) => {
-                                      const next = { ...prev };
-                                      delete next[repKey];
-                                      return next;
-                                    });
-                                    commitCellChange(row, 'reportado', val, rowModule);
-                                    focusNextField(rowIndex, 'reportado', visibleLineRows);
-                                  }
-                                }}
-                                className={`w-22 px-2.5 py-1 text-right rounded-lg border font-mono font-bold placeholder-gray-600 outline-none transition-colors disabled:opacity-60 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
-                                  hasRedAlert
-                                    ? 'bg-rose-950/60 border-rose-500/70 text-rose-200 focus:border-rose-400'
-                                    : 'bg-[#0d1017]/80 border-white/10 focus:border-emerald-400 focus:bg-[#0d1017] text-emerald-300'
-                                }`}
-                              />
-                            </td>
-
-                            <td className="py-1.5 px-3 text-right font-mono text-gray-300">
-                              {missingInContractsDb ? (
-                                <span
-                                  title="Este PO no aparece en la base de contratos (Pide = 0)"
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[9px] font-black uppercase tracking-wider whitespace-nowrap"
-                                >
-                                  <Database className="w-3 h-3 shrink-0" />
-                                  <span>Actualizar DATABASE DE CONTRATOS</span>
-                                </span>
-                              ) : (
-                                row.pide.toLocaleString()
-                              )}
-                            </td>
-
-                            <td className="py-1.5 px-3 text-right font-mono font-black text-white">
-                              {row.capturado.toLocaleString()}
-                            </td>
-
-                            <td className="py-1.5 px-3">
-                              <input
-                                ref={(el) => {
-                                  inputRefs.current[`${rowModule}_${row.rowNumber}_comentario`] =
-                                    el;
-                                }}
-                                type="text"
-                                disabled={isReadOnlyBackup}
-                                value={comDisplay}
-                                placeholder="Nota / Comentario..."
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setDraftCells((prev) => ({ ...prev, [comKey]: val }));
-                                }}
-                                onBlur={(e) => {
-                                  const val = e.target.value;
-                                  setDraftCells((prev) => {
-                                    const next = { ...prev };
-                                    delete next[comKey];
-                                    return next;
-                                  });
-                                  commitCellChange(row, 'comentario', val, rowModule);
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    const val = (e.target as HTMLInputElement).value;
+                              <td className="py-1.5 px-3">
+                                <input
+                                  ref={(el) => {
+                                    inputRefs.current[`${rowModule}_${row.rowNumber}_comentario`] =
+                                      el;
+                                  }}
+                                  type="text"
+                                  disabled={isReadOnlyBackup}
+                                  value={comDisplay}
+                                  placeholder="Nota / Comentario..."
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setDraftCells((prev) => ({ ...prev, [comKey]: val }));
+                                  }}
+                                  onBlur={(e) => {
+                                    const val = e.target.value;
                                     setDraftCells((prev) => {
                                       const next = { ...prev };
                                       delete next[comKey];
                                       return next;
                                     });
                                     commitCellChange(row, 'comentario', val, rowModule);
-                                    focusNextField(rowIndex, 'comentario', visibleLineRows);
-                                  }
-                                }}
-                                className="w-40 px-2.5 py-1 rounded-lg bg-[#0d1017]/80 border border-white/10 focus:border-purple-400 focus:bg-[#0d1017] text-gray-200 text-[11px] placeholder-gray-600 outline-none transition-colors disabled:opacity-60"
-                              />
-                            </td>
-
-                            {!isGlobalSearchActive && !isReadOnlyBackup && (
-                              <td className="py-1.5 px-2 text-center">
-                                <div className="inline-flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    disabled={isRowActionLoading}
-                                    onClick={() => handleInsertRows(row.rowNumber, 'above', 1)}
-                                    title={`Insertar 1 fila ARRIBA de #${row.rowNumber}`}
-                                    className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded bg-white/5 hover:bg-[#00f2fe]/20 text-gray-400 hover:text-[#00f2fe] text-[9px] font-black transition-colors cursor-pointer disabled:opacity-40"
-                                  >
-                                    <Plus className="w-2.5 h-2.5" />
-                                    <ArrowUp className="w-2.5 h-2.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isRowActionLoading}
-                                    onClick={() => handleInsertRows(row.rowNumber, 'below', 1)}
-                                    title={`Insertar 1 fila ABAJO de #${row.rowNumber}`}
-                                    className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded bg-white/5 hover:bg-emerald-500/20 text-gray-400 hover:text-emerald-300 text-[9px] font-black transition-colors cursor-pointer disabled:opacity-40"
-                                  >
-                                    <Plus className="w-2.5 h-2.5" />
-                                    <ArrowDown className="w-2.5 h-2.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isRowActionLoading}
-                                    onClick={() => handleDeleteRows([row.rowNumber])}
-                                    title={`Eliminar fila #${row.rowNumber}`}
-                                    className="p-1 rounded bg-white/5 hover:bg-rose-500/20 text-gray-400 hover:text-rose-400 transition-colors cursor-pointer disabled:opacity-40"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      const val = (e.target as HTMLInputElement).value;
+                                      setDraftCells((prev) => {
+                                        const next = { ...prev };
+                                        delete next[comKey];
+                                        return next;
+                                      });
+                                      commitCellChange(row, 'comentario', val, rowModule);
+                                      focusNextField(rowIndex, 'comentario', visibleLineRows);
+                                    }
+                                  }}
+                                  className="w-40 px-2.5 py-1 rounded-lg bg-[#0d1017]/80 border border-white/10 focus:border-purple-400 focus:bg-[#0d1017] text-gray-200 text-[11px] placeholder-gray-600 outline-none transition-colors disabled:opacity-60"
+                                />
                               </td>
-                            )}
-                          </tr>
+
+                              {!isGlobalSearchActive && !isReadOnlyBackup && (
+                                <td className="py-1.5 px-2 text-center">
+                                  <div className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={isRowActionLoading}
+                                      onClick={() => handleInsertRows(row.rowNumber, 'above', 1)}
+                                      title={`Insertar 1 fila ARRIBA de #${row.rowNumber}`}
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded bg-white/5 hover:bg-[#00f2fe]/20 text-gray-400 hover:text-[#00f2fe] text-[9px] font-black transition-colors cursor-pointer disabled:opacity-40"
+                                    >
+                                      <Plus className="w-2.5 h-2.5" />
+                                      <ArrowUp className="w-2.5 h-2.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isRowActionLoading}
+                                      onClick={() => handleInsertRows(row.rowNumber, 'below', 1)}
+                                      title={`Insertar 1 fila ABAJO de #${row.rowNumber}`}
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded bg-white/5 hover:bg-emerald-500/20 text-gray-400 hover:text-emerald-300 text-[9px] font-black transition-colors cursor-pointer disabled:opacity-40"
+                                    >
+                                      <Plus className="w-2.5 h-2.5" />
+                                      <ArrowDown className="w-2.5 h-2.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isRowActionLoading}
+                                      onClick={() => handleDeleteRows([row.rowNumber])}
+                                      title={`Eliminar fila #${row.rowNumber}`}
+                                      className="p-1 rounded bg-white/5 hover:bg-rose-500/20 text-gray-400 hover:text-rose-400 transition-colors cursor-pointer disabled:opacity-40"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            )}
+
+            {/* SUB-VISTA B: AUDITORÍA / MATCH (CAPTURADO EN NEWSOFT VS REPORTADO) */}
+            {!isGlobalSearchActive && lineSubMode === 'MATCH' && (
+              <div className="space-y-4">
+                {/* Panel de Filtros por Estado + Categoría + Selección Múltiple de Estilos + Imprimir */}
+                <div className="bg-[#0d1017] p-3 rounded-xl border border-white/10 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {/* Filtros por Estado de Match */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setMatchFilter('ALL')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                          matchFilter === 'ALL'
+                            ? 'bg-[#00f2fe] text-[#0b0e14]'
+                            : 'bg-white/5 text-gray-300 hover:text-white'
+                        }`}
+                      >
+                        Todos
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMatchFilter('MATCHED')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                          matchFilter === 'MATCHED'
+                            ? 'bg-emerald-500 text-black'
+                            : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25'
+                        }`}
+                      >
+                        🟢 Reportado y Capturado
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMatchFilter('ONLY_CAPTURED')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                          matchFilter === 'ONLY_CAPTURED'
+                            ? 'bg-amber-400 text-black'
+                            : 'bg-amber-500/15 text-amber-300 border border-amber-500/35 hover:bg-amber-500/25'
+                        }`}
+                      >
+                        🟡 Solo Capturado
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMatchFilter('ONLY_REPORTED')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                          matchFilter === 'ONLY_REPORTED'
+                            ? 'bg-slate-200 text-black'
+                            : 'bg-white/10 text-gray-200 border border-white/20 hover:bg-white/15'
+                        }`}
+                      >
+                        ⚪ Falta por Capturar
+                      </button>
+                    </div>
+
+                    {/* Buscador + Botón Imprimir Match */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          placeholder="Filtrar PO o Estilo en Match..."
+                          value={matchSearchTerm}
+                          onChange={(e) => setMatchSearchTerm(e.target.value)}
+                          className="pl-8 pr-7 py-1.5 rounded-lg bg-[#12161f] border border-white/15 focus:border-[#00f2fe] text-xs text-white placeholder-gray-500 outline-none w-52"
+                        />
+                        {matchSearchTerm && (
+                          <button
+                            type="button"
+                            onClick={() => setMatchSearchTerm('')}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={executeNativePrintMatch}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs transition-all cursor-pointer shadow-[0_0_12px_rgba(0,242,254,0.25)]"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>Imprimir Match</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Fila 2: Filtros por Categoría (Personalizadas CTM, Sizing Packs, Stock, TS) */}
+                  <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/10">
+                    <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase text-gray-400 mr-1">
+                      <Filter className="w-3 h-3 text-[#00f2fe]" />
+                      <span>Categoría:</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setMatchCategoryFilter('ALL')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
+                        matchCategoryFilter === 'ALL'
+                          ? 'bg-white text-black'
+                          : 'bg-white/5 text-gray-300 hover:text-white'
+                      }`}
+                    >
+                      Todas
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMatchCategoryFilter('CUSTOM')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
+                        matchCategoryFilter === 'CUSTOM'
+                          ? 'bg-emerald-400 text-black'
+                          : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25'
+                      }`}
+                    >
+                      Personalizadas (CTM)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMatchCategoryFilter('SIZING_PACK')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
+                        matchCategoryFilter === 'SIZING_PACK'
+                          ? 'bg-purple-400 text-black'
+                          : 'bg-purple-500/15 text-purple-300 border border-purple-500/35 hover:bg-purple-500/25'
+                      }`}
+                    >
+                      Sizing Packs
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMatchCategoryFilter('STOCK')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
+                        matchCategoryFilter === 'STOCK'
+                          ? 'bg-indigo-400 text-black'
+                          : 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/35 hover:bg-indigo-500/25'
+                      }`}
+                    >
+                      Stock
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMatchCategoryFilter('TS')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
+                        matchCategoryFilter === 'TS'
+                          ? 'bg-sky-400 text-black'
+                          : 'bg-sky-500/15 text-sky-300 border border-sky-500/35 hover:bg-sky-500/25'
+                      }`}
+                    >
+                      TS (Team Spirit)
+                    </button>
+                  </div>
+
+                  {/* Fila 3: Filtro Multi-Selección por Estilo */}
+                  {availableMatchStyles.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/10">
+                      <span className="text-[10px] font-black uppercase text-gray-400 mr-1">
+                        Estilos ({matchSelectedStyles.length > 0 ? `${matchSelectedStyles.length} sel.` : 'Todos'}):
+                      </span>
+                      {matchSelectedStyles.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setMatchSelectedStyles([])}
+                          className="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40 text-[10px] font-black cursor-pointer"
+                        >
+                          Limpiar ({matchSelectedStyles.length})
+                        </button>
+                      )}
+                      {availableMatchStyles.map((st) => {
+                        const active = matchSelectedStyles.includes(st);
+                        return (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => toggleMatchStyle(st)}
+                            className={`px-2 py-0.5 rounded-md font-mono text-[11px] font-bold transition-all cursor-pointer border ${
+                              active
+                                ? 'bg-[#00f2fe] text-[#0b0e14] border-[#00f2fe] font-black'
+                                : 'bg-[#12161f] text-gray-300 border-white/10 hover:border-white/30'
+                            }`}
+                          >
+                            {st}
+                          </button>
                         );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              )}
-            </div>
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {loadingSupervisor ? (
+                  <div className="py-12 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
+                    <RefreshCw className="w-4 h-4 animate-spin text-[#00f2fe]" />
+                    <span>Cargando tabla de Auditoría / Match de {supervisorTabName}...</span>
+                  </div>
+                ) : matchBlock ? (
+                  <div className="rounded-2xl border border-white/15 bg-[#0d1017] p-4 space-y-3">
+                    {/* Encabezado y KPIs del Bloque */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+                      <div className="flex items-center gap-2">
+                        <span className="px-3 py-1 rounded-lg bg-blue-600/30 border border-blue-400/40 text-blue-200 font-black text-xs uppercase">
+                          {matchBlock.title}
+                        </span>
+                        <span className="text-[11px] font-mono text-gray-400">
+                          Capturados: <strong className="text-white">{matchBlock.capturedRows.length}</strong> • Reportados:{' '}
+                          <strong className="text-white">{matchBlock.reportedRows.length}</strong>
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                        <span className="px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-gray-300">
+                          Total Cap: <strong className="text-emerald-300">{matchBlock.totalCapturado}</strong>
+                        </span>
+                        <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                          Pers: <strong>{matchBlock.personalizadas}</strong> ({matchBlock.percent})
+                        </span>
+                        <span className="px-2.5 py-1 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-300">
+                          Stock: <strong>{matchBlock.stock}</strong>
+                        </span>
+                        <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300">
+                          Meta: <strong>{matchBlock.meta}</strong> • Falta: <strong>{matchBlock.falta}</strong>
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Dos Tablas Paralelas: CAPTURADO EN NEWSOFT vs REPORTADO */}
+                    <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+                      {/* Tabla Izquierda: CAPTURADO EN NEWSOFT (7 cols) */}
+                      <div className="xl:col-span-7 overflow-auto max-h-[50vh] custom-scrollbar rounded-xl border border-white/10">
+                        <div className="bg-blue-800/60 text-white font-black uppercase text-[11px] px-3 py-1.5 text-center tracking-wider">
+                          CAPTURADO EN NEWSOFT ({filteredMatchCaptured.length})
+                        </div>
+                        <table className="w-full text-center text-xs font-mono border-collapse">
+                          <thead className="sticky top-0 bg-[#161c28] text-[10px] text-gray-300 uppercase">
+                            <tr className="border-b border-white/10">
+                              <th className="py-2 px-2 w-12">TS</th>
+                              <th className="py-2 px-2.5">PO CAPTURADO</th>
+                              <th className="py-2 px-2.5">ESTILO</th>
+                              <th className="py-2 px-2.5">COLOR</th>
+                              <th className="py-2 px-2.5 text-right"># CAPTURADO</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-white/5">
+                            {filteredMatchCaptured.length === 0 ? (
+                              <tr>
+                                <td colSpan={5} className="py-8 text-gray-500 text-xs">
+                                  Sin registros con el filtro seleccionado.
+                                </td>
+                              </tr>
+                            ) : (
+                              filteredMatchCaptured.map((c) => {
+                                const isMatched = c.status === 'MATCHED';
+                                return (
+                                  <tr
+                                    key={c.id}
+                                    className={
+                                      isMatched
+                                        ? 'bg-emerald-500/20 text-emerald-100 hover:bg-emerald-500/25'
+                                        : 'bg-amber-500/20 text-amber-100 hover:bg-amber-500/25'
+                                    }
+                                  >
+                                    <td className="py-1.5 px-2 font-black">
+                                      {c.ts ? (
+                                        <span className="px-1.5 py-0.5 rounded bg-sky-500 text-black text-[9px]">
+                                          {c.ts}
+                                        </span>
+                                      ) : (
+                                        ''
+                                      )}
+                                    </td>
+                                    <td className="py-1.5 px-2.5 font-black">{c.po}</td>
+                                    <td className="py-1.5 px-2.5 font-bold">{c.estilo}</td>
+                                    <td className="py-1.5 px-2.5">{c.color}</td>
+                                    <td className="py-1.5 px-2.5 text-right font-black">
+                                      {c.capturado}
+                                    </td>
+                                  </tr>
+                                );
+                              })
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {/* Tabla Derecha: REPORTADO POR SUPERVISOR (5 cols) */}
+                      <div className="xl:col-span-5 overflow-auto max-h-[50vh] custom-scrollbar rounded-xl border border-white/10">
+                        <div className="bg-indigo-800/60 text-white font-black uppercase text-[11px] px-3 py-1.5 text-center tracking-wider">
+                          REPORTADO POR SUPERVISOR ({filteredMatchReported.length})
+                        </div>
+                        <table className="w-full text-center text-xs font-mono border-collapse">
+                          <thead className="sticky top-0 bg-[#161c28] text-[10px] text-gray-300 uppercase">
+                            <tr className="border-b border-white/10">
+                              <th className="py-2 px-2.5">PO REPORTADO</th>
+                              <th className="py-2 px-2.5">ESTILO</th>
+                              <th className="py-2 px-2.5 text-right">QTY REPORTADA</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-white/5">
+                            {filteredMatchReported.length === 0 ? (
+                              <tr>
+                                <td colSpan={3} className="py-8 text-gray-500 text-xs">
+                                  Sin registros con el filtro seleccionado.
+                                </td>
+                              </tr>
+                            ) : (
+                              filteredMatchReported.map((r) => {
+                                const isMatched = r.status === 'MATCHED';
+                                return (
+                                  <tr
+                                    key={r.id}
+                                    className={
+                                      isMatched
+                                        ? 'bg-emerald-500/20 text-emerald-100 hover:bg-emerald-500/25'
+                                        : 'bg-white/[0.04] text-gray-100 hover:bg-white/10'
+                                    }
+                                  >
+                                    <td className="py-1.5 px-2.5 font-black">{r.po}</td>
+                                    <td className="py-1.5 px-2.5 font-bold">{r.estilo || '—'}</td>
+                                    <td className="py-1.5 px-2.5 text-right font-black">
+                                      {r.qty}
+                                    </td>
+                                  </tr>
+                                );
+                              })
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="py-10 text-center text-xs text-gray-500">
+                    No se encontraron datos de Match en {supervisorTabName}.
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* ================================================================= */}
@@ -3037,7 +3937,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                         >
                           {parsedSupervisor.diferencia}
                         </td>
-                        {/* Celda Editable: Falta por Almacén (suma al instante a Digitada N/S) */}
                         <td className="px-2 py-1.5 bg-orange-500/10">
                           <input
                             type="number"
@@ -3092,7 +3991,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                   </table>
                 </div>
 
-                {/* 2. Tabla Nativa Comparativa (Shipping vs Módulo) con Checkbox para Ocultar de Impresión */}
+                {/* 2. Tabla Nativa Comparativa (Shipping vs Módulo) */}
                 <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#0d1017]">
                   <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-[#161c28] border-b border-white/10 text-xs">
                     <span className="font-black uppercase text-amber-300">
@@ -3329,7 +4228,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         </div>
       )}
 
-      {/* VISTA 2: PESTAÑAS DE RESUMEN (RG, RG/DIA, VALIDACIÓN, ETC.) CON IMPRESIÓN NATIVA */}
+      {/* VISTA 2: PESTAÑAS DE RESUMEN (RG, RG/DIA, VALIDACIÓN, ETC.) */}
       {activeView !== 'DIAS_LINEAS' && (
         <div className="bg-[#12161f] border border-[#00f2fe]/25 rounded-2xl p-4 md:p-5 shadow-lg space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
