@@ -174,6 +174,7 @@ interface SupervisorSubRowF {
   prodTotalNs: number;
   diferencia: number;
   faltaAlmacen: number;
+  extraSVal?: string;
 }
 
 interface ParsedSupervisorOrderRowF {
@@ -197,6 +198,8 @@ interface ParsedSupervisorViewF {
   subtitle: string;
   semana: string;
   dayHeaders: { day: string; date: string }[];
+  totalPlusRevHeaderTop: string;
+  totalPlusRevHeaderValue: string;
   summaryRows: SupervisorSubRowF[];
   singleOrders: ParsedSupervisorOrderRowF[];
   c1Title: string;
@@ -217,6 +220,12 @@ interface CuadreFViewProps {
 
 const SCREENSHOT_STORAGE_PREFIX_F = 'boombah_cuadref_sup_screenshots_v2_';
 const ALMACEN_STORAGE_PREFIX_F = 'boombah_cuadref_falta_almacen_v1_';
+
+// Evita decimales flotantes largos como 99.60000000000001 -> 99.6
+function roundCleanF(num: number): number {
+  if (!Number.isFinite(num)) return 0;
+  return Math.round((num + Number.EPSILON) * 100) / 100;
+}
 
 function detectsTeamSpiritF(orden: string, comentario: string, estilo: string): boolean {
   const combined = `${orden} ${comentario} ${estilo}`.toLowerCase();
@@ -712,12 +721,24 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             const nextRows = currentBlock.rows.map((r) =>
               r.rowNumber === task.rowNumber ? { ...r, ...res.row, isEmpty: false } : r
             );
-            const sumReportado = nextRows.reduce((acc, r) => acc + (Number(r.reportado) || 0), 0);
-            const sumPide = nextRows.reduce((acc, r) => acc + (Number(r.pide) || 0), 0);
-            const sumCapturado = nextRows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0);
-            const sumRev = nextRows.reduce((acc, r) => acc + (Number(r.rev) || 0), 0);
-            const sumFbRev = nextRows.reduce((acc, r) => acc + (Number(r.fbRev) || 0), 0);
-            const sumFalditas = nextRows.reduce((acc, r) => acc + (Number(r.falditas) || 0), 0);
+            const sumReportado = roundCleanF(
+              nextRows.reduce((acc, r) => acc + (Number(r.reportado) || 0), 0)
+            );
+            const sumPide = roundCleanF(
+              nextRows.reduce((acc, r) => acc + (Number(r.pide) || 0), 0)
+            );
+            const sumCapturado = roundCleanF(
+              nextRows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0)
+            );
+            const sumRev = roundCleanF(
+              nextRows.reduce((acc, r) => acc + (Number(r.rev) || 0), 0)
+            );
+            const sumFbRev = roundCleanF(
+              nextRows.reduce((acc, r) => acc + (Number(r.fbRev) || 0), 0)
+            );
+            const sumFalditas = roundCleanF(
+              nextRows.reduce((acc, r) => acc + (Number(r.falditas) || 0), 0)
+            );
             return {
               ...prev,
               [task.day]: {
@@ -830,12 +851,24 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           };
         });
 
-        const sumReportado = nextRows.reduce((acc, r) => acc + (Number(r.reportado) || 0), 0);
-        const sumPide = nextRows.reduce((acc, r) => acc + (Number(r.pide) || 0), 0);
-        const sumCapturado = nextRows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0);
-        const sumRev = nextRows.reduce((acc, r) => acc + (Number(r.rev) || 0), 0);
-        const sumFbRev = nextRows.reduce((acc, r) => acc + (Number(r.fbRev) || 0), 0);
-        const sumFalditas = nextRows.reduce((acc, r) => acc + (Number(r.falditas) || 0), 0);
+        const sumReportado = roundCleanF(
+          nextRows.reduce((acc, r) => acc + (Number(r.reportado) || 0), 0)
+        );
+        const sumPide = roundCleanF(
+          nextRows.reduce((acc, r) => acc + (Number(r.pide) || 0), 0)
+        );
+        const sumCapturado = roundCleanF(
+          nextRows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0)
+        );
+        const sumRev = roundCleanF(
+          nextRows.reduce((acc, r) => acc + (Number(r.rev) || 0), 0)
+        );
+        const sumFbRev = roundCleanF(
+          nextRows.reduce((acc, r) => acc + (Number(r.fbRev) || 0), 0)
+        );
+        const sumFalditas = roundCleanF(
+          nextRows.reduce((acc, r) => acc + (Number(r.falditas) || 0), 0)
+        );
 
         return {
           ...prev,
@@ -1089,7 +1122,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   };
 
   // =========================================================================
-  // PARSEO NATIVO DE LA HOJA DEL SUPERVISOR (REP. SUP EN VIVO + REP. N/S POR DÍA DESDE CAPTURA)
+  // PARSEO NATIVO DE LA HOJA DEL SUPERVISOR (REP. SUP EN VIVO + REP. N/S POR DÍA + S7:S16)
   // =========================================================================
   const parsedSupervisor = useMemo<ParsedSupervisorViewF | null>(() => {
     if (!supervisorSheet || !supervisorSheet.values || supervisorSheet.values.length < 18) {
@@ -1159,30 +1192,34 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           if (effOrden) {
             liveReportedByContract.set(
               effOrden,
-              (liveReportedByContract.get(effOrden) || 0) + effRep
+              roundCleanF((liveReportedByContract.get(effOrden) || 0) + effRep)
             );
           }
         }
         return {
-          sup: supSum,
-          rev: revSum,
-          fbRev: fbRevSum,
-          falditas: falditasSum,
+          sup: roundCleanF(supSum),
+          rev: roundCleanF(revSum),
+          fbRev: roundCleanF(fbRevSum),
+          falditas: roundCleanF(falditasSum),
           hasData: true,
         };
       });
     };
 
     const summaryRowsList: SupervisorSubRowF[] = [];
+    let totalPlusRevHeaderTop = (vals[6]?.[18] || 'TOTAL + REVERSIBLES').trim();
+    let totalPlusRevHeaderValue = (vals[7]?.[18] || '').trim();
 
     if (isDualC1C2) {
       const c1Days = calcLineMetrics('CELDA 1');
       const c2Days = calcLineMetrics('CELDA 2');
 
-      const almacenC1 =
-        parseFloat(faltaAlmacenByLine[getAlmacenKeyForLine('CELDA 1')] || '0') || 0;
-      const almacenC2 =
-        parseFloat(faltaAlmacenByLine[getAlmacenKeyForLine('CELDA 2')] || '0') || 0;
+      const almacenC1 = roundCleanF(
+        parseFloat(faltaAlmacenByLine[getAlmacenKeyForLine('CELDA 1')] || '0') || 0
+      );
+      const almacenC2 = roundCleanF(
+        parseFloat(faltaAlmacenByLine[getAlmacenKeyForLine('CELDA 2')] || '0') || 0
+      );
 
       const r9 = vals[8] || [];
       const r10 = vals[9] || [];
@@ -1193,18 +1230,79 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       const supNameC1 = (r9[0] || 'ELVIS').trim();
       const supNameC2 = (r13[0] || supNameC1).trim();
 
-      const metaC1 = parseFloat(String(r9[14] || '1705').replace(/,/g, '')) || 0;
-      const metaC2 = parseFloat(String(r13[14] || '780').replace(/,/g, '')) || 0;
+      const metaC1 = roundCleanF(parseFloat(String(r9[14] || '1705').replace(/,/g, '')) || 0);
+      const metaC2 = roundCleanF(parseFloat(String(r13[14] || '780').replace(/,/g, '')) || 0);
 
       const c1Pairs = dayColStarts.map((colIdx, idx) => {
         const live = c1Days[idx];
         return {
-          sup: live.hasData ? live.sup : parseFloat(String(r9[colIdx] || '0').replace(/,/g, '')) || 0,
-          ns: parseFloat(String(r9[colIdx + 1] || '0').replace(/,/g, '')) || 0,
+          sup: roundCleanF(
+            live.hasData ? live.sup : parseFloat(String(r9[colIdx] || '0').replace(/,/g, '')) || 0
+          ),
+          ns: roundCleanF(parseFloat(String(r9[colIdx + 1] || '0').replace(/,/g, '')) || 0),
         };
       });
-      const c1TotSup = c1Pairs.reduce((a, b) => a + b.sup, 0);
-      const c1TotNs = c1Pairs.reduce((a, b) => a + b.ns, 0) + almacenC1;
+      const c1TotSup = roundCleanF(c1Pairs.reduce((a, b) => a + b.sup, 0));
+      const c1TotNs = roundCleanF(c1Pairs.reduce((a, b) => a + b.ns, 0) + almacenC1);
+
+      const revPairs = dayColStarts.map((colIdx, idx) => {
+        const live = c1Days[idx];
+        return {
+          sup: roundCleanF(
+            live.hasData ? live.rev : parseFloat(String(r10[colIdx] || '0').replace(/,/g, '')) || 0
+          ),
+          ns: roundCleanF(parseFloat(String(r10[colIdx + 1] || '0').replace(/,/g, '')) || 0),
+        };
+      });
+      const revTotSup = roundCleanF(revPairs.reduce((a, b) => a + b.sup, 0));
+
+      const fbRevPairs = dayColStarts.map((colIdx, idx) => {
+        const live = c1Days[idx];
+        return {
+          sup: roundCleanF(
+            live.hasData
+              ? live.fbRev
+              : parseFloat(String(r11[colIdx] || '0').replace(/,/g, '')) || 0
+          ),
+          ns: roundCleanF(parseFloat(String(r11[colIdx + 1] || '0').replace(/,/g, '')) || 0),
+        };
+      });
+      const fbRevTotSup = roundCleanF(fbRevPairs.reduce((a, b) => a + b.sup, 0));
+
+      const c2Pairs = dayColStarts.map((colIdx, idx) => {
+        const live = c2Days[idx];
+        return {
+          sup: roundCleanF(
+            live.hasData
+              ? live.sup
+              : parseFloat(String(r13[colIdx] || '0').replace(/,/g, '')) || 0
+          ),
+          ns: roundCleanF(parseFloat(String(r13[colIdx + 1] || '0').replace(/,/g, '')) || 0),
+        };
+      });
+      const c2TotSup = roundCleanF(c2Pairs.reduce((a, b) => a + b.sup, 0));
+      const c2TotNs = roundCleanF(c2Pairs.reduce((a, b) => a + b.ns, 0) + almacenC2);
+
+      const faldPairs = dayColStarts.map((colIdx, idx) => {
+        const live = c2Days[idx];
+        return {
+          sup: roundCleanF(
+            live.hasData
+              ? live.falditas
+              : parseFloat(String(r14[colIdx] || '0').replace(/,/g, '')) || 0
+          ),
+          ns: roundCleanF(parseFloat(String(r14[colIdx + 1] || '0').replace(/,/g, '')) || 0),
+        };
+      });
+      const faldTotSup = roundCleanF(faldPairs.reduce((a, b) => a + b.sup, 0));
+
+      // Cálculo en vivo de TOTAL + REVERSIBLES (S8 = c1TotNs + revTotSup + fbRevTotSup)
+      const liveTotalPlusRev = roundCleanF(c1TotNs + revTotSup + fbRevTotSup);
+      totalPlusRevHeaderValue = String(liveTotalPlusRev);
+
+      const c2MetaStatus =
+        (vals[12]?.[18] || '').trim() ||
+        (c2TotNs >= metaC2 ? 'META COMPLETA' : 'META INCOMPLETA');
 
       summaryRowsList.push({
         id: 'c1_main',
@@ -1215,18 +1313,11 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         meta: metaC1,
         prodTotalSup: c1TotSup,
         prodTotalNs: c1TotNs,
-        diferencia: c1TotNs - c1TotSup,
+        diferencia: roundCleanF(c1TotNs - c1TotSup),
         faltaAlmacen: almacenC1,
+        extraSVal: (r9[18] || '').trim(),
       });
 
-      const revPairs = dayColStarts.map((colIdx, idx) => {
-        const live = c1Days[idx];
-        return {
-          sup: live.hasData ? live.rev : parseFloat(String(r10[colIdx] || '0').replace(/,/g, '')) || 0,
-          ns: parseFloat(String(r10[colIdx + 1] || '0').replace(/,/g, '')) || 0,
-        };
-      });
-      const revTotSup = revPairs.reduce((a, b) => a + b.sup, 0);
       summaryRowsList.push({
         id: 'c1_rev',
         supervisorName: '',
@@ -1238,16 +1329,9 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         prodTotalNs: 0,
         diferencia: 0,
         faltaAlmacen: 0,
+        extraSVal: String(revTotSup),
       });
 
-      const fbRevPairs = dayColStarts.map((colIdx, idx) => {
-        const live = c1Days[idx];
-        return {
-          sup: live.hasData ? live.fbRev : parseFloat(String(r11[colIdx] || '0').replace(/,/g, '')) || 0,
-          ns: parseFloat(String(r11[colIdx + 1] || '0').replace(/,/g, '')) || 0,
-        };
-      });
-      const fbRevTotSup = fbRevPairs.reduce((a, b) => a + b.sup, 0);
       summaryRowsList.push({
         id: 'c1_fbrev',
         supervisorName: '',
@@ -1259,6 +1343,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         prodTotalNs: 0,
         diferencia: 0,
         faltaAlmacen: 0,
+        extraSVal: String(fbRevTotSup),
       });
 
       summaryRowsList.push({
@@ -1270,19 +1355,10 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         meta: metaC1,
         prodTotalSup: c1TotSup,
         prodTotalNs: c1TotNs,
-        diferencia: c1TotNs - c1TotSup,
+        diferencia: roundCleanF(c1TotNs - c1TotSup),
         faltaAlmacen: almacenC1,
+        extraSVal: (vals[11]?.[18] || '').trim(),
       });
-
-      const c2Pairs = dayColStarts.map((colIdx, idx) => {
-        const live = c2Days[idx];
-        return {
-          sup: live.hasData ? live.sup : parseFloat(String(r13[colIdx] || '0').replace(/,/g, '')) || 0,
-          ns: parseFloat(String(r13[colIdx + 1] || '0').replace(/,/g, '')) || 0,
-        };
-      });
-      const c2TotSup = c2Pairs.reduce((a, b) => a + b.sup, 0);
-      const c2TotNs = c2Pairs.reduce((a, b) => a + b.ns, 0) + almacenC2;
 
       summaryRowsList.push({
         id: 'c2_main',
@@ -1293,18 +1369,11 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         meta: metaC2,
         prodTotalSup: c2TotSup,
         prodTotalNs: c2TotNs,
-        diferencia: c2TotNs - c2TotSup,
+        diferencia: roundCleanF(c2TotNs - c2TotSup),
         faltaAlmacen: almacenC2,
+        extraSVal: c2MetaStatus,
       });
 
-      const faldPairs = dayColStarts.map((colIdx, idx) => {
-        const live = c2Days[idx];
-        return {
-          sup: live.hasData ? live.falditas : parseFloat(String(r14[colIdx] || '0').replace(/,/g, '')) || 0,
-          ns: parseFloat(String(r14[colIdx + 1] || '0').replace(/,/g, '')) || 0,
-        };
-      });
-      const faldTotSup = faldPairs.reduce((a, b) => a + b.sup, 0);
       summaryRowsList.push({
         id: 'c2_falditas',
         supervisorName: '',
@@ -1316,6 +1385,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         prodTotalNs: 0,
         diferencia: 0,
         faltaAlmacen: 0,
+        extraSVal: String(faldTotSup),
       });
 
       summaryRowsList.push({
@@ -1327,46 +1397,53 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         meta: metaC2,
         prodTotalSup: c2TotSup,
         prodTotalNs: c2TotNs,
-        diferencia: c2TotNs - c2TotSup,
+        diferencia: roundCleanF(c2TotNs - c2TotSup),
         faltaAlmacen: almacenC2,
+        extraSVal: (vals[14]?.[18] || '').trim(),
       });
 
       const grandPairs = dayColStarts.map((_, idx) => ({
-        sup: c1Pairs[idx].sup + c2Pairs[idx].sup,
-        ns: c1Pairs[idx].ns + c2Pairs[idx].ns,
+        sup: roundCleanF(c1Pairs[idx].sup + c2Pairs[idx].sup),
+        ns: roundCleanF(c1Pairs[idx].ns + c2Pairs[idx].ns),
       }));
-      const grandSup = c1TotSup + c2TotSup;
-      const grandNs = c1TotNs + c2TotNs;
+      const grandSup = roundCleanF(c1TotSup + c2TotSup);
+      const grandNs = roundCleanF(c1TotNs + c2TotNs);
       summaryRowsList.push({
         id: 'c1c2_grand_total',
         supervisorName: 'TOTAL',
         moduleLabel: 'C1 + C2',
         isGrandTotal: true,
         dayPairs: grandPairs,
-        meta: metaC1 + metaC2,
+        meta: roundCleanF(metaC1 + metaC2),
         prodTotalSup: grandSup,
         prodTotalNs: grandNs,
-        diferencia: grandNs - grandSup,
-        faltaAlmacen: almacenC1 + almacenC2,
+        diferencia: roundCleanF(grandNs - grandSup),
+        faltaAlmacen: roundCleanF(almacenC1 + almacenC2),
+        extraSVal: (vals[15]?.[18] || '0').trim(),
       });
     } else {
       const lineDays = calcLineMetrics(selectedLine);
-      const almacenSingle =
-        parseFloat(faltaAlmacenByLine[getAlmacenKeyForLine(selectedLine)] || '0') || 0;
+      const almacenSingle = roundCleanF(
+        parseFloat(faltaAlmacenByLine[getAlmacenKeyForLine(selectedLine)] || '0') || 0
+      );
       const supRow = vals[9] || [];
       const supName = (supRow[0] || '').trim();
       const modNum = (supRow[1] || selectedLine).trim();
-      const metaVal = parseFloat(String(supRow[14] || '0').replace(/,/g, '')) || 0;
+      const metaVal = roundCleanF(parseFloat(String(supRow[14] || '0').replace(/,/g, '')) || 0);
 
       const pairs = dayColStarts.map((colIdx, idx) => {
         const live = lineDays[idx];
         return {
-          sup: live.hasData ? live.sup : parseFloat(String(supRow[colIdx] || '0').replace(/,/g, '')) || 0,
-          ns: parseFloat(String(supRow[colIdx + 1] || '0').replace(/,/g, '')) || 0,
+          sup: roundCleanF(
+            live.hasData
+              ? live.sup
+              : parseFloat(String(supRow[colIdx] || '0').replace(/,/g, '')) || 0
+          ),
+          ns: roundCleanF(parseFloat(String(supRow[colIdx + 1] || '0').replace(/,/g, '')) || 0),
         };
       });
-      const totSup = pairs.reduce((a, b) => a + b.sup, 0);
-      const totNs = pairs.reduce((a, b) => a + b.ns, 0) + almacenSingle;
+      const totSup = roundCleanF(pairs.reduce((a, b) => a + b.sup, 0));
+      const totNs = roundCleanF(pairs.reduce((a, b) => a + b.ns, 0) + almacenSingle);
 
       summaryRowsList.push({
         id: 'single_main',
@@ -1377,7 +1454,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         meta: metaVal,
         prodTotalSup: totSup,
         prodTotalNs: totNs,
-        diferencia: totNs - totSup,
+        diferencia: roundCleanF(totNs - totSup),
         faltaAlmacen: almacenSingle,
       });
 
@@ -1390,7 +1467,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         meta: metaVal,
         prodTotalSup: totSup,
         prodTotalNs: totNs,
-        diferencia: totNs - totSup,
+        diferencia: roundCleanF(totNs - totSup),
         faltaAlmacen: almacenSingle,
       });
     }
@@ -1482,7 +1559,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
         let effectivePcNum = parseFloat(pcRawSheet.replace(/,/g, ''));
         if (hasWeekLoaded && qtyNum > 0) {
-          effectivePcNum = Math.max(0, qtyNum - liveRepNum - edNum);
+          effectivePcNum = Math.max(0, roundCleanF(qtyNum - liveRepNum - edNum));
         }
         const effectivePcStr = Number.isNaN(effectivePcNum)
           ? pcRawSheet
@@ -1513,6 +1590,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       subtitle,
       semana,
       dayHeaders,
+      totalPlusRevHeaderTop,
+      totalPlusRevHeaderValue,
       summaryRows: summaryRowsList,
       singleOrders: singleOrdersList,
       c1Title: (vals[17]?.[1] || 'FULL DYE CELDA 1').trim(),
@@ -1571,7 +1650,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   const activeScreenshotsList = pastedScreenshotsMap[screenshotKey] || [];
 
   // =========================================================================
-  // IMPRESIÓN NATIVA DIRECTA (INCLUYE CELDA 1, CELDA 2 Y TODAS LAS CAPTURAS)
+  // IMPRESIÓN NATIVA DIRECTA (INCLUYE CELDA 1, CELDA 2, S7:S16 Y CAPTURAS)
   // =========================================================================
   const executeNativePrintSupervisor = (mode: 'filtered' | 'all') => {
     setIsPrintModalOpen(false);
@@ -1585,7 +1664,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       minute: '2-digit',
     });
 
-    const printWin = window.open('', '_blank', 'width=1200,height=850');
+    const printWin = window.open('', '_blank', 'width=1250,height=850');
     if (!printWin) {
       setNotification({
         type: 'error',
@@ -1612,6 +1691,13 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       )
       .join('');
 
+    const extraColHeaderHtml = parsedSupervisor.isDualC1C2
+      ? `<th rowspan="2" style="background:#4338ca;color:#fff;padding:3px 5px;border:1px solid #1e293b;font-size:8.5px;">
+           <div>${escapeHtmlF(parsedSupervisor.totalPlusRevHeaderTop)}</div>
+           <div style="font-size:10px;color:#fef08a;margin-top:2px;">${escapeHtmlF(parsedSupervisor.totalPlusRevHeaderValue)}</div>
+         </th>`
+      : '';
+
     const summaryBodyHtml = parsedSupervisor.summaryRows
       .map((sr) => {
         const bg = sr.isGrandTotal
@@ -1632,6 +1718,12 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           )
           .join('');
 
+        const extraCellHtml = parsedSupervisor.isDualC1C2
+          ? `<td style="padding:3px 5px;border:1px solid #94a3b8;text-align:center;font-weight:800;background:#eef2ff;color:#1e1b4b;font-size:9px;">${escapeHtmlF(
+              sr.extraSVal || ''
+            )}</td>`
+          : '';
+
         return `<tr>
           <td style="padding:3px 5px;border:1px solid #94a3b8;text-align:center;${bg}">${escapeHtmlF(sr.supervisorName)}</td>
           <td style="padding:3px 5px;border:1px solid #94a3b8;text-align:center;${bg}">${escapeHtmlF(sr.moduleLabel)}</td>
@@ -1647,6 +1739,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           <td style="padding:3px 5px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#fef3c7;color:#92400e;">${
             sr.isSubMetric ? '' : sr.faltaAlmacen
           }</td>
+          ${extraCellHtml}
         </tr>`;
       })
       .join('');
@@ -1800,6 +1893,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:3px 5px;border:1px solid #1e293b;font-size:8.5px;">PROD. DIGITADA N/S</th>
         <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:3px 5px;border:1px solid #1e293b;font-size:8.5px;">DIFERENCIA</th>
         <th rowspan="2" style="background:#b45309;color:#fff;padding:3px 5px;border:1px solid #1e293b;font-size:8.5px;">FALTA POR ALMACÉN</th>
+        ${extraColHeaderHtml}
       </tr>
       <tr>
         ${daySubHeadersHtml}
@@ -1991,7 +2085,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           }
 
           const entry = poMap.get(effectiveOrden)!;
-          entry.totalReportadoWeek += effectiveRep;
+          entry.totalReportadoWeek = roundCleanF(entry.totalReportadoWeek + effectiveRep);
           if (rowIsTS) entry.isTeamSpirit = true;
           if (rowIsShared) entry.isSharedPO = true;
           if (effectivePide > entry.maxPide) {
@@ -2030,7 +2124,9 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
       const isOverPide =
         !entry.isTeamSpirit && entry.maxPide > 0 && entry.totalReportadoWeek > entry.maxPide;
-      const excessAmount = isOverPide ? entry.totalReportadoWeek - entry.maxPide : 0;
+      const excessAmount = isOverPide
+        ? roundCleanF(entry.totalReportadoWeek - entry.maxPide)
+        : 0;
 
       const isMultiDayValidPartial =
         !entry.isTeamSpirit &&
@@ -2043,7 +2139,10 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       const capByModule = new Map<string, number>();
       const activeDayOccs = entry.occurrences.filter((o) => o.day === selectedDay);
       for (const occ of activeDayOccs) {
-        capByModule.set(occ.line, (capByModule.get(occ.line) || 0) + occ.capturado);
+        capByModule.set(
+          occ.line,
+          roundCleanF((capByModule.get(occ.line) || 0) + occ.capturado)
+        );
         if (occ.capturadoEn) {
           const normCap = normalizeModuleCodeF(occ.capturadoEn);
           if (normCap && normCap !== occ.line && !capByModule.has(normCap)) {
@@ -2153,11 +2252,14 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       pide += Number(blk.sumPide) || 0;
       capturado += blk.rows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0);
     }
+    const cleanRep = roundCleanF(reportado);
+    const cleanPide = roundCleanF(pide);
+    const cleanCap = roundCleanF(capturado);
     return {
-      reportado,
-      pide,
-      capturado,
-      diferencia: capturado - reportado,
+      reportado: cleanRep,
+      pide: cleanPide,
+      capturado: cleanCap,
+      diferencia: roundCleanF(cleanCap - cleanRep),
     };
   }, [linesData]);
 
@@ -2698,9 +2800,11 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                   {LINEAS_CUADRE_F.map((lineKey) => {
                     const blk = linesData[lineKey];
                     const totalCap = blk
-                      ? blk.rows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0)
+                      ? roundCleanF(
+                          blk.rows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0)
+                        )
                       : 0;
-                    const totalRep = blk ? blk.sumReportado : 0;
+                    const totalRep = blk ? roundCleanF(blk.sumReportado) : 0;
                     const isSelected = selectedLine === lineKey;
                     const lineAlertCount = weeklyValidation.alertCountByLine[lineKey] || 0;
 
@@ -3475,7 +3579,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
               </div>
             ) : parsedSupervisor ? (
               <div className="space-y-4">
-                {/* 1. Resumen Semanal del Supervisor */}
+                {/* 1. Resumen Semanal del Supervisor (Incluye S7:S16 TOTAL + REVERSIBLES) */}
                 <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#0d1017]">
                   <div className="bg-blue-700/80 text-white text-center font-black uppercase text-xs py-1.5 tracking-wider border-b border-white/15">
                     {parsedSupervisor.subtitle} • {parsedSupervisor.title}
@@ -3527,10 +3631,25 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                         </th>
                         <th
                           rowSpan={2}
-                          className="px-2.5 py-2 font-black text-orange-300 bg-orange-500/15"
+                          className={`px-2.5 py-2 font-black text-orange-300 bg-orange-500/15 ${
+                            parsedSupervisor.isDualC1C2 ? 'border-r border-white/10' : ''
+                          }`}
                         >
                           FALTA POR ALMACÉN
                         </th>
+                        {parsedSupervisor.isDualC1C2 && (
+                          <th
+                            rowSpan={2}
+                            className="px-2.5 py-2 font-black bg-indigo-500/20 text-indigo-200"
+                          >
+                            <div className="text-[9px] uppercase tracking-wider text-indigo-300">
+                              {parsedSupervisor.totalPlusRevHeaderTop}
+                            </div>
+                            <div className="text-sm font-black text-amber-300 mt-0.5">
+                              {parsedSupervisor.totalPlusRevHeaderValue}
+                            </div>
+                          </th>
+                        )}
                       </tr>
                       <tr className="bg-[#121722] text-[9px] text-gray-400 border-b border-white/10">
                         {parsedSupervisor.dayHeaders.map((_, idx) => (
@@ -3604,7 +3723,11 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                             >
                               {sr.isSubMetric ? '' : sr.diferencia}
                             </td>
-                            <td className="px-2 py-1 bg-orange-500/10">
+                            <td
+                              className={`px-2 py-1 bg-orange-500/10 ${
+                                parsedSupervisor.isDualC1C2 ? 'border-r border-white/10' : ''
+                              }`}
+                            >
                               {sr.lineKey ? (
                                 <input
                                   type="number"
@@ -3641,6 +3764,11 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                                 ''
                               )}
                             </td>
+                            {parsedSupervisor.isDualC1C2 && (
+                              <td className="px-2.5 py-1.5 bg-indigo-500/10 text-[10px] font-black text-indigo-200 whitespace-nowrap">
+                                {sr.extraSVal || ''}
+                              </td>
+                            )}
                           </tr>
                         );
                       })}
