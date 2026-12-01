@@ -408,11 +408,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   >({});
   const [faltaAlmacenByLine, setFaltaAlmacenByLine] = useState<Record<string, string>>({});
 
-  // Datos de pestañas de resumen / validación
+  // Datos de pestañas de resumen / validación + edición de IMPORTE DE META
   const [summaryRows, setSummaryRows] = useState<string[][]>([]);
   const [summaryBg, setSummaryBg] = useState<string[][]>([]);
   const [loadingSummary, setLoadingSummary] = useState<boolean>(false);
   const [summarySearchTerm, setSummarySearchTerm] = useState<string>('');
+  const [summaryDraftCells, setSummaryDraftCells] = useState<Record<string, string>>({});
+  const [savingSummaryCell, setSavingSummaryCell] = useState<boolean>(false);
 
   // Selección múltiple de filas + Inserción masiva
   const [selectedRowNumbers, setSelectedRowNumbers] = useState<number[]>([]);
@@ -717,9 +719,12 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     []
   );
 
-  const loadSummaryTab = useCallback(async (sheetName: string, fileId: string) => {
-    setLoadingSummary(true);
-    setSummarySearchTerm('');
+  const loadSummaryTab = useCallback(async (sheetName: string, fileId: string, silent = false) => {
+    if (!silent) {
+      setLoadingSummary(true);
+      setSummarySearchTerm('');
+      setSummaryDraftCells({});
+    }
     try {
       const res = await callCuadreMGAS({
         action: 'GET_TAB_DATA',
@@ -730,15 +735,66 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         setSummaryRows(res.rows || []);
         setSummaryBg(res.backgrounds || []);
         setLastSync(new Date().toLocaleTimeString());
-      } else if (res?.error) {
+      } else if (!silent && res?.error) {
         setNotification({ type: 'error', text: res.error });
       }
     } catch (err: any) {
-      setNotification({ type: 'error', text: err.message });
+      if (!silent) {
+        setNotification({ type: 'error', text: err.message });
+      }
     } finally {
-      setLoadingSummary(false);
+      if (!silent) setLoadingSummary(false);
     }
   }, []);
+
+  // Guardar celda editada en IMPORTE DE META directamente en Google Sheets
+  const commitSummaryCellChange = useCallback(
+    async (rIdx: number, cIdx: number, rawInputValue: string) => {
+      if (isReadOnlyBackup || activeView !== 'IMPORTE DE META') return;
+
+      const currentVal = String(summaryRows[rIdx]?.[cIdx] ?? '').trim();
+      const cleanVal = rawInputValue.trim();
+      if (cleanVal === currentVal) return;
+
+      setSummaryRows((prev) =>
+        prev.map((row, idx) =>
+          idx === rIdx ? row.map((cell, col) => (col === cIdx ? cleanVal : cell)) : row
+        )
+      );
+
+      setSavingSummaryCell(true);
+      try {
+        const res = await callCuadreMGAS({
+          action: 'UPDATE_TAB_CELL',
+          fileId: selectedFileId,
+          sheetName: activeView,
+          rowNumber: String(rIdx + 1),
+          colNumber: String(cIdx + 1),
+          value: cleanVal,
+        });
+
+        if (res && res.success && Array.isArray(res.rows)) {
+          setSummaryRows(res.rows);
+          if (Array.isArray(res.backgrounds)) {
+            setSummaryBg(res.backgrounds);
+          }
+          setLastSync(new Date().toLocaleTimeString());
+          supervisorCacheRef.current = {};
+        } else if (res?.error) {
+          setNotification({ type: 'error', text: res.error });
+          await loadSummaryTab(activeView, selectedFileId, true);
+        }
+      } catch (err: any) {
+        setNotification({
+          type: 'error',
+          text: 'Error al guardar meta: ' + err.message,
+        });
+      } finally {
+        setSavingSummaryCell(false);
+      }
+    },
+    [isReadOnlyBackup, activeView, summaryRows, selectedFileId, loadSummaryTab]
+  );
 
   useEffect(() => {
     loadBootstrap(selectedFileId);
@@ -750,7 +806,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     if (activeView === 'DIAS_LINEAS') {
       loadWeekData(selectedFileId, false);
     } else {
-      loadSummaryTab(activeView, selectedFileId);
+      loadSummaryTab(activeView, selectedFileId, false);
     }
   }, [activeView, selectedFileId, loadWeekData, loadSummaryTab]);
 
@@ -764,8 +820,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   useEffect(() => {
     const interval = setInterval(() => {
       if (document.hidden) return;
-      if (pendingSyncCount > 0 || isRowActionLoading) return;
-      if (Object.keys(draftCells).length > 0) return;
+      if (pendingSyncCount > 0 || isRowActionLoading || savingSummaryCell) return;
+      if (Object.keys(draftCells).length > 0 || Object.keys(summaryDraftCells).length > 0) return;
 
       if (activeView === 'DIAS_LINEAS') {
         loadWeekData(selectedFileId, true);
@@ -780,7 +836,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     selectedLine,
     pendingSyncCount,
     isRowActionLoading,
+    savingSummaryCell,
     draftCells,
+    summaryDraftCells,
     loadWeekData,
     loadSupervisorSheet,
   ]);
@@ -1347,7 +1405,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     const vals = supervisorSheet.values;
     const bgs = supervisorSheet.backgrounds || [];
 
-    // Mapa auxiliar PO -> Estilo/Color/TS desde captura semanal y tabla Shipping
     const poInfoFromWeek = new Map<string, { estilo: string; color: string; isTS: boolean }>();
     for (const dayKey of DIAS_SEMANA) {
       const dayBlocks = weekData[dayKey];
@@ -1382,8 +1439,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       });
     }
 
-    // Detectar si el bloque REPORTADO tiene columna de ESTILO (como UBL3: W=PO, X=ESTILO, Y=QTY)
-    // o 2 columnas (como CTM, SP1, SP2, BB1, BB2, UBL4: W=PO, X=QTY)
     const headerRow7 = vals[6] || [];
     const colXHeader = String(headerRow7[23] || '').trim().toUpperCase();
     const hasReportedStyleCol = colXHeader.includes('ESTILO');
@@ -1923,7 +1978,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   };
 
   // =========================================================================
-  // IMPRESIÓN NATIVA DIRECTA PARA RG Y RG/DIA
+  // IMPRESIÓN NATIVA DIRECTA PARA RG, RG/DIA E IMPORTE DE META
   // =========================================================================
   const executeNativePrintSummaryTab = () => {
     const nonEmptyRows = filteredSummaryRows.filter((r) =>
@@ -2324,14 +2379,42 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     ? parsedSupervisor.orderRows.length - visibleSupervisorOrders.length
     : 0;
 
-  const filteredSummaryRows = useMemo(() => {
+  // Conserva los índices reales (rIdx) de Google Sheets para editar en la fila exacta
+  const filteredSummaryEntries = useMemo(() => {
     const q = summarySearchTerm.trim().toLowerCase();
-    if (!q) return summaryRows;
-    return summaryRows.filter((rowVals, rIdx) => {
-      if (rIdx < 2) return true;
-      return rowVals.some((cell) => String(cell || '').toLowerCase().includes(q));
-    });
+    return summaryRows
+      .map((rowVals, rIdx) => ({ rowVals, rIdx }))
+      .filter(({ rowVals, rIdx }) => {
+        const hasContent = rowVals.some((cell) => String(cell || '').trim() !== '');
+        if (!hasContent) return false;
+        if (!q || rIdx < 2) return true;
+        return rowVals.some((cell) => String(cell || '').toLowerCase().includes(q));
+      });
   }, [summaryRows, summarySearchTerm]);
+
+  const filteredSummaryRows = useMemo(
+    () => filteredSummaryEntries.map((entry) => entry.rowVals),
+    [filteredSummaryEntries]
+  );
+
+  // Determina qué celdas de IMPORTE DE META son editables (Lunes..Viernes, Unidades Planes, Días, V, Supervisor, PC's Hora, Qty Horas)
+  const isEditableMetaCell = useCallback(
+    (rowVals: string[], rIdx: number, cIdx: number): boolean => {
+      if (activeView !== 'IMPORTE DE META' || isReadOnlyBackup) return false;
+      if (rIdx < 2 || cIdx === 0) return false;
+
+      const label0 = String(rowVals[0] || '').toUpperCase().trim();
+      if (!label0) return false;
+      if (label0.includes('TOTAL') || label0.includes('ENC.') || label0 === 'DEPARTAMENTOS') {
+        return false;
+      }
+
+      // Columnas editables: 1..5 (Lunes-Viernes), 6 (Unidades Planes), 7 (Días), 8 (V), 10 (Supervisor), 11..13 (PC's Hora / Qty Horas)
+      const editableCols = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13];
+      return editableCols.includes(cIdx);
+    },
+    [activeView, isReadOnlyBackup]
+  );
 
   const filteredMatchCaptured = useMemo(() => {
     if (!matchBlock) return [];
@@ -2400,7 +2483,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                   <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold text-amber-300 bg-amber-500/15 px-2 py-0.5 rounded-full border border-amber-500/35">
                     <Lock className="w-3 h-3" /> Backup Solo Lectura
                   </span>
-                ) : pendingSyncCount > 0 || isRowActionLoading ? (
+                ) : pendingSyncCount > 0 || isRowActionLoading || savingSummaryCell ? (
                   <span className="inline-flex items-center gap-1.5 text-[10px] font-mono font-bold text-amber-300 bg-amber-500/15 px-2.5 py-0.5 rounded-full border border-amber-500/35">
                     <RefreshCw className="w-3 h-3 animate-spin" />
                     Guardando{pendingSyncCount > 0 ? ` (${pendingSyncCount})` : ''}...
@@ -2460,7 +2543,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                   loadWeekData(selectedFileId, false);
                   loadSupervisorSheet(selectedLine, selectedFileId, false);
                 } else {
-                  loadSummaryTab(activeView, selectedFileId);
+                  loadSummaryTab(activeView, selectedFileId, false);
                 }
               }}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 font-bold text-xs border border-white/10 transition-all cursor-pointer"
@@ -4256,7 +4339,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         </div>
       )}
 
-      {/* VISTA 2: PESTAÑAS DE RESUMEN (RG, RG/DIA, VALIDACIÓN, ETC.) */}
+      {/* VISTA 2: PESTAÑAS DE RESUMEN (RG, RG/DIA, IMPORTE DE META EDITABLE, VALIDACIÓN, ETC.) */}
       {activeView !== 'DIAS_LINEAS' && (
         <div className="bg-[#12161f] border border-[#00f2fe]/25 rounded-2xl p-4 md:p-5 shadow-lg space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
@@ -4265,12 +4348,19 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 <BarChart3 className="w-4 h-4" />
               </div>
               <div>
-                <h3 className="text-sm font-black uppercase text-amber-300 tracking-wide">
-                  {activeView}
+                <h3 className="text-sm font-black uppercase text-amber-300 tracking-wide flex items-center gap-2">
+                  <span>{activeView}</span>
+                  {activeView === 'IMPORTE DE META' && !isReadOnlyBackup && (
+                    <span className="text-[10px] font-mono font-black px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300">
+                      ✎ Celdas Editables
+                    </span>
+                  )}
                 </h3>
                 <p className="text-[11px] text-gray-400">
-                  {filteredSummaryRows.filter((r) => r.some((c) => String(c || '').trim() !== '')).length}{' '}
-                  filas visibles • Vista nativa lista para impresión
+                  {filteredSummaryEntries.length} filas visibles •{' '}
+                  {activeView === 'IMPORTE DE META' && !isReadOnlyBackup
+                    ? 'Haz clic en cualquier valor de Lunes–Viernes, Unidades Planes, Días, V o Supervisor para editar la meta en vivo'
+                    : 'Vista nativa lista para impresión'}
                 </p>
               </div>
             </div>
@@ -4307,7 +4397,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
               <button
                 type="button"
-                onClick={() => loadSummaryTab(activeView, selectedFileId)}
+                onClick={() => loadSummaryTab(activeView, selectedFileId, false)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 text-xs font-bold border border-white/10 cursor-pointer"
               >
                 <RefreshCw
@@ -4326,20 +4416,26 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 <RefreshCw className="w-4 h-4 animate-spin text-amber-400" />
                 <span>Cargando hoja {activeView}...</span>
               </div>
-            ) : filteredSummaryRows.length > 0 ? (
+            ) : filteredSummaryEntries.length > 0 ? (
               <table className="w-full text-center text-xs border-collapse font-mono">
                 <tbody>
-                  {filteredSummaryRows.map((rowVals, rIdx) => {
-                    const hasContent = rowVals.some((cell) => String(cell || '').trim() !== '');
-                    if (!hasContent) return null;
+                  {filteredSummaryEntries.map(({ rowVals, rIdx }) => {
                     const isTotalRow = rowVals.some((cell) =>
                       String(cell || '').toUpperCase().includes('TOTAL')
                     );
+                    const isDeptSectionHeader =
+                      rIdx >= 2 &&
+                      String(rowVals[0] || '').toUpperCase().includes('ENC.');
+
                     return (
                       <tr
                         key={rIdx}
                         className={`border-b border-white/10 ${
-                          isTotalRow ? 'bg-white/[0.05] font-black' : 'hover:bg-white/5'
+                          isTotalRow
+                            ? 'bg-white/[0.06] font-black'
+                            : isDeptSectionHeader
+                            ? 'bg-[#141b29] font-black text-amber-300'
+                            : 'hover:bg-white/5'
                         }`}
                       >
                         {rowVals.map((cellVal, cIdx) => {
@@ -4347,21 +4443,61 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                           const isGreen = bg === '#00ff00' || bg === '#d4edda' || bg === '#b7e1cd';
                           const isRed = bg === '#ff0000' || bg === '#f8d7da' || bg === '#f4cccc';
                           const isBlueHeader = bg === '#1155cc' || bg === '#1c4587' || rIdx < 2;
+                          const canEdit = isEditableMetaCell(rowVals, rIdx, cIdx);
+                          const cellDraftKey = `${rIdx}_${cIdx}`;
+                          const displayValue =
+                            summaryDraftCells[cellDraftKey] !== undefined
+                              ? summaryDraftCells[cellDraftKey]
+                              : cellVal;
+                          const isSupervisorCol = activeView === 'IMPORTE DE META' && cIdx === 10;
 
                           return (
                             <td
                               key={cIdx}
-                              className={`py-2 px-2.5 border-r border-white/5 whitespace-nowrap ${
+                              className={`py-1.5 px-2 border-r border-white/5 whitespace-nowrap ${
                                 isBlueHeader
-                                  ? 'bg-[#161c28] text-[#00f2fe] font-black uppercase text-[10px]'
+                                  ? 'bg-[#161c28] text-[#00f2fe] font-black uppercase text-[10px] py-2'
                                   : isGreen
                                   ? 'bg-emerald-500/20 text-emerald-300 font-bold'
                                   : isRed
                                   ? 'bg-rose-500/20 text-rose-300 font-bold'
+                                  : activeView === 'IMPORTE DE META' && cIdx === 9 && !isTotalRow
+                                  ? 'text-amber-300 font-black'
                                   : 'text-gray-200'
                               }`}
                             >
-                              {cellVal}
+                              {canEdit ? (
+                                <input
+                                  type="text"
+                                  value={displayValue}
+                                  onChange={(e) =>
+                                    setSummaryDraftCells((prev) => ({
+                                      ...prev,
+                                      [cellDraftKey]: e.target.value,
+                                    }))
+                                  }
+                                  onBlur={(e) => {
+                                    const val = e.target.value;
+                                    setSummaryDraftCells((prev) => {
+                                      const next = { ...prev };
+                                      delete next[cellDraftKey];
+                                      return next;
+                                    });
+                                    commitSummaryCellChange(rIdx, cIdx, val);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      (e.target as HTMLInputElement).blur();
+                                    }
+                                  }}
+                                  className={`${
+                                    isSupervisorCol ? 'w-36 text-left px-2' : 'w-16 text-center px-1'
+                                  } py-0.5 rounded bg-[#12161f]/90 border border-white/10 hover:border-[#00f2fe]/50 focus:border-[#00f2fe] focus:bg-[#0b0e14] text-white font-mono text-xs font-bold outline-none transition-colors`}
+                                />
+                              ) : (
+                                cellVal
+                              )}
                             </td>
                           );
                         })}
