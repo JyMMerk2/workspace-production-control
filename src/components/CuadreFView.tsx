@@ -147,6 +147,8 @@ interface ModuleMismatchAlertF {
 interface SupervisorSheetDataF {
   sheetName: string;
   faltaAlmacen?: number;
+  faltaAlmacenC1?: number;
+  faltaAlmacenC2?: number;
   values: string[][];
   backgrounds: string[][];
   fontColors: string[][];
@@ -154,9 +156,24 @@ interface SupervisorSheetDataF {
   merged: { row: number; col: number; numRows: number; numCols: number }[];
 }
 
+interface SupervisorSubRowF {
+  id: string;
+  lineKey?: LineaCuadreF;
+  supervisorName: string;
+  moduleLabel: string;
+  isSubMetric?: boolean;
+  isSubTotal?: boolean;
+  isGrandTotal?: boolean;
+  dayPairs: { sup: number; ns: number }[];
+  meta: number;
+  prodTotalSup: number;
+  prodTotalNs: number;
+  diferencia: number;
+  faltaAlmacen: number;
+}
+
 interface ParsedSupervisorOrderRowF {
   id: string;
-  sheetRowIndex: number;
   orderNo: string;
   shippingPo: string;
   shippingQty: string;
@@ -171,19 +188,17 @@ interface ParsedSupervisorOrderRowF {
 }
 
 interface ParsedSupervisorViewF {
+  isDualC1C2: boolean;
   title: string;
   subtitle: string;
   semana: string;
   dayHeaders: { day: string; date: string }[];
-  supervisorName: string;
-  moduleNumber: string;
-  supervisorDayPairs: { sup: number; ns: number }[];
-  totalsRow: { sup: number; ns: number }[];
-  prodTotalSup: number;
-  prodTotalNs: number;
-  diferencia: number;
-  kpiBanner: string;
-  orderRows: ParsedSupervisorOrderRowF[];
+  summaryRows: SupervisorSubRowF[];
+  singleOrders: ParsedSupervisorOrderRowF[];
+  c1Title: string;
+  c1Orders: ParsedSupervisorOrderRowF[];
+  c2Title: string;
+  c2Orders: ParsedSupervisorOrderRowF[];
 }
 
 interface CuadreFViewProps {
@@ -311,18 +326,16 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
   const linesData = useMemo(() => weekData[selectedDay] || {}, [weekData, selectedDay]);
 
+  const supervisorTabName = SUPERVISOR_TAB_BY_LINE_F[selectedLine];
   const screenshotKey = useMemo(
-    () => `${SCREENSHOT_STORAGE_PREFIX_F}${selectedFileId || 'active'}_${selectedLine}`,
-    [selectedFileId, selectedLine]
+    () => `${SCREENSHOT_STORAGE_PREFIX_F}${selectedFileId || 'active'}_${supervisorTabName}`,
+    [selectedFileId, supervisorTabName]
   );
 
-  const almacenKey = useMemo(
-    () => `${ALMACEN_STORAGE_PREFIX_F}${selectedFileId || 'active'}_${selectedLine}`,
-    [selectedFileId, selectedLine]
+  const getAlmacenKeyForLine = useCallback(
+    (line: LineaCuadreF) => `${ALMACEN_STORAGE_PREFIX_F}${selectedFileId || 'active'}_${line}`,
+    [selectedFileId]
   );
-
-  const activeFaltaAlmacenStr = faltaAlmacenByLine[almacenKey] ?? '';
-  const activeFaltaAlmacenNum = parseFloat(activeFaltaAlmacenStr) || 0;
 
   useEffect(() => {
     try {
@@ -330,21 +343,27 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       if (saved) {
         setPastedScreenshots((prev) => ({ ...prev, [screenshotKey]: saved }));
       }
-      const savedAlmacen = localStorage.getItem(almacenKey);
-      if (savedAlmacen !== null) {
-        setFaltaAlmacenByLine((prev) => ({ ...prev, [almacenKey]: savedAlmacen }));
+      const nextAlmacen: Record<string, string> = {};
+      LINEAS_CUADRE_F.forEach((l) => {
+        const k = getAlmacenKeyForLine(l);
+        const v = localStorage.getItem(k);
+        if (v !== null) nextAlmacen[k] = v;
+      });
+      if (Object.keys(nextAlmacen).length > 0) {
+        setFaltaAlmacenByLine((prev) => ({ ...prev, ...nextAlmacen }));
       }
     } catch {
       // Ignorar
     }
-  }, [screenshotKey, almacenKey]);
+  }, [screenshotKey, getAlmacenKeyForLine]);
 
-  const commitFaltaAlmacen = useCallback(
-    async (rawVal: string) => {
+  const commitFaltaAlmacenForLine = useCallback(
+    async (targetLine: LineaCuadreF, rawVal: string) => {
       const clean = rawVal.trim();
-      setFaltaAlmacenByLine((prev) => ({ ...prev, [almacenKey]: clean }));
+      const k = getAlmacenKeyForLine(targetLine);
+      setFaltaAlmacenByLine((prev) => ({ ...prev, [k]: clean }));
       try {
-        localStorage.setItem(almacenKey, clean);
+        localStorage.setItem(k, clean);
       } catch {
         // Ignorar
       }
@@ -353,14 +372,14 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         await callCuadreFGAS({
           action: 'UPDATE_SUPERVISOR_ALMACEN',
           fileId: selectedFileId,
-          line: selectedLine,
+          line: targetLine,
           value: clean === '' ? '0' : clean,
         });
       } catch {
         // Silencioso
       }
     },
-    [almacenKey, isReadOnlyBackup, selectedFileId, selectedLine]
+    [getAlmacenKeyForLine, isReadOnlyBackup, selectedFileId]
   );
 
   const saveScreenshotDataUrl = useCallback(
@@ -404,7 +423,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             saveScreenshotDataUrl(ev.target.result);
             setNotification({
               type: 'success',
-              text: `Captura pegada en la Hoja del Supervisor (${SUPERVISOR_TAB_BY_LINE_F[selectedLine]}).`,
+              text: `Captura pegada en la Hoja del Supervisor (${supervisorTabName}).`,
             });
           }
         };
@@ -484,22 +503,32 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           setSupervisorSheet({
             sheetName: res.sheetName || SUPERVISOR_TAB_BY_LINE_F[line],
             faltaAlmacen: Number(res.faltaAlmacen) || 0,
+            faltaAlmacenC1: Number(res.faltaAlmacenC1) || 0,
+            faltaAlmacenC2: Number(res.faltaAlmacenC2) || 0,
             values: res.values || [],
             backgrounds: res.backgrounds || [],
             fontColors: res.fontColors || [],
             fontWeights: res.fontWeights || [],
             merged: res.merged || [],
           });
-          if (res.faltaAlmacen !== undefined) {
-            const key = `${ALMACEN_STORAGE_PREFIX_F}${fileId || 'active'}_${line}`;
-            setFaltaAlmacenByLine((prev) => {
-              if (prev[key] !== undefined && prev[key] !== '') return prev;
-              return {
-                ...prev,
-                [key]: res.faltaAlmacen ? String(res.faltaAlmacen) : '',
-              };
-            });
-          }
+
+          setFaltaAlmacenByLine((prev) => {
+            const next = { ...prev };
+            if (res.faltaAlmacenC1 !== undefined) {
+              const k1 = `${ALMACEN_STORAGE_PREFIX_F}${fileId || 'active'}_CELDA 1`;
+              if (!next[k1]) next[k1] = res.faltaAlmacenC1 ? String(res.faltaAlmacenC1) : '';
+            }
+            if (res.faltaAlmacenC2 !== undefined) {
+              const k2 = `${ALMACEN_STORAGE_PREFIX_F}${fileId || 'active'}_CELDA 2`;
+              if (!next[k2]) next[k2] = res.faltaAlmacenC2 ? String(res.faltaAlmacenC2) : '';
+            }
+            if (res.faltaAlmacen !== undefined) {
+              const k = `${ALMACEN_STORAGE_PREFIX_F}${fileId || 'active'}_${line}`;
+              if (!next[k]) next[k] = res.faltaAlmacen ? String(res.faltaAlmacen) : '';
+            }
+            return next;
+          });
+
           if (!silent) setHiddenOrderIds({});
         } else if (!silent) {
           setSupervisorSheet(null);
@@ -972,14 +1001,17 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   };
 
   // =========================================================================
-  // PARSEO NATIVO DE LA HOJA DEL SUPERVISOR (C1 y C2, C3, C4, P1, P2, H)
+  // PARSEO NATIVO DE LA HOJA DEL SUPERVISOR (INCLUYE C1 y C2 COMPLETA)
   // =========================================================================
   const parsedSupervisor = useMemo<ParsedSupervisorViewF | null>(() => {
     if (!supervisorSheet || !supervisorSheet.values || supervisorSheet.values.length < 18) {
       return null;
     }
     const vals = supervisorSheet.values;
-    const title = (vals[1]?.[0] || supervisorSheet.sheetName || selectedLine).trim();
+    const isDualC1C2 = selectedLine === 'CELDA 1' || selectedLine === 'CELDA 2';
+    const title = isDualC1C2
+      ? 'CELDA 1 / CELDA 2'
+      : (vals[1]?.[0] || supervisorSheet.sheetName || selectedLine).trim();
     const subtitle = (vals[3]?.[0] || 'REPORTE POR SEMANA DE PRODUCCIÓN').trim();
     const semana = (vals[4]?.[0] || '').trim();
 
@@ -990,29 +1022,26 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       date: (vals[6]?.[colIdx] || '').trim(),
     }));
 
-    const supRow = vals[9] || [];
-    const supervisorName = (supRow[0] || '').trim();
-    const moduleNumber = (supRow[1] || '').trim();
-
-    // Si estamos en CELDA 1 o CELDA 2, ambos alimentan la pestaña 'C1 y C2'
-    const linesToAggregate: LineaCuadreF[] =
-      selectedLine === 'CELDA 1' || selectedLine === 'CELDA 2'
-        ? ['CELDA 1', 'CELDA 2']
-        : [selectedLine];
-
     const liveReportedByContract = new Map<string, number>();
-    const liveDaySums = DIAS_SEMANA.map((dayKey) => {
-      let supSum = 0;
-      let nsRealSum = 0;
-      let hasAnyData = false;
-
-      for (const targetL of linesToAggregate) {
+    const calcLineMetrics = (targetL: LineaCuadreF) => {
+      return DIAS_SEMANA.map((dayKey) => {
         const blk = weekData[dayKey]?.[targetL];
-        if (!blk) continue;
-        hasAnyData = true;
+        if (!blk) {
+          return { sup: 0, ns: 0, rev: 0, fbRev: 0, falditas: 0, hasData: false };
+        }
+        let supSum = 0;
+        let nsRealSum = 0;
+        let revSum = 0;
+        let fbRevSum = 0;
+        let falditasSum = 0;
+
         for (const r of blk.rows) {
           const ordenKey = `${dayKey}_${targetL}_${r.rowNumber}_orden`;
           const repKey = `${dayKey}_${targetL}_${r.rowNumber}_reportado`;
+          const revKey = `${dayKey}_${targetL}_${r.rowNumber}_rev`;
+          const fbRevKey = `${dayKey}_${targetL}_${r.rowNumber}_fbRev`;
+          const falditasKey = `${dayKey}_${targetL}_${r.rowNumber}_falditas`;
+
           const effOrden = (
             draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
           )
@@ -1023,9 +1052,25 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
               ? parseFloat(draftCells[repKey]) || 0
               : Number(r.reportado) || 0;
           const effCap = Number(r.capturado) || 0;
+          const effRev =
+            draftCells[revKey] !== undefined
+              ? parseFloat(draftCells[revKey]) || 0
+              : Number(r.rev) || 0;
+          const effFbRev =
+            draftCells[fbRevKey] !== undefined
+              ? parseFloat(draftCells[fbRevKey]) || 0
+              : Number(r.fbRev) || 0;
+          const effFalditas =
+            draftCells[falditasKey] !== undefined
+              ? parseFloat(draftCells[falditasKey]) || 0
+              : Number(r.falditas) || 0;
 
           supSum += effRep;
           nsRealSum += effCap;
+          revSum += effRev;
+          fbRevSum += effFbRev;
+          falditasSum += effFalditas;
+
           if (effOrden) {
             liveReportedByContract.set(
               effOrden,
@@ -1033,134 +1078,436 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             );
           }
         }
-      }
-      return {
-        sup: supSum,
-        ns: nsRealSum,
-        hasData: hasAnyData,
-      };
-    });
+        return {
+          sup: supSum,
+          ns: nsRealSum,
+          rev: revSum,
+          fbRev: fbRevSum,
+          falditas: falditasSum,
+          hasData: true,
+        };
+      });
+    };
 
-    const supervisorDayPairs = dayColStarts.map((colIdx, idx) => {
-      const sheetSup = parseFloat(String(supRow[colIdx] || '0').replace(/,/g, '')) || 0;
-      const sheetNs = parseFloat(String(supRow[colIdx + 1] || '0').replace(/,/g, '')) || 0;
-      const live = liveDaySums[idx];
-      return {
-        sup: live && live.hasData ? live.sup : sheetSup,
-        ns: live && live.hasData ? live.ns : sheetNs,
-      };
-    });
+    const summaryRowsList: SupervisorSubRowF[] = [];
 
-    const totRow = vals[10] || [];
-    const totalsRow = dayColStarts.map((colIdx, idx) => {
-      const sheetSup = parseFloat(String(totRow[colIdx] || '0').replace(/,/g, '')) || 0;
-      const sheetNs = parseFloat(String(totRow[colIdx + 1] || '0').replace(/,/g, '')) || 0;
-      const live = liveDaySums[idx];
-      return {
-        sup: live && live.hasData ? live.sup : sheetSup,
-        ns: live && live.hasData ? live.ns : sheetNs,
-      };
-    });
+    if (isDualC1C2) {
+      const c1Days = calcLineMetrics('CELDA 1');
+      const c2Days = calcLineMetrics('CELDA 2');
 
-    const prodTotalSup = supervisorDayPairs.reduce((acc, d) => acc + d.sup, 0);
-    const prodTotalNsBase = supervisorDayPairs.reduce((acc, d) => acc + d.ns, 0);
-    const prodTotalNs = prodTotalNsBase + activeFaltaAlmacenNum;
-    const diferencia = prodTotalNs - prodTotalSup;
+      const almacenC1 =
+        parseFloat(faltaAlmacenByLine[getAlmacenKeyForLine('CELDA 1')] || '0') || 0;
+      const almacenC2 =
+        parseFloat(faltaAlmacenByLine[getAlmacenKeyForLine('CELDA 2')] || '0') || 0;
 
-    const kpiBanner = (vals[13]?.[0] || '').trim();
+      const r9 = vals[8] || [];
+      const r10 = vals[9] || [];
+      const r11 = vals[10] || [];
+      const r13 = vals[12] || [];
+      const r14 = vals[13] || [];
 
-    const orderRows: ParsedSupervisorOrderRowF[] = [];
-    for (let r = 16; r < vals.length; r++) {
-      const row = vals[r] || [];
-      const orderNo = (row[0] || '').trim();
-      const shippingPo = (row[1] || '').trim();
-      const shippingQty = (row[2] || '').trim();
-      const shippingStyle = (row[3] || '').trim();
-      const shippingColor = (row[4] || '').trim();
-      const contrato = (row[6] || '').trim();
-      const reportadoSheet = (row[7] || '').trim();
-      const ed = (row[8] || '').trim();
-      const pcRawSheet = (row[9] || '').trim();
+      const supNameC1 = (r9[0] || 'ELVIS').trim();
+      const supNameC2 = (r13[0] || supNameC1).trim();
 
-      if (!shippingPo && !contrato && !shippingStyle) continue;
+      const metaC1 = parseFloat(String(r9[14] || '1705').replace(/,/g, '')) || 0;
+      const metaC2 = parseFloat(String(r13[14] || '780').replace(/,/g, '')) || 0;
 
-      const contractUpper = contrato.toUpperCase();
-      const qtyNum = parseFloat(shippingQty.replace(/,/g, '')) || 0;
-      const edNum = parseFloat(ed.replace(/,/g, '')) || 0;
+      // Fila CELDA 1 - APPAREL
+      const c1Pairs = dayColStarts.map((colIdx, idx) => {
+        const live = c1Days[idx];
+        return {
+          sup: live.hasData ? live.sup : parseFloat(String(r9[colIdx] || '0')) || 0,
+          ns: live.hasData ? live.ns : parseFloat(String(r9[colIdx + 1] || '0')) || 0,
+        };
+      });
+      const c1TotSup = c1Pairs.reduce((a, b) => a + b.sup, 0);
+      const c1TotNs = c1Pairs.reduce((a, b) => a + b.ns, 0) + almacenC1;
 
-      const hasWeekLoaded = Object.keys(weekData).length > 0;
-      const liveRepNum = liveReportedByContract.get(contractUpper) || 0;
-      const effectiveRepStr = hasWeekLoaded
-        ? String(liveRepNum)
-        : reportadoSheet || '0';
+      summaryRowsList.push({
+        id: 'c1_main',
+        lineKey: 'CELDA 1',
+        supervisorName: supNameC1,
+        moduleLabel: (r9[1] || 'CELDA 1 - APPAREL').trim(),
+        dayPairs: c1Pairs,
+        meta: metaC1,
+        prodTotalSup: c1TotSup,
+        prodTotalNs: c1TotNs,
+        diferencia: c1TotNs - c1TotSup,
+        faltaAlmacen: almacenC1,
+      });
 
-      let effectivePcNum = parseFloat(pcRawSheet.replace(/,/g, ''));
-      if (hasWeekLoaded && qtyNum > 0) {
-        effectivePcNum = Math.max(0, qtyNum - liveRepNum - edNum);
-      }
-      const effectivePcStr = Number.isNaN(effectivePcNum)
-        ? pcRawSheet
-        : String(effectivePcNum);
-      const isPcZero =
-        effectivePcStr !== '' && !Number.isNaN(effectivePcNum) && effectivePcNum === 0;
+      // Fila REVERSIBLE
+      const revPairs = dayColStarts.map((colIdx, idx) => {
+        const live = c1Days[idx];
+        return {
+          sup: live.hasData ? live.rev : parseFloat(String(r10[colIdx] || '0')) || 0,
+          ns: parseFloat(String(r10[colIdx + 1] || '0')) || 0,
+        };
+      });
+      const revTotSup = revPairs.reduce((a, b) => a + b.sup, 0);
+      summaryRowsList.push({
+        id: 'c1_rev',
+        supervisorName: '',
+        moduleLabel: 'REVERSIBLE',
+        isSubMetric: true,
+        dayPairs: revPairs,
+        meta: 0,
+        prodTotalSup: revTotSup,
+        prodTotalNs: 0,
+        diferencia: 0,
+        faltaAlmacen: 0,
+      });
 
-      orderRows.push({
-        id: `${r}_${shippingPo}_${contrato}`,
-        sheetRowIndex: r + 1,
-        orderNo,
-        shippingPo,
-        shippingQty,
-        shippingStyle,
-        shippingColor,
-        contrato,
-        reportado: effectiveRepStr,
-        ed,
-        pcRaw: effectivePcStr,
-        pcNum: Number.isNaN(effectivePcNum) ? 0 : effectivePcNum,
-        isPcZero,
+      // Fila FB. REV.
+      const fbRevPairs = dayColStarts.map((colIdx, idx) => {
+        const live = c1Days[idx];
+        return {
+          sup: live.hasData ? live.fbRev : parseFloat(String(r11[colIdx] || '0')) || 0,
+          ns: parseFloat(String(r11[colIdx + 1] || '0')) || 0,
+        };
+      });
+      const fbRevTotSup = fbRevPairs.reduce((a, b) => a + b.sup, 0);
+      summaryRowsList.push({
+        id: 'c1_fbrev',
+        supervisorName: '',
+        moduleLabel: 'FB. REV.',
+        isSubMetric: true,
+        dayPairs: fbRevPairs,
+        meta: 0,
+        prodTotalSup: fbRevTotSup,
+        prodTotalNs: 0,
+        diferencia: 0,
+        faltaAlmacen: 0,
+      });
+
+      // Subtotal CELDA 1
+      summaryRowsList.push({
+        id: 'c1_subtotal',
+        supervisorName: '',
+        moduleLabel: 'TOTAL CELDA 1',
+        isSubTotal: true,
+        dayPairs: c1Pairs,
+        meta: metaC1,
+        prodTotalSup: c1TotSup,
+        prodTotalNs: c1TotNs,
+        diferencia: c1TotNs - c1TotSup,
+        faltaAlmacen: almacenC1,
+      });
+
+      // Fila CELDA 2 - APPAREL
+      const c2Pairs = dayColStarts.map((colIdx, idx) => {
+        const live = c2Days[idx];
+        return {
+          sup: live.hasData ? live.sup : parseFloat(String(r13[colIdx] || '0')) || 0,
+          ns: live.hasData ? live.ns : parseFloat(String(r13[colIdx + 1] || '0')) || 0,
+        };
+      });
+      const c2TotSup = c2Pairs.reduce((a, b) => a + b.sup, 0);
+      const c2TotNs = c2Pairs.reduce((a, b) => a + b.ns, 0) + almacenC2;
+
+      summaryRowsList.push({
+        id: 'c2_main',
+        lineKey: 'CELDA 2',
+        supervisorName: supNameC2,
+        moduleLabel: (r13[1] || 'CELDA 2 - APPAREL').trim(),
+        dayPairs: c2Pairs,
+        meta: metaC2,
+        prodTotalSup: c2TotSup,
+        prodTotalNs: c2TotNs,
+        diferencia: c2TotNs - c2TotSup,
+        faltaAlmacen: almacenC2,
+      });
+
+      // Fila FALDITAS
+      const faldPairs = dayColStarts.map((colIdx, idx) => {
+        const live = c2Days[idx];
+        return {
+          sup: live.hasData ? live.falditas : parseFloat(String(r14[colIdx] || '0')) || 0,
+          ns: parseFloat(String(r14[colIdx + 1] || '0')) || 0,
+        };
+      });
+      const faldTotSup = faldPairs.reduce((a, b) => a + b.sup, 0);
+      summaryRowsList.push({
+        id: 'c2_falditas',
+        supervisorName: '',
+        moduleLabel: 'FALDITAS',
+        isSubMetric: true,
+        dayPairs: faldPairs,
+        meta: 0,
+        prodTotalSup: faldTotSup,
+        prodTotalNs: 0,
+        diferencia: 0,
+        faltaAlmacen: 0,
+      });
+
+      // Subtotal CELDA 2
+      summaryRowsList.push({
+        id: 'c2_subtotal',
+        supervisorName: '',
+        moduleLabel: 'TOTAL CELDA 2',
+        isSubTotal: true,
+        dayPairs: c2Pairs,
+        meta: metaC2,
+        prodTotalSup: c2TotSup,
+        prodTotalNs: c2TotNs,
+        diferencia: c2TotNs - c2TotSup,
+        faltaAlmacen: almacenC2,
+      });
+
+      // TOTAL GENERAL (C1 + C2)
+      const grandPairs = dayColStarts.map((_, idx) => ({
+        sup: c1Pairs[idx].sup + c2Pairs[idx].sup,
+        ns: c1Pairs[idx].ns + c2Pairs[idx].ns,
+      }));
+      const grandSup = c1TotSup + c2TotSup;
+      const grandNs = c1TotNs + c2TotNs;
+      summaryRowsList.push({
+        id: 'c1c2_grand_total',
+        supervisorName: 'TOTAL',
+        moduleLabel: 'C1 + C2',
+        isGrandTotal: true,
+        dayPairs: grandPairs,
+        meta: metaC1 + metaC2,
+        prodTotalSup: grandSup,
+        prodTotalNs: grandNs,
+        diferencia: grandNs - grandSup,
+        faltaAlmacen: almacenC1 + almacenC2,
+      });
+    } else {
+      // Hojas individuales: C3, C4, P1, P2, H
+      const lineDays = calcLineMetrics(selectedLine);
+      const almacenSingle =
+        parseFloat(faltaAlmacenByLine[getAlmacenKeyForLine(selectedLine)] || '0') || 0;
+      const supRow = vals[9] || [];
+      const supName = (supRow[0] || '').trim();
+      const modNum = (supRow[1] || selectedLine).trim();
+      const metaVal = parseFloat(String(supRow[14] || '0').replace(/,/g, '')) || 0;
+
+      const pairs = dayColStarts.map((colIdx, idx) => {
+        const live = lineDays[idx];
+        return {
+          sup: live.hasData ? live.sup : parseFloat(String(supRow[colIdx] || '0')) || 0,
+          ns: live.hasData ? live.ns : parseFloat(String(supRow[colIdx + 1] || '0')) || 0,
+        };
+      });
+      const totSup = pairs.reduce((a, b) => a + b.sup, 0);
+      const totNs = pairs.reduce((a, b) => a + b.ns, 0) + almacenSingle;
+
+      summaryRowsList.push({
+        id: 'single_main',
+        lineKey: selectedLine,
+        supervisorName: supName,
+        moduleLabel: modNum,
+        dayPairs: pairs,
+        meta: metaVal,
+        prodTotalSup: totSup,
+        prodTotalNs: totNs,
+        diferencia: totNs - totSup,
+        faltaAlmacen: almacenSingle,
+      });
+
+      summaryRowsList.push({
+        id: 'single_total',
+        supervisorName: 'TOTAL',
+        moduleLabel: modNum,
+        isGrandTotal: true,
+        dayPairs: pairs,
+        meta: metaVal,
+        prodTotalSup: totSup,
+        prodTotalNs: totNs,
+        diferencia: totNs - totSup,
+        faltaAlmacen: almacenSingle,
       });
     }
 
+    // Parseo de tablas de órdenes comparativas
+    const c1OrdersList: ParsedSupervisorOrderRowF[] = [];
+    const c2OrdersList: ParsedSupervisorOrderRowF[] = [];
+    const singleOrdersList: ParsedSupervisorOrderRowF[] = [];
+    const hasWeekLoaded = Object.keys(weekData).length > 0;
+
+    if (isDualC1C2) {
+      // En C1 y C2:
+      // Tabla izquierda (Cols A..E -> índices 0..4): Orders, CONTRATO., REPORTADO, ED, PC
+      // Tabla derecha (Cols G..K -> índices 6..10): Orders, CONTRATO., REPORTADO, ED, PC
+      for (let r = 19; r < vals.length; r++) {
+        const row = vals[r] || [];
+
+        // Izquierda: FULL DYE CELDA 1
+        const c1Ord = (row[0] || '').trim();
+        const c1Cont = (row[1] || '').trim();
+        const c1RepSheet = (row[2] || '').trim();
+        const c1Ed = (row[3] || '').trim();
+        const c1PcSheet = (row[4] || '').trim();
+
+        if (c1Cont && c1Cont.toUpperCase() !== 'CONTRATO.') {
+          const liveRep = liveReportedByContract.get(c1Cont.toUpperCase()) || 0;
+          const repStr = hasWeekLoaded ? String(liveRep) : c1RepSheet || '0';
+          const pcNum = parseFloat(c1PcSheet.replace(/,/g, ''));
+          const isZero = c1PcSheet !== '' && !Number.isNaN(pcNum) && pcNum === 0;
+          c1OrdersList.push({
+            id: `c1_${r}_${c1Cont}`,
+            orderNo: c1Ord,
+            shippingPo: '',
+            shippingQty: '',
+            shippingStyle: '',
+            shippingColor: '',
+            contrato: c1Cont,
+            reportado: repStr,
+            ed: c1Ed,
+            pcRaw: c1PcSheet,
+            pcNum: Number.isNaN(pcNum) ? 0 : pcNum,
+            isPcZero: isZero,
+          });
+        }
+
+        // Derecha: FULL DYE CELDA 2
+        const c2Ord = (row[6] || '').trim();
+        const c2Cont = (row[7] || '').trim();
+        const c2RepSheet = (row[8] || '').trim();
+        const c2Ed = (row[9] || '').trim();
+        const c2PcSheet = (row[10] || '').trim();
+
+        if (c2Cont && c2Cont.toUpperCase() !== 'CONTRATO.') {
+          const liveRep = liveReportedByContract.get(c2Cont.toUpperCase()) || 0;
+          const repStr = hasWeekLoaded ? String(liveRep) : c2RepSheet || '0';
+          const pcNum = parseFloat(c2PcSheet.replace(/,/g, ''));
+          const isZero = c2PcSheet !== '' && !Number.isNaN(pcNum) && pcNum === 0;
+          c2OrdersList.push({
+            id: `c2_${r}_${c2Cont}`,
+            orderNo: c2Ord,
+            shippingPo: '',
+            shippingQty: '',
+            shippingStyle: '',
+            shippingColor: '',
+            contrato: c2Cont,
+            reportado: repStr,
+            ed: c2Ed,
+            pcRaw: c2PcSheet,
+            pcNum: Number.isNaN(pcNum) ? 0 : pcNum,
+            isPcZero: isZero,
+          });
+        }
+      }
+    } else {
+      for (let r = 16; r < vals.length; r++) {
+        const row = vals[r] || [];
+        const orderNo = (row[0] || '').trim();
+        const shippingPo = (row[1] || '').trim();
+        const shippingQty = (row[2] || '').trim();
+        const shippingStyle = (row[3] || '').trim();
+        const shippingColor = (row[4] || '').trim();
+        const contrato = (row[6] || '').trim();
+        const reportadoSheet = (row[7] || '').trim();
+        const ed = (row[8] || '').trim();
+        const pcRawSheet = (row[9] || '').trim();
+
+        if (!shippingPo && !contrato && !shippingStyle) continue;
+        if (contrato.toUpperCase() === 'CONTRATO.') continue;
+
+        const contractUpper = contrato.toUpperCase();
+        const qtyNum = parseFloat(shippingQty.replace(/,/g, '')) || 0;
+        const edNum = parseFloat(ed.replace(/,/g, '')) || 0;
+        const liveRepNum = liveReportedByContract.get(contractUpper) || 0;
+        const effectiveRepStr = hasWeekLoaded ? String(liveRepNum) : reportadoSheet || '0';
+
+        let effectivePcNum = parseFloat(pcRawSheet.replace(/,/g, ''));
+        if (hasWeekLoaded && qtyNum > 0) {
+          effectivePcNum = Math.max(0, qtyNum - liveRepNum - edNum);
+        }
+        const effectivePcStr = Number.isNaN(effectivePcNum)
+          ? pcRawSheet
+          : String(effectivePcNum);
+        const isPcZero =
+          effectivePcStr !== '' && !Number.isNaN(effectivePcNum) && effectivePcNum === 0;
+
+        singleOrdersList.push({
+          id: `s_${r}_${shippingPo}_${contrato}`,
+          orderNo,
+          shippingPo,
+          shippingQty,
+          shippingStyle,
+          shippingColor,
+          contrato,
+          reportado: effectiveRepStr,
+          ed,
+          pcRaw: effectivePcStr,
+          pcNum: Number.isNaN(effectivePcNum) ? 0 : effectivePcNum,
+          isPcZero,
+        });
+      }
+    }
+
     return {
+      isDualC1C2,
       title,
       subtitle,
       semana,
       dayHeaders,
-      supervisorName,
-      moduleNumber,
-      supervisorDayPairs,
-      totalsRow,
-      prodTotalSup,
-      prodTotalNs,
-      diferencia,
-      kpiBanner,
-      orderRows,
+      summaryRows: summaryRowsList,
+      singleOrders: singleOrdersList,
+      c1Title: (vals[17]?.[1] || 'FULL DYE CELDA 1').trim(),
+      c1Orders: c1OrdersList,
+      c2Title: (vals[17]?.[7] || 'FULL DYE CELDA 2').trim(),
+      c2Orders: c2OrdersList,
     };
-  }, [supervisorSheet, selectedLine, weekData, draftCells, activeFaltaAlmacenNum]);
+  }, [supervisorSheet, selectedLine, weekData, draftCells, faltaAlmacenByLine, getAlmacenKeyForLine]);
 
-  const visibleSupervisorOrders = useMemo(() => {
+  const visibleC1Orders = useMemo(() => {
     if (!parsedSupervisor) return [];
-    return parsedSupervisor.orderRows.filter((row) => {
-      if (hideZeroPcRows && row.isPcZero) return false;
-      if (hiddenOrderIds[row.id]) return false;
+    return parsedSupervisor.c1Orders.filter((r) => {
+      if (hideZeroPcRows && r.isPcZero) return false;
+      if (hiddenOrderIds[r.id]) return false;
       return true;
     });
   }, [parsedSupervisor, hideZeroPcRows, hiddenOrderIds]);
 
-  const zeroPcCount = useMemo(() => {
-    if (!parsedSupervisor) return 0;
-    return parsedSupervisor.orderRows.filter((r) => r.isPcZero).length;
-  }, [parsedSupervisor]);
+  const visibleC2Orders = useMemo(() => {
+    if (!parsedSupervisor) return [];
+    return parsedSupervisor.c2Orders.filter((r) => {
+      if (hideZeroPcRows && r.isPcZero) return false;
+      if (hiddenOrderIds[r.id]) return false;
+      return true;
+    });
+  }, [parsedSupervisor, hideZeroPcRows, hiddenOrderIds]);
+
+  const visibleSingleOrders = useMemo(() => {
+    if (!parsedSupervisor) return [];
+    return parsedSupervisor.singleOrders.filter((r) => {
+      if (hideZeroPcRows && r.isPcZero) return false;
+      if (hiddenOrderIds[r.id]) return false;
+      return true;
+    });
+  }, [parsedSupervisor, hideZeroPcRows, hiddenOrderIds]);
+
+  const totalOrdersCount = parsedSupervisor
+    ? parsedSupervisor.isDualC1C2
+      ? parsedSupervisor.c1Orders.length + parsedSupervisor.c2Orders.length
+      : parsedSupervisor.singleOrders.length
+    : 0;
+
+  const visibleOrdersCount = parsedSupervisor
+    ? parsedSupervisor.isDualC1C2
+      ? visibleC1Orders.length + visibleC2Orders.length
+      : visibleSingleOrders.length
+    : 0;
+
+  const zeroPcCount = parsedSupervisor
+    ? parsedSupervisor.isDualC1C2
+      ? parsedSupervisor.c1Orders.filter((r) => r.isPcZero).length +
+        parsedSupervisor.c2Orders.filter((r) => r.isPcZero).length
+      : parsedSupervisor.singleOrders.filter((r) => r.isPcZero).length
+    : 0;
 
   const activeScreenshotUrl = pastedScreenshots[screenshotKey] || '';
 
+  // =========================================================================
+  // IMPRESIÓN NATIVA DIRECTA (INCLUYE CELDA 1 Y CELDA 2 LADO A LADO)
+  // =========================================================================
   const executeNativePrintSupervisor = (mode: 'filtered' | 'all') => {
     setIsPrintModalOpen(false);
     if (!parsedSupervisor) return;
 
-    const rowsToPrint =
-      mode === 'filtered' ? visibleSupervisorOrders : parsedSupervisor.orderRows;
-    const lineTitle = parsedSupervisor.title || SUPERVISOR_TAB_BY_LINE_F[selectedLine];
     const nowFormatted = new Date().toLocaleString('es-DO', {
       day: '2-digit',
       month: 'short',
@@ -1169,7 +1516,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       minute: '2-digit',
     });
 
-    const printWin = window.open('', '_blank', 'width=1150,height=850');
+    const printWin = window.open('', '_blank', 'width=1200,height=850');
     if (!printWin) {
       setNotification({
         type: 'error',
@@ -1181,9 +1528,9 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     const dayHeadersHtml = parsedSupervisor.dayHeaders
       .map(
         (dh) =>
-          `<th colspan="2" style="background:#1e3a8a;color:#fff;padding:4px 6px;border:1px solid #1e293b;font-size:10px;">
+          `<th colspan="2" style="background:#1e3a8a;color:#fff;padding:4px 5px;border:1px solid #1e293b;font-size:9.5px;">
             <div>${escapeHtmlF(dh.day)}</div>
-            <div style="font-size:9px;font-weight:normal;color:#dbeafe;">${escapeHtmlF(dh.date)}</div>
+            <div style="font-size:8.5px;font-weight:normal;color:#dbeafe;">${escapeHtmlF(dh.date)}</div>
           </th>`
       )
       .join('');
@@ -1191,50 +1538,145 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     const daySubHeadersHtml = parsedSupervisor.dayHeaders
       .map(
         () =>
-          `<th style="background:#2563eb;color:#fff;padding:3px 4px;border:1px solid #1e293b;font-size:8.5px;">REP. SUP</th>
-           <th style="background:#2563eb;color:#fff;padding:3px 4px;border:1px solid #1e293b;font-size:8.5px;">REP. N/S</th>`
+          `<th style="background:#2563eb;color:#fff;padding:2px 4px;border:1px solid #1e293b;font-size:8px;">REP. SUP</th>
+           <th style="background:#2563eb;color:#fff;padding:2px 4px;border:1px solid #1e293b;font-size:8px;">REP. N/S</th>`
       )
       .join('');
 
-    const supPairsHtml = parsedSupervisor.supervisorDayPairs
-      .map(
-        (p) =>
-          `<td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:700;">${p.sup}</td>
-           <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:700;">${p.ns}</td>`
-      )
+    const summaryBodyHtml = parsedSupervisor.summaryRows
+      .map((sr) => {
+        const bg = sr.isGrandTotal
+          ? 'background:#dbeafe;font-weight:900;'
+          : sr.isSubTotal
+          ? 'background:#f1f5f9;font-weight:800;'
+          : sr.isSubMetric
+          ? 'background:#f8fafc;color:#475569;font-size:9px;'
+          : 'font-weight:700;';
+
+        const pairsHtml = sr.dayPairs
+          .map(
+            (p) =>
+              `<td style="padding:3px 4px;border:1px solid #94a3b8;text-align:center;${bg}">${p.sup}</td>
+               <td style="padding:3px 4px;border:1px solid #94a3b8;text-align:center;${bg}">${
+                 sr.isSubMetric ? '' : p.ns
+               }</td>`
+          )
+          .join('');
+
+        return `<tr>
+          <td style="padding:3px 5px;border:1px solid #94a3b8;text-align:center;${bg}">${escapeHtmlF(sr.supervisorName)}</td>
+          <td style="padding:3px 5px;border:1px solid #94a3b8;text-align:center;${bg}">${escapeHtmlF(sr.moduleLabel)}</td>
+          ${pairsHtml}
+          <td style="padding:3px 5px;border:1px solid #94a3b8;text-align:center;${bg}">${sr.meta || ''}</td>
+          <td style="padding:3px 5px;border:1px solid #94a3b8;text-align:center;${bg}">${sr.prodTotalSup}</td>
+          <td style="padding:3px 5px;border:1px solid #94a3b8;text-align:center;${bg}">${
+            sr.isSubMetric ? '' : sr.prodTotalNs
+          }</td>
+          <td style="padding:3px 5px;border:1px solid #94a3b8;text-align:center;${bg}">${
+            sr.isSubMetric ? '' : sr.diferencia
+          }</td>
+          <td style="padding:3px 5px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#fef3c7;color:#92400e;">${
+            sr.isSubMetric ? '' : sr.faltaAlmacen
+          }</td>
+        </tr>`;
+      })
       .join('');
 
-    const totalsPairsHtml = parsedSupervisor.totalsRow
-      .map(
-        (p) =>
-          `<td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:800;background:#f1f5f9;">${p.sup}</td>
-           <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:800;background:#f1f5f9;">${p.ns}</td>`
-      )
-      .join('');
+    let ordersSectionHtml = '';
 
-    const ordersHtml = rowsToPrint
-      .map(
-        (r, idx) => `
-        <tr>
-          <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:700;">${escapeHtmlF(r.orderNo || String(idx + 1))}</td>
-          <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:800;">${escapeHtmlF(r.shippingPo)}</td>
-          <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;">${escapeHtmlF(r.shippingQty)}</td>
-          <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:700;">${escapeHtmlF(r.shippingStyle)}</td>
-          <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;">${escapeHtmlF(r.shippingColor)}</td>
-          <td style="border:none;width:14px;"></td>
-          <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:800;">${escapeHtmlF(r.contrato)}</td>
-          <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;">${escapeHtmlF(r.reportado)}</td>
-          <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;">${escapeHtmlF(r.ed)}</td>
-          <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:800;${
-            r.isPcZero ? 'background:#bbf7d0;color:#14532d;' : ''
-          }">${escapeHtmlF(r.pcRaw)}</td>
-        </tr>`
-      )
-      .join('');
+    if (parsedSupervisor.isDualC1C2) {
+      const c1List = mode === 'filtered' ? visibleC1Orders : parsedSupervisor.c1Orders;
+      const c2List = mode === 'filtered' ? visibleC2Orders : parsedSupervisor.c2Orders;
+
+      const renderMiniOrderTable = (blockTitle: string, list: ParsedSupervisorOrderRowF[]) => {
+        const rowsHtml =
+          list.length === 0
+            ? `<tr><td colspan="5" style="border:1px solid #94a3b8;padding:6px;text-align:center;color:#64748b;">Sin órdenes pendientes</td></tr>`
+            : list
+                .map(
+                  (r, i) => `<tr>
+                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;font-weight:700;">${escapeHtmlF(r.orderNo || String(i + 1))}</td>
+                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;font-weight:800;">${escapeHtmlF(r.contrato)}</td>
+                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;">${escapeHtmlF(r.reportado)}</td>
+                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;">${escapeHtmlF(r.ed)}</td>
+                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;font-weight:800;${
+                      r.isPcZero ? 'background:#bbf7d0;color:#14532d;' : ''
+                    }">${escapeHtmlF(r.pcRaw)}</td>
+                  </tr>`
+                )
+                .join('');
+
+        return `<table style="width:48.5%;border-collapse:collapse;font-size:10px;">
+          <thead>
+            <tr>
+              <th style="background:#1e3a8a;color:#fff;padding:4px;border:1px solid #1e293b;">Orders (${list.length})</th>
+              <th colspan="4" style="background:#1d4ed8;color:#fff;padding:4px;border:1px solid #1e293b;">${escapeHtmlF(blockTitle)}</th>
+            </tr>
+            <tr>
+              <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">#</th>
+              <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">CONTRATO</th>
+              <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">REPORTADO</th>
+              <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">ED</th>
+              <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">PC</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>`;
+      };
+
+      ordersSectionHtml = `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;">
+        ${renderMiniOrderTable(parsedSupervisor.c1Title, c1List)}
+        ${renderMiniOrderTable(parsedSupervisor.c2Title, c2List)}
+      </div>`;
+    } else {
+      const sList = mode === 'filtered' ? visibleSingleOrders : parsedSupervisor.singleOrders;
+      const rowsHtml = sList
+        .map(
+          (r, idx) => `<tr>
+            <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:700;">${escapeHtmlF(r.orderNo || String(idx + 1))}</td>
+            <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:800;">${escapeHtmlF(r.shippingPo)}</td>
+            <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;">${escapeHtmlF(r.shippingQty)}</td>
+            <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:700;">${escapeHtmlF(r.shippingStyle)}</td>
+            <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;">${escapeHtmlF(r.shippingColor)}</td>
+            <td style="border:none;width:14px;"></td>
+            <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:800;">${escapeHtmlF(r.contrato)}</td>
+            <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;">${escapeHtmlF(r.reportado)}</td>
+            <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;">${escapeHtmlF(r.ed)}</td>
+            <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:800;${
+              r.isPcZero ? 'background:#bbf7d0;color:#14532d;' : ''
+            }">${escapeHtmlF(r.pcRaw)}</td>
+          </tr>`
+        )
+        .join('');
+
+      ordersSectionHtml = `<table>
+        <thead>
+          <tr>
+            <th style="background:#1e3a8a;color:#fff;padding:4px;border:1px solid #1e293b;">ORDERS</th>
+            <th colspan="4" style="background:#1d4ed8;color:#fff;padding:4px;border:1px solid #1e293b;">DATOS QUE VAN PARA EL SHIPPING</th>
+            <th style="border:none;width:14px;"></th>
+            <th colspan="4" style="background:#1d4ed8;color:#fff;padding:4px;border:1px solid #1e293b;">${escapeHtmlF(parsedSupervisor.title)}</th>
+          </tr>
+          <tr>
+            <th style="background:#e2e8f0;padding:4px;border:1px solid #94a3b8;">#</th>
+            <th style="background:#e2e8f0;padding:4px;border:1px solid #94a3b8;">PO</th>
+            <th style="background:#e2e8f0;padding:4px;border:1px solid #94a3b8;">QTY</th>
+            <th style="background:#e2e8f0;padding:4px;border:1px solid #94a3b8;">STYLE</th>
+            <th style="background:#e2e8f0;padding:4px;border:1px solid #94a3b8;">COLOR</th>
+            <th style="border:none;width:14px;"></th>
+            <th style="background:#e2e8f0;padding:4px;border:1px solid #94a3b8;">CONTRATO</th>
+            <th style="background:#e2e8f0;padding:4px;border:1px solid #94a3b8;">REPORTADO</th>
+            <th style="background:#e2e8f0;padding:4px;border:1px solid #94a3b8;">ED</th>
+            <th style="background:#e2e8f0;padding:4px;border:1px solid #94a3b8;">PC</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>`;
+    }
 
     const screenshotHtml = activeScreenshotUrl
-      ? `<div style="margin-top:16px;text-align:center;page-break-inside:avoid;">
-           <img src="${activeScreenshotUrl}" style="max-width:100%;max-height:280px;object-fit:contain;border:1px solid #cbd5e1;padding:4px;" />
+      ? `<div style="margin-top:14px;text-align:center;page-break-inside:avoid;">
+           <img src="${activeScreenshotUrl}" style="max-width:100%;max-height:270px;object-fit:contain;border:1px solid #cbd5e1;padding:4px;" />
          </div>`
       : '';
 
@@ -1242,93 +1684,53 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 <html>
 <head>
   <meta charset="UTF-8" />
-  <title>Cuadre F - ${escapeHtmlF(lineTitle)} (${escapeHtmlF(selectedDay)})</title>
+  <title>Cuadre F - ${escapeHtmlF(supervisorTabName)} (${escapeHtmlF(selectedDay)})</title>
   <style>
-    @page { size: landscape; margin: 10mm; }
-    body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; padding: 12px; background: #fff; }
-    .top-bar { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 6px; margin-bottom: 10px; }
-    .title-main { font-size: 16px; font-weight: 900; letter-spacing: 0.4px; }
-    .sub-info { font-size: 10px; color: #475569; margin-top: 2px; }
-    .badge-box { border: 1.5px solid #0f172a; padding: 4px 10px; border-radius: 6px; text-align: right; font-size: 10px; font-weight: 800; }
-    table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
-    .banner-blue { background: #1d4ed8; color: #fff; font-weight: 900; text-align: center; padding: 5px; font-size: 12px; letter-spacing: 0.5px; border: 1px solid #1e293b; }
+    @page { size: landscape; margin: 9mm; }
+    body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; padding: 10px; background: #fff; }
+    .top-bar { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 5px; margin-bottom: 8px; }
+    .title-main { font-size: 15px; font-weight: 900; }
+    .sub-info { font-size: 9.5px; color: #475569; margin-top: 2px; }
+    .badge-box { border: 1.5px solid #0f172a; padding: 3px 9px; border-radius: 6px; text-align: right; font-size: 9.5px; font-weight: 800; }
+    table { width: 100%; border-collapse: collapse; font-size: 10px; }
+    .banner-blue { background: #1d4ed8; color: #fff; font-weight: 900; text-align: center; padding: 4px; font-size: 11px; border: 1px solid #1e293b; }
   </style>
 </head>
 <body>
   <div class="top-bar">
     <div>
-      <div class="title-main">BOOMBAH WORKSPACE • CUADRE F HOJA DEL SUPERVISOR (${escapeHtmlF(lineTitle)})</div>
+      <div class="title-main">BOOMBAH WORKSPACE • CUADRE F HOJA DEL SUPERVISOR (${escapeHtmlF(supervisorTabName)})</div>
       <div class="sub-info">Impreso por: ${escapeHtmlF(authenticatedUser || 'OPERADOR')} • ${escapeHtmlF(nowFormatted)} • Semana: ${escapeHtmlF(parsedSupervisor.semana || 'Actual')}</div>
     </div>
     <div class="badge-box">
-      <div>MÓDULO: ${escapeHtmlF(lineTitle)} (${escapeHtmlF(selectedDay)})</div>
-      <div style="font-size:9px;color:#334155;">Órdenes impresas: ${rowsToPrint.length} de ${parsedSupervisor.orderRows.length}</div>
+      <div>PESTAÑA: ${escapeHtmlF(supervisorTabName)} (${escapeHtmlF(selectedDay)})</div>
+      <div style="font-size:8.5px;color:#334155;">Órdenes impresas: ${visibleOrdersCount} de ${totalOrdersCount}</div>
     </div>
   </div>
 
-  <div class="banner-blue">${escapeHtmlF(parsedSupervisor.subtitle)} — ${escapeHtmlF(lineTitle)}</div>
-  <table style="margin-bottom:12px;">
+  <div class="banner-blue">${escapeHtmlF(parsedSupervisor.subtitle)} — ${escapeHtmlF(parsedSupervisor.title)}</div>
+  <table style="margin-bottom:10px;">
     <thead>
       <tr>
-        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:4px 6px;border:1px solid #1e293b;font-size:9.5px;">NOMBRE SUPERVISOR</th>
-        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:4px 6px;border:1px solid #1e293b;font-size:9.5px;">NO. MÓDULO</th>
+        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:3px 5px;border:1px solid #1e293b;font-size:9px;">SUPERVISOR</th>
+        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:3px 5px;border:1px solid #1e293b;font-size:9px;">NO. MÓDULO</th>
         ${dayHeadersHtml}
-        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:4px 6px;border:1px solid #1e293b;font-size:9px;">PROD. TOTAL SUP.</th>
-        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:4px 6px;border:1px solid #1e293b;font-size:9px;">PROD. DIGITADA N/S</th>
-        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:4px 6px;border:1px solid #1e293b;font-size:9px;">DIFERENCIA</th>
-        <th rowspan="2" style="background:#b45309;color:#fff;padding:4px 6px;border:1px solid #1e293b;font-size:9px;">FALTA POR ALMACÉN</th>
+        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:3px 5px;border:1px solid #1e293b;font-size:8.5px;">META</th>
+        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:3px 5px;border:1px solid #1e293b;font-size:8.5px;">PROD. TOTAL SUP.</th>
+        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:3px 5px;border:1px solid #1e293b;font-size:8.5px;">PROD. DIGITADA N/S</th>
+        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:3px 5px;border:1px solid #1e293b;font-size:8.5px;">DIFERENCIA</th>
+        <th rowspan="2" style="background:#b45309;color:#fff;padding:3px 5px;border:1px solid #1e293b;font-size:8.5px;">FALTA POR ALMACÉN</th>
       </tr>
       <tr>
         ${daySubHeadersHtml}
       </tr>
     </thead>
     <tbody>
-      <tr>
-        <td style="padding:5px;border:1px solid #94a3b8;text-align:center;font-weight:800;">${escapeHtmlF(parsedSupervisor.supervisorName)}</td>
-        <td style="padding:5px;border:1px solid #94a3b8;text-align:center;font-weight:800;">${escapeHtmlF(parsedSupervisor.moduleNumber)}</td>
-        ${supPairsHtml}
-        <td style="padding:5px;border:1px solid #94a3b8;text-align:center;font-weight:800;">${parsedSupervisor.prodTotalSup}</td>
-        <td style="padding:5px;border:1px solid #94a3b8;text-align:center;font-weight:800;">${parsedSupervisor.prodTotalNs}</td>
-        <td style="padding:5px;border:1px solid #94a3b8;text-align:center;font-weight:800;">${parsedSupervisor.diferencia}</td>
-        <td style="padding:5px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#fef3c7;color:#92400e;">${activeFaltaAlmacenNum}</td>
-      </tr>
-      <tr>
-        <td colspan="2" style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#f1f5f9;">TOTAL</td>
-        ${totalsPairsHtml}
-        <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#f1f5f9;">${parsedSupervisor.prodTotalSup}</td>
-        <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#f1f5f9;">${parsedSupervisor.prodTotalNs}</td>
-        <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#f1f5f9;">${parsedSupervisor.diferencia}</td>
-        <td style="padding:4px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#fef3c7;color:#92400e;">${activeFaltaAlmacenNum}</td>
-      </tr>
+      ${summaryBodyHtml}
     </tbody>
   </table>
 
-  <table>
-    <thead>
-      <tr>
-        <th style="background:#1e3a8a;color:#fff;padding:4px;border:1px solid #1e293b;font-size:9.5px;">ORDERS</th>
-        <th colspan="4" style="background:#1d4ed8;color:#fff;padding:4px;border:1px solid #1e293b;font-size:10px;">DATOS QUE VAN PARA EL SHIPPING</th>
-        <th style="border:none;width:14px;"></th>
-        <th colspan="4" style="background:#1d4ed8;color:#fff;padding:4px;border:1px solid #1e293b;font-size:10px;">${escapeHtmlF(lineTitle)}</th>
-      </tr>
-      <tr>
-        <th style="background:#e2e8f0;color:#0f172a;padding:4px;border:1px solid #94a3b8;font-size:9.5px;">#</th>
-        <th style="background:#e2e8f0;color:#0f172a;padding:4px;border:1px solid #94a3b8;font-size:9.5px;">PO</th>
-        <th style="background:#e2e8f0;color:#0f172a;padding:4px;border:1px solid #94a3b8;font-size:9.5px;">QTY</th>
-        <th style="background:#e2e8f0;color:#0f172a;padding:4px;border:1px solid #94a3b8;font-size:9.5px;">STYLE</th>
-        <th style="background:#e2e8f0;color:#0f172a;padding:4px;border:1px solid #94a3b8;font-size:9.5px;">COLOR</th>
-        <th style="border:none;width:14px;"></th>
-        <th style="background:#e2e8f0;color:#0f172a;padding:4px;border:1px solid #94a3b8;font-size:9.5px;">CONTRATO</th>
-        <th style="background:#e2e8f0;color:#0f172a;padding:4px;border:1px solid #94a3b8;font-size:9.5px;">REPORTADO</th>
-        <th style="background:#e2e8f0;color:#0f172a;padding:4px;border:1px solid #94a3b8;font-size:9.5px;">ED</th>
-        <th style="background:#e2e8f0;color:#0f172a;padding:4px;border:1px solid #94a3b8;font-size:9.5px;">PC</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${ordersHtml}
-    </tbody>
-  </table>
-
+  ${ordersSectionHtml}
   ${screenshotHtml}
 
   <script>
@@ -1708,9 +2110,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       ? selectedRowNumbers[selectedRowNumbers.length - 1]
       : insertAnchorRow;
 
-  const hiddenCountTotal = parsedSupervisor
-    ? parsedSupervisor.orderRows.length - visibleSupervisorOrders.length
-    : 0;
+  const hiddenCountTotal = totalOrdersCount - visibleOrdersCount;
 
   const filteredSummaryRows = useMemo(() => {
     const q = summarySearchTerm.trim().toLowerCase();
@@ -1723,6 +2123,78 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
   const showRevColumns = !isGlobalSearchActive && selectedLine === 'CELDA 1';
   const showFalditasColumn = !isGlobalSearchActive && selectedLine === 'CELDA 2';
+
+  const renderDualMiniTable = (blockTitle: string, list: ParsedSupervisorOrderRowF[]) => (
+    <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#0d1017]">
+      <div className="px-3 py-2 bg-blue-700/45 border-b border-white/10 flex items-center justify-between text-xs">
+        <span className="font-black uppercase text-white">{blockTitle}</span>
+        <span className="font-mono text-[11px] text-[#00f2fe] font-bold">
+          {list.length} orden(es)
+        </span>
+      </div>
+      <table className="w-full text-center text-xs font-mono border-collapse">
+        <thead>
+          <tr className="bg-[#121722] text-[10px] font-bold uppercase text-gray-400 border-b border-white/10">
+            <th className="py-2 px-2 w-12">Imp.</th>
+            <th className="py-2 px-2">#</th>
+            <th className="py-2 px-2.5 text-[#00f2fe]">CONTRATO</th>
+            <th className="py-2 px-2.5 text-emerald-300">REPORTADO</th>
+            <th className="py-2 px-2.5">ED</th>
+            <th className="py-2 px-2.5">PC</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-white/5">
+          {list.length === 0 ? (
+            <tr>
+              <td colSpan={6} className="py-6 text-center text-xs text-gray-500">
+                Sin órdenes pendientes para imprimir.
+              </td>
+            </tr>
+          ) : (
+            list.map((r, i) => (
+              <tr
+                key={r.id}
+                className={
+                  r.isPcZero ? 'bg-emerald-500/10 hover:bg-emerald-500/15' : 'hover:bg-white/5'
+                }
+              >
+                <td className="py-1.5 px-2">
+                  <input
+                    type="checkbox"
+                    checked={!hiddenOrderIds[r.id]}
+                    onChange={() =>
+                      setHiddenOrderIds((prev) => ({
+                        ...prev,
+                        [r.id]: !prev[r.id],
+                      }))
+                    }
+                    className="accent-[#00f2fe] cursor-pointer"
+                  />
+                </td>
+                <td className="py-1.5 px-2 text-gray-400 font-bold">
+                  {r.orderNo || String(i + 1)}
+                </td>
+                <td className="py-1.5 px-2.5 font-black text-[#00f2fe]">{r.contrato}</td>
+                <td className="py-1.5 px-2.5 text-emerald-300 font-bold">
+                  {r.reportado || '0'}
+                </td>
+                <td className="py-1.5 px-2.5 text-gray-300">{r.ed || '0'}</td>
+                <td className="py-1.5 px-2.5">
+                  {r.isPcZero ? (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-500 text-black font-black text-[11px]">
+                      0
+                    </span>
+                  ) : (
+                    <span className="font-black text-amber-300">{r.pcRaw}</span>
+                  )}
+                </td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
 
   return (
     <div className="space-y-4 pb-12">
@@ -2067,7 +2539,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#00f2fe]/15 hover:bg-[#00f2fe] text-[#00f2fe] hover:text-[#0b0e14] border border-[#00f2fe]/40 text-xs font-black transition-all cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  <span>Imprimir {SUPERVISOR_TAB_BY_LINE_F[selectedLine]}</span>
+                  <span>Imprimir {supervisorTabName}</span>
                 </button>
 
                 <div className="relative">
@@ -2748,7 +3220,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           </div>
 
           {/* ================================================================= */}
-          {/* VISTA NATIVA DE LA HOJA DEL SUPERVISOR (EN VIVO + FALTA ALMACÉN)  */}
+          {/* VISTA NATIVA DE LA HOJA DEL SUPERVISOR (INCLUYE C1 y C2 PARALELO) */}
           {/* ================================================================= */}
           <div className="bg-[#12161f] border border-[#00f2fe]/25 rounded-2xl p-4 md:p-5 shadow-lg space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
@@ -2760,20 +3232,13 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                   <h3 className="text-sm font-black uppercase text-white tracking-wide flex flex-wrap items-center gap-2">
                     <span>
                       Hoja del Supervisor •{' '}
-                      <span className="text-[#00f2fe]">
-                        {parsedSupervisor?.title || SUPERVISOR_TAB_BY_LINE_F[selectedLine]}
-                      </span>
+                      <span className="text-[#00f2fe]">{supervisorTabName}</span>
                     </span>
-                    {parsedSupervisor?.supervisorName && (
-                      <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-white/10 text-gray-200">
-                        Sup: {parsedSupervisor.supervisorName} • Módulo{' '}
-                        {parsedSupervisor.moduleNumber}
-                      </span>
-                    )}
                   </h3>
                   <p className="text-[11px] text-gray-400">
-                    Se actualiza al instante al digitar arriba • Usa &ldquo;Ocultar PC = 0&rdquo;
-                    para ocultar órdenes completadas en la impresión
+                    {parsedSupervisor?.isDualC1C2
+                      ? 'Incluye Celda 1 (Reversible / FB. Rev.) y Celda 2 (Falditas) en paralelo listos para imprimir'
+                      : 'Se actualiza al instante al digitar arriba • Usa "Ocultar PC = 0" para ocultar órdenes completadas'}
                   </p>
                 </div>
               </div>
@@ -2810,7 +3275,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-amber-300 border border-white/10 text-xs font-bold cursor-pointer"
                   >
                     <CheckSquare className="w-3.5 h-3.5" />
-                    <span>Mostrar todas ({parsedSupervisor?.orderRows.length || 0})</span>
+                    <span>Mostrar todas ({totalOrdersCount})</span>
                   </button>
                 )}
 
@@ -2841,12 +3306,11 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             {loadingSupervisor ? (
               <div className="py-12 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
                 <RefreshCw className="w-4 h-4 animate-spin text-[#00f2fe]" />
-                <span>
-                  Cargando datos nativos de {SUPERVISOR_TAB_BY_LINE_F[selectedLine]}...
-                </span>
+                <span>Cargando datos nativos de {supervisorTabName}...</span>
               </div>
             ) : parsedSupervisor ? (
               <div className="space-y-4">
+                {/* 1. Resumen Semanal del Supervisor */}
                 <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#0d1017]">
                   <div className="bg-blue-700/80 text-white text-center font-black uppercase text-xs py-1.5 tracking-wider border-b border-white/15">
                     {parsedSupervisor.subtitle} • {parsedSupervisor.title}
@@ -2860,7 +3324,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                           SUPERVISOR
                         </th>
                         <th rowSpan={2} className="px-2 py-2 border-r border-white/10 font-black">
-                          MÓDULO
+                          NO. MÓDULO
                         </th>
                         {parsedSupervisor.dayHeaders.map((dh, idx) => (
                           <th
@@ -2872,6 +3336,12 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                             <div className="text-[9px] text-gray-400 font-normal">{dh.date}</div>
                           </th>
                         ))}
+                        <th
+                          rowSpan={2}
+                          className="px-2 py-2 border-r border-white/10 font-black text-amber-200"
+                        >
+                          META
+                        </th>
                         <th
                           rowSpan={2}
                           className="px-2 py-2 border-r border-white/10 font-black text-pink-300"
@@ -2907,175 +3377,160 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/10">
-                      <tr className="text-white font-bold">
-                        <td className="px-2.5 py-2 border-r border-white/10 font-black">
-                          {parsedSupervisor.supervisorName || '—'}
-                        </td>
-                        <td className="px-2 py-2 border-r border-white/10 text-[#00f2fe] font-black">
-                          {parsedSupervisor.moduleNumber || '—'}
-                        </td>
-                        {parsedSupervisor.supervisorDayPairs.map((p, idx) => (
-                          <React.Fragment key={idx}>
-                            <td className="px-1.5 py-2 border-r border-white/5 text-pink-300">
-                              {p.sup}
-                            </td>
-                            <td className="px-1.5 py-2 border-r border-white/10 text-emerald-300">
-                              {p.ns}
-                            </td>
-                          </React.Fragment>
-                        ))}
-                        <td className="px-2 py-2 border-r border-white/10 font-black text-pink-300">
-                          {parsedSupervisor.prodTotalSup}
-                        </td>
-                        <td className="px-2 py-2 border-r border-white/10 font-black text-emerald-300">
-                          {parsedSupervisor.prodTotalNs}
-                        </td>
-                        <td
-                          className={`px-2 py-2 border-r border-white/10 font-black ${
-                            parsedSupervisor.diferencia === 0
-                              ? 'text-emerald-300'
-                              : parsedSupervisor.diferencia > 0
-                              ? 'text-[#00f2fe]'
-                              : 'text-rose-400'
-                          }`}
-                        >
-                          {parsedSupervisor.diferencia}
-                        </td>
-                        <td className="px-2 py-1.5 bg-orange-500/10">
-                          <input
-                            type="number"
-                            disabled={isReadOnlyBackup}
-                            value={activeFaltaAlmacenStr}
-                            placeholder="0"
-                            title="Cantidad que no se pudo capturar por falta de proceso de almacén (se suma al instante a Digitada N/S)"
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setFaltaAlmacenByLine((prev) => ({
-                                ...prev,
-                                [almacenKey]: val,
-                              }));
-                            }}
-                            onBlur={(e) => commitFaltaAlmacen(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                commitFaltaAlmacen((e.target as HTMLInputElement).value);
-                                (e.target as HTMLInputElement).blur();
-                              }
-                            }}
-                            className="w-20 px-2 py-1 text-center rounded-lg bg-[#12161f] border border-orange-400/50 focus:border-orange-300 text-orange-300 font-mono font-black outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                          />
-                        </td>
-                      </tr>
+                      {parsedSupervisor.summaryRows.map((sr) => {
+                        const rowCls = sr.isGrandTotal
+                          ? 'bg-blue-500/15 font-black text-white'
+                          : sr.isSubTotal
+                          ? 'bg-white/[0.05] font-black text-gray-200'
+                          : sr.isSubMetric
+                          ? 'bg-white/[0.02] text-gray-400 text-[10px]'
+                          : 'text-white font-bold';
 
-                      <tr className="bg-white/[0.04] font-black text-gray-200">
-                        <td colSpan={2} className="px-2.5 py-1.5 border-r border-white/10 uppercase">
-                          TOTAL
-                        </td>
-                        {parsedSupervisor.totalsRow.map((p, idx) => (
-                          <React.Fragment key={idx}>
-                            <td className="px-1.5 py-1.5 border-r border-white/5">{p.sup}</td>
-                            <td className="px-1.5 py-1.5 border-r border-white/10">{p.ns}</td>
-                          </React.Fragment>
-                        ))}
-                        <td className="px-2 py-1.5 border-r border-white/10">
-                          {parsedSupervisor.prodTotalSup}
-                        </td>
-                        <td className="px-2 py-1.5 border-r border-white/10">
-                          {parsedSupervisor.prodTotalNs}
-                        </td>
-                        <td className="px-2 py-1.5 border-r border-white/10">
-                          {parsedSupervisor.diferencia}
-                        </td>
-                        <td className="px-2 py-1.5 text-orange-300 bg-orange-500/10">
-                          {activeFaltaAlmacenNum}
-                        </td>
-                      </tr>
+                        const lineAlmacenKey = sr.lineKey
+                          ? getAlmacenKeyForLine(sr.lineKey)
+                          : '';
+                        const lineAlmacenVal = lineAlmacenKey
+                          ? faltaAlmacenByLine[lineAlmacenKey] ?? ''
+                          : '';
+
+                        return (
+                          <tr key={sr.id} className={rowCls}>
+                            <td className="px-2.5 py-1.5 border-r border-white/10 font-black">
+                              {sr.supervisorName}
+                            </td>
+                            <td
+                              className={`px-2 py-1.5 border-r border-white/10 ${
+                                sr.isSubMetric
+                                  ? 'text-cyan-300 font-bold'
+                                  : 'text-[#00f2fe] font-black'
+                              }`}
+                            >
+                              {sr.moduleLabel}
+                            </td>
+                            {sr.dayPairs.map((p, idx) => (
+                              <React.Fragment key={idx}>
+                                <td className="px-1.5 py-1.5 border-r border-white/5 text-pink-300">
+                                  {p.sup}
+                                </td>
+                                <td className="px-1.5 py-1.5 border-r border-white/10 text-emerald-300">
+                                  {sr.isSubMetric ? '' : p.ns}
+                                </td>
+                              </React.Fragment>
+                            ))}
+                            <td className="px-2 py-1.5 border-r border-white/10 text-amber-200">
+                              {sr.meta || ''}
+                            </td>
+                            <td className="px-2 py-1.5 border-r border-white/10 text-pink-300">
+                              {sr.prodTotalSup}
+                            </td>
+                            <td className="px-2 py-1.5 border-r border-white/10 text-emerald-300">
+                              {sr.isSubMetric ? '' : sr.prodTotalNs}
+                            </td>
+                            <td
+                              className={`px-2 py-1.5 border-r border-white/10 ${
+                                sr.isSubMetric
+                                  ? ''
+                                  : sr.diferencia === 0
+                                  ? 'text-emerald-300'
+                                  : sr.diferencia > 0
+                                  ? 'text-[#00f2fe]'
+                                  : 'text-rose-400'
+                              }`}
+                            >
+                              {sr.isSubMetric ? '' : sr.diferencia}
+                            </td>
+                            <td className="px-2 py-1 bg-orange-500/10">
+                              {sr.lineKey ? (
+                                <input
+                                  type="number"
+                                  disabled={isReadOnlyBackup}
+                                  value={lineAlmacenVal}
+                                  placeholder="0"
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setFaltaAlmacenByLine((prev) => ({
+                                      ...prev,
+                                      [lineAlmacenKey]: val,
+                                    }));
+                                  }}
+                                  onBlur={(e) =>
+                                    commitFaltaAlmacenForLine(sr.lineKey!, e.target.value)
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      commitFaltaAlmacenForLine(
+                                        sr.lineKey!,
+                                        (e.target as HTMLInputElement).value
+                                      );
+                                      (e.target as HTMLInputElement).blur();
+                                    }
+                                  }}
+                                  className="w-16 px-1.5 py-0.5 text-center rounded bg-[#12161f] border border-orange-400/50 focus:border-orange-300 text-orange-300 font-mono font-black outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                />
+                              ) : sr.isSubTotal || sr.isGrandTotal ? (
+                                <span className="text-orange-300 font-black">
+                                  {sr.faltaAlmacen}
+                                </span>
+                              ) : (
+                                ''
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
 
-                {/* Tabla Nativa Comparativa (Shipping vs Módulo) */}
-                <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#0d1017]">
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-[#161c28] border-b border-white/10 text-xs">
-                    <span className="font-black uppercase text-amber-300">
-                      {parsedSupervisor.kpiBanner || 'Comparativo Shipping vs Módulo'}
-                    </span>
-                    <span className="font-mono text-[11px] text-gray-300">
-                      Se imprimirán{' '}
-                      <strong className="text-[#00f2fe]">{visibleSupervisorOrders.length}</strong> de{' '}
-                      <strong>{parsedSupervisor.orderRows.length}</strong> órdenes
-                    </span>
+                {/* 2. Tablas Comparativas de Órdenes (Dos en paralelo para C1 y C2) */}
+                {parsedSupervisor.isDualC1C2 ? (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {renderDualMiniTable(parsedSupervisor.c1Title, visibleC1Orders)}
+                    {renderDualMiniTable(parsedSupervisor.c2Title, visibleC2Orders)}
                   </div>
-
-                  <table className="w-full text-center text-xs font-mono border-collapse">
-                    <thead>
-                      <tr className="bg-[#121722] text-[10px] font-black uppercase border-b border-white/10">
-                        <th className="py-2 px-2.5 w-12 text-gray-400">Imprimir</th>
-                        <th className="py-2 px-2 text-gray-400">#</th>
-                        <th
-                          colSpan={4}
-                          className="py-2 px-3 bg-blue-600/25 text-blue-200 border-x border-white/10"
-                        >
-                          DATOS QUE VAN PARA EL SHIPPING
-                        </th>
-                        <th
-                          colSpan={4}
-                          className="py-2 px-3 bg-cyan-600/20 text-[#00f2fe]"
-                        >
-                          {parsedSupervisor.title}
-                        </th>
-                      </tr>
-                      <tr className="bg-[#0f141e] text-[10px] font-bold uppercase text-gray-400 border-b border-white/10">
-                        <th className="py-2 px-2.5">
-                          <input
-                            type="checkbox"
-                            checked={
-                              parsedSupervisor.orderRows.length > 0 &&
-                              visibleSupervisorOrders.length === parsedSupervisor.orderRows.length
-                            }
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                setHideZeroPcRows(false);
-                                setHiddenOrderIds({});
-                              } else {
-                                const allHidden: Record<string, boolean> = {};
-                                parsedSupervisor.orderRows.forEach((r) => {
-                                  allHidden[r.id] = true;
-                                });
-                                setHiddenOrderIds(allHidden);
-                              }
-                            }}
-                            className="accent-[#00f2fe] cursor-pointer"
-                          />
-                        </th>
-                        <th className="py-2 px-2">Orden</th>
-                        <th className="py-2 px-2.5 border-l border-white/10">PO</th>
-                        <th className="py-2 px-2.5">QTY</th>
-                        <th className="py-2 px-2.5">STYLE</th>
-                        <th className="py-2 px-2.5 border-r border-white/10">COLOR</th>
-                        <th className="py-2 px-2.5">CONTRATO</th>
-                        <th className="py-2 px-2.5">REPORTADO</th>
-                        <th className="py-2 px-2.5">ED</th>
-                        <th className="py-2 px-2.5">PC</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-white/5">
-                      {visibleSupervisorOrders.length === 0 ? (
-                        <tr>
-                          <td colSpan={10} className="py-8 text-center text-xs text-gray-500">
-                            Todas las órdenes están ocultas para impresión.
-                          </td>
+                ) : (
+                  <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#0d1017]">
+                    <table className="w-full text-center text-xs font-mono border-collapse">
+                      <thead>
+                        <tr className="bg-[#121722] text-[10px] font-black uppercase border-b border-white/10">
+                          <th className="py-2 px-2.5 w-12 text-gray-400">Imprimir</th>
+                          <th className="py-2 px-2 text-gray-400">#</th>
+                          <th
+                            colSpan={4}
+                            className="py-2 px-3 bg-blue-600/25 text-blue-200 border-x border-white/10"
+                          >
+                            DATOS QUE VAN PARA EL SHIPPING
+                          </th>
+                          <th
+                            colSpan={4}
+                            className="py-2 px-3 bg-cyan-600/20 text-[#00f2fe]"
+                          >
+                            {parsedSupervisor.title}
+                          </th>
                         </tr>
-                      ) : (
-                        visibleSupervisorOrders.map((r) => (
+                        <tr className="bg-[#0f141e] text-[10px] font-bold uppercase text-gray-400 border-b border-white/10">
+                          <th className="py-2 px-2.5">Imp.</th>
+                          <th className="py-2 px-2">Orden</th>
+                          <th className="py-2 px-2.5 border-l border-white/10">PO</th>
+                          <th className="py-2 px-2.5">QTY</th>
+                          <th className="py-2 px-2.5">STYLE</th>
+                          <th className="py-2 px-2.5 border-r border-white/10">COLOR</th>
+                          <th className="py-2 px-2.5">CONTRATO</th>
+                          <th className="py-2 px-2.5">REPORTADO</th>
+                          <th className="py-2 px-2.5">ED</th>
+                          <th className="py-2 px-2.5">PC</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/5">
+                        {visibleSingleOrders.map((r) => (
                           <tr
                             key={r.id}
-                            className={`transition-colors ${
+                            className={
                               r.isPcZero
                                 ? 'bg-emerald-500/10 hover:bg-emerald-500/15'
                                 : 'hover:bg-white/5'
-                            }`}
+                            }
                           >
                             <td className="py-2 px-2.5">
                               <input
@@ -3118,19 +3573,19 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                               )}
                             </td>
                           </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="py-10 text-center text-xs text-gray-500">
-                No se pudo cargar la hoja del supervisor ({SUPERVISOR_TAB_BY_LINE_F[selectedLine]}).
+                No se pudo cargar la hoja del supervisor ({supervisorTabName}).
               </div>
             )}
 
-            {/* Zona de Captura de Pantalla (Ctrl + V) */}
+            {/* 3. Zona de Captura de Pantalla (Ctrl + V) */}
             <div
               tabIndex={0}
               onPaste={handlePasteScreenshot}
@@ -3140,8 +3595,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                 <div className="flex items-center gap-2 text-xs font-black uppercase text-[#00f2fe]">
                   <ClipboardPaste className="w-4 h-4" />
                   <span>
-                    Captura de Pantalla del Supervisor (
-                    {SUPERVISOR_TAB_BY_LINE_F[selectedLine]}) — Haz clic aquí y presiona Ctrl + V
+                    Captura de Pantalla del Supervisor ({supervisorTabName}) — Haz clic aquí y
+                    presiona Ctrl + V
                   </span>
                 </div>
 
@@ -3179,7 +3634,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                 <div className="rounded-xl overflow-hidden border border-white/15 bg-white p-2 flex justify-center">
                   <img
                     src={activeScreenshotUrl}
-                    alt={`Captura ${SUPERVISOR_TAB_BY_LINE_F[selectedLine]}`}
+                    alt={`Captura ${supervisorTabName}`}
                     className="max-h-[360px] w-auto object-contain"
                   />
                 </div>
@@ -3189,7 +3644,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                   <kbd className="px-2 py-0.5 rounded bg-white/10 text-white font-mono">
                     Ctrl + V
                   </kbd>{' '}
-                  para pegar aquí la captura de Código Dept./Módulo.
+                  para pegar aquí la captura de Código Dept./Módulo (Celda 1 y Celda 2).
                 </div>
               )}
             </div>
@@ -3326,8 +3781,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           <div className="bg-[#12161f] border border-[#00f2fe]/45 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <span className="text-xs font-black uppercase text-[#00f2fe] flex items-center gap-2">
-                <Printer className="w-4 h-4" /> IMPRIMIR HOJA SUPERVISOR:{' '}
-                {SUPERVISOR_TAB_BY_LINE_F[selectedLine]}
+                <Printer className="w-4 h-4" /> IMPRIMIR HOJA SUPERVISOR: {supervisorTabName}
               </span>
               <button
                 type="button"
@@ -3358,7 +3812,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                   </div>
                 </div>
                 <span className="px-2.5 py-1 rounded-lg bg-emerald-500 text-black font-mono font-black text-xs">
-                  {visibleSupervisorOrders.length}
+                  {visibleOrdersCount}
                 </span>
               </button>
 
@@ -3369,14 +3823,14 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
               >
                 <div>
                   <div className="text-xs font-black text-white">
-                    Todas las Órdenes del Módulo ({SUPERVISOR_TAB_BY_LINE_F[selectedLine]})
+                    Todas las Órdenes de {supervisorTabName}
                   </div>
                   <div className="text-[11px] text-gray-400 mt-0.5">
                     Listado completo incluyendo las que tienen PC = 0
                   </div>
                 </div>
                 <span className="px-2.5 py-1 rounded-lg bg-[#00f2fe] text-[#0b0e14] font-mono font-black text-xs">
-                  {parsedSupervisor.orderRows.length}
+                  {totalOrdersCount}
                 </span>
               </button>
             </div>
