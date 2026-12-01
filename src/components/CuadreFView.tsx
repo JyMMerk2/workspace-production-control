@@ -26,6 +26,7 @@ import {
   Eye,
   CheckSquare,
   GitCompare,
+  Filter,
 } from 'lucide-react';
 
 // URL /exec de la implementación de Apps Script de 6.1 CUADRE F
@@ -66,7 +67,8 @@ type VistaCuadreF =
   | 'VERIFICACION CAPTURA LINEA';
 
 type SubModoModuloF = 'CAPTURA' | 'MATCH';
-type MatchFilterState = 'ALL' | 'MATCHED' | 'ONLY_CAPTURED' | 'ONLY_REPORTED' | 'TS';
+type MatchFilterState = 'ALL' | 'MATCHED' | 'ONLY_CAPTURED' | 'ONLY_REPORTED';
+type MatchCategoryFilter = 'ALL' | 'CUSTOM' | 'SIZING_PACK' | 'STOCK' | 'TS';
 
 interface CuadreFLineRow {
   rowNumber: number;
@@ -220,14 +222,17 @@ interface MatchCapturedItemF {
   color: string;
   capturado: string;
   status: 'MATCHED' | 'ONLY_CAPTURED';
+  category: Exclude<MatchCategoryFilter, 'ALL'>;
 }
 
 interface MatchReportedItemF {
   id: string;
   po: string;
   estilo: string;
+  color: string;
   qty: string;
   status: 'MATCHED' | 'ONLY_REPORTED';
+  category: Exclude<MatchCategoryFilter, 'ALL'>;
 }
 
 interface MatchBlockF {
@@ -300,6 +305,33 @@ function classifyBgColorF(hex: string): 'GREEN' | 'YELLOW' | 'WHITE' {
   return 'WHITE';
 }
 
+function classifyOrderCategoryF(
+  colorRaw: string,
+  tsRaw: string,
+  poRaw = '',
+  estiloRaw = ''
+): Exclude<MatchCategoryFilter, 'ALL'> {
+  const colorUp = String(colorRaw || '').trim().toUpperCase();
+  const tsUp = String(tsRaw || '').trim().toUpperCase();
+  const combined = `${poRaw} ${estiloRaw} ${colorRaw} ${tsRaw}`.toUpperCase();
+
+  if (
+    tsUp === 'TS' ||
+    /\bTS\b/.test(tsUp) ||
+    /\bTEAM\s*SPIRIT\b/.test(combined) ||
+    /\bTS\b/.test(colorUp)
+  ) {
+    return 'TS';
+  }
+  if (colorUp.includes('SIZING PACK') || colorUp.includes('SIZING')) {
+    return 'SIZING_PACK';
+  }
+  if (colorUp === 'CTM' || /\bCTM\b/.test(colorUp) || colorUp.includes('CUSTOM')) {
+    return 'CUSTOM';
+  }
+  return 'STOCK';
+}
+
 function detectsTeamSpiritF(orden: string, comentario: string, estilo: string): boolean {
   const combined = `${orden} ${comentario} ${estilo}`.toLowerCase();
   return /\bteam\s*spirit\b/.test(combined) || /\bts\b/.test(combined);
@@ -367,8 +399,13 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   const [selectedDay, setSelectedDay] = useState<DiaSemana>('LUNES');
   const [selectedLine, setSelectedLine] = useState<LineaCuadreF>('CELDA 1');
   const [moduleSubMode, setModuleSubMode] = useState<SubModoModuloF>('CAPTURA');
+
+  // Filtros de Auditoría / Match
   const [matchFilter, setMatchFilter] = useState<MatchFilterState>('ALL');
+  const [matchCategoryFilter, setMatchCategoryFilter] = useState<MatchCategoryFilter>('ALL');
+  const [matchSelectedStyles, setMatchSelectedStyles] = useState<string[]>([]);
   const [matchSearchTerm, setMatchSearchTerm] = useState<string>('');
+
   const [showEmptyRows, setShowEmptyRows] = useState<boolean>(true);
   const [searchTerm, setSearchTerm] = useState<string>('');
 
@@ -386,8 +423,9 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   const [loadingDay, setLoadingDay] = useState<boolean>(false);
   const [lastSync, setLastSync] = useState<string>('');
 
-  // Hoja del Supervisor + Falta por Almacén + Galería de Capturas Múltiples + Impresión
+  // Hoja del Supervisor + Caché en memoria (0ms al cambiar de módulo)
   const [supervisorSheet, setSupervisorSheet] = useState<SupervisorSheetDataF | null>(null);
+  const supervisorCacheRef = useRef<Record<string, SupervisorSheetDataF>>({});
   const [loadingSupervisor, setLoadingSupervisor] = useState<boolean>(false);
   const [hideZeroPcRows, setHideZeroPcRows] = useState<boolean>(false);
   const [hiddenOrderIds, setHiddenOrderIds] = useState<Record<string, boolean>>({});
@@ -664,7 +702,17 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
   const loadSupervisorSheet = useCallback(
     async (line: LineaCuadreF, fileId: string, silent = false) => {
-      if (!silent) setLoadingSupervisor(true);
+      const tabName = SUPERVISOR_TAB_BY_LINE_F[line];
+      const cacheKey = `${fileId || 'active'}_${tabName}`;
+      const cached = supervisorCacheRef.current[cacheKey];
+
+      if (cached) {
+        setSupervisorSheet(cached);
+        setLoadingSupervisor(false);
+      } else if (!silent) {
+        setLoadingSupervisor(true);
+      }
+
       try {
         const res = await callCuadreFGAS({
           action: 'GET_SUPERVISOR_SHEET',
@@ -672,8 +720,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           fileId,
         });
         if (res && res.success) {
-          setSupervisorSheet({
-            sheetName: res.sheetName || SUPERVISOR_TAB_BY_LINE_F[line],
+          const parsedData: SupervisorSheetDataF = {
+            sheetName: res.sheetName || tabName,
             faltaAlmacen: Number(res.faltaAlmacen) || 0,
             faltaAlmacenC1: Number(res.faltaAlmacenC1) || 0,
             faltaAlmacenC2: Number(res.faltaAlmacenC2) || 0,
@@ -682,7 +730,9 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             fontColors: res.fontColors || [],
             fontWeights: res.fontWeights || [],
             merged: res.merged || [],
-          });
+          };
+          supervisorCacheRef.current[cacheKey] = parsedData;
+          setSupervisorSheet(parsedData);
 
           setFaltaAlmacenByLine((prev) => {
             const next = { ...prev };
@@ -701,14 +751,14 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             return next;
           });
 
-          if (!silent) setHiddenOrderIds({});
-        } else if (!silent) {
+          if (!silent && !cached) setHiddenOrderIds({});
+        } else if (!silent && !cached) {
           setSupervisorSheet(null);
         }
       } catch {
-        if (!silent) setSupervisorSheet(null);
+        if (!silent && !cached) setSupervisorSheet(null);
       } finally {
-        if (!silent) setLoadingSupervisor(false);
+        setLoadingSupervisor(false);
       }
     },
     []
@@ -760,6 +810,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   useEffect(() => {
     setSelectedRowNumbers([]);
     setConfirmClearAllArmed(false);
+    setMatchSelectedStyles([]);
   }, [selectedDay, selectedLine]);
 
   useEffect(() => {
@@ -1147,6 +1198,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       const res = await callCuadreFGAS({ action: 'RESTART_WEEK' });
       if (res && res.success) {
         setIsRestartModalOpen(false);
+        supervisorCacheRef.current = {};
         if (Array.isArray(res.backups)) {
           setBackups(res.backups);
         } else {
@@ -1685,7 +1737,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   }, [supervisorSheet, selectedLine, weekData, draftCells, faltaAlmacenByLine, getAlmacenKeyForLine]);
 
   // =========================================================================
-  // PARSEO DINÁMICO DE AUDITORÍA / MATCH (CAPTURADO VS REPORTADO) DESDE SHEET
+  // PARSEO DINÁMICO DE AUDITORÍA / MATCH (CAPTURADO EN NEWSOFT VS REPORTADO)
   // =========================================================================
   const matchBlocks = useMemo<MatchBlockF[]>(() => {
     if (!supervisorSheet || !supervisorSheet.values || supervisorSheet.values.length < 9) {
@@ -1693,6 +1745,27 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     }
     const vals = supervisorSheet.values;
     const bgs = supervisorSheet.backgrounds || [];
+
+    // Mapa auxiliar PO -> Color / TS desde la captura semanal para clasificar órdenes reportadas
+    const poInfoFromWeek = new Map<string, { color: string; isTS: boolean }>();
+    for (const dayKey of DIAS_SEMANA) {
+      const dayBlocks = weekData[dayKey];
+      if (!dayBlocks) continue;
+      for (const lKey of LINEAS_CUADRE_F) {
+        const blk = dayBlocks[lKey];
+        if (!blk) continue;
+        for (const r of blk.rows) {
+          const poUp = (r.orden || '').trim().toUpperCase();
+          if (!poUp) continue;
+          const isTs = detectsTeamSpiritF(r.orden, r.comentario, r.estilo);
+          const prev = poInfoFromWeek.get(poUp);
+          poInfoFromWeek.set(poUp, {
+            color: (r.color || prev?.color || '').trim(),
+            isTS: isTs || Boolean(prev?.isTS),
+          });
+        }
+      }
+    }
 
     const parseBlock = (
       titleLabel: string,
@@ -1707,8 +1780,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     ): MatchBlockF => {
       const capturedRows: MatchCapturedItemF[] = [];
       const reportedRows: MatchReportedItemF[] = [];
+      const capMetaByPo = new Map<string, { color: string; ts: string }>();
 
-      // Escanea dinámicamente desde fila 9 (índice 8) hasta el final de la hoja
       for (let r = 8; r < vals.length; r++) {
         const row = vals[r] || [];
         const bgRow = bgs[r] || [];
@@ -1721,6 +1794,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
         if (capPo && !capPo.toUpperCase().startsWith('PO ')) {
           const bgType = classifyBgColorF(bgRow[capStartCol] || '');
+          const cat = classifyOrderCategoryF(capColor, tsVal, capPo, capStyle);
+          capMetaByPo.set(capPo.toUpperCase(), { color: capColor, ts: tsVal });
           capturedRows.push({
             id: `${titleLabel}_cap_${r}_${capPo}`,
             ts: tsVal,
@@ -1729,8 +1804,14 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             color: capColor,
             capturado: capQty,
             status: bgType === 'GREEN' ? 'MATCHED' : 'ONLY_CAPTURED',
+            category: cat,
           });
         }
+      }
+
+      for (let r = 8; r < vals.length; r++) {
+        const row = vals[r] || [];
+        const bgRow = bgs[r] || [];
 
         const repPo = (row[repStartCol] || '').trim();
         const repStyle = (row[repStartCol + 1] || '').trim();
@@ -1742,12 +1823,21 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           !repPo.toUpperCase().startsWith('CELDA')
         ) {
           const bgType = classifyBgColorF(bgRow[repStartCol] || '');
+          const poUp = repPo.toUpperCase();
+          const fromCap = capMetaByPo.get(poUp);
+          const fromWeek = poInfoFromWeek.get(poUp);
+          const effColor = fromCap?.color || fromWeek?.color || '';
+          const effTs = fromCap?.ts || (fromWeek?.isTS ? 'TS' : '');
+          const cat = classifyOrderCategoryF(effColor, effTs, repPo, repStyle);
+
           reportedRows.push({
             id: `${titleLabel}_rep_${r}_${repPo}`,
             po: repPo,
             estilo: repStyle,
+            color: effColor,
             qty: repQty,
             status: bgType === 'GREEN' ? 'MATCHED' : 'ONLY_REPORTED',
+            category: cat,
           });
         }
       }
@@ -1767,16 +1857,234 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
     const isDualC1C2 = selectedLine === 'CELDA 1' || selectedLine === 'CELDA 2';
     if (isDualC1C2) {
-      // C1 y C2: Celda 1 (T=19, U=20..X=23, Y=24..AA=26) y Celda 2 (AE=30, AF=31..AI=34, AJ=35..AL=37)
       return [
         parseBlock('CELDA 1', 19, 20, 24, 24, 26, 27, 28, 29),
         parseBlock('CELDA 2', 30, 31, 35, 35, 37, 38, 39, 40),
       ];
     }
 
-    // C3, C4, P1, P2, H: R=17 (TS), S=18..V=21 (Capturado), W=22..Y=24 (Reportado)
     return [parseBlock(selectedLine, 17, 18, 22, 22, 24, 25, 26, 27)];
-  }, [supervisorSheet, selectedLine]);
+  }, [supervisorSheet, selectedLine, weekData]);
+
+  // Lista única de estilos disponibles en los bloques de Match para el filtro multi-selección
+  const availableMatchStyles = useMemo(() => {
+    const stylesSet = new Set<string>();
+    matchBlocks.forEach((blk) => {
+      blk.capturedRows.forEach((c) => {
+        if (c.estilo) stylesSet.add(c.estilo.toUpperCase());
+      });
+      blk.reportedRows.forEach((r) => {
+        if (r.estilo) stylesSet.add(r.estilo.toUpperCase());
+      });
+    });
+    return Array.from(stylesSet).sort();
+  }, [matchBlocks]);
+
+  const toggleMatchStyle = (styleUpper: string) => {
+    setMatchSelectedStyles((prev) =>
+      prev.includes(styleUpper)
+        ? prev.filter((s) => s !== styleUpper)
+        : [...prev, styleUpper]
+    );
+  };
+
+  // =========================================================================
+  // IMPRESIÓN NATIVA DE AUDITORÍA / MATCH (CAPTURADO EN NEWSOFT VS REPORTADO)
+  // =========================================================================
+  const executeNativePrintMatch = () => {
+    if (matchBlocks.length === 0) return;
+
+    const nowFormatted = new Date().toLocaleString('es-DO', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    const filterLabelMap: Record<MatchFilterState, string> = {
+      ALL: 'Todos los estados',
+      MATCHED: 'Reportado y Capturado (Verde)',
+      ONLY_CAPTURED: 'Solo Capturado (Amarillo)',
+      ONLY_REPORTED: 'Falta por Capturar (Blanco)',
+    };
+
+    const catLabelMap: Record<MatchCategoryFilter, string> = {
+      ALL: 'Todas las categorías',
+      CUSTOM: 'Personalizadas (CTM)',
+      SIZING_PACK: 'Sizing Packs',
+      STOCK: 'Stock',
+      TS: 'TS (Team Spirit)',
+    };
+
+    const q = matchSearchTerm.trim().toLowerCase();
+
+    const blocksHtml = matchBlocks
+      .map((blk) => {
+        const filteredCap = blk.capturedRows.filter((item) => {
+          if (
+            q &&
+            !item.po.toLowerCase().includes(q) &&
+            !item.estilo.toLowerCase().includes(q) &&
+            !item.color.toLowerCase().includes(q)
+          ) {
+            return false;
+          }
+          if (matchFilter === 'MATCHED' && item.status !== 'MATCHED') return false;
+          if (matchFilter === 'ONLY_CAPTURED' && item.status !== 'ONLY_CAPTURED') return false;
+          if (matchFilter === 'ONLY_REPORTED') return false;
+          if (matchCategoryFilter !== 'ALL' && item.category !== matchCategoryFilter) {
+            return false;
+          }
+          if (
+            matchSelectedStyles.length > 0 &&
+            !matchSelectedStyles.includes(item.estilo.toUpperCase())
+          ) {
+            return false;
+          }
+          return true;
+        });
+
+        const filteredRep = blk.reportedRows.filter((item) => {
+          if (
+            q &&
+            !item.po.toLowerCase().includes(q) &&
+            !item.estilo.toLowerCase().includes(q)
+          ) {
+            return false;
+          }
+          if (matchFilter === 'MATCHED' && item.status !== 'MATCHED') return false;
+          if (matchFilter === 'ONLY_REPORTED' && item.status !== 'ONLY_REPORTED') return false;
+          if (matchFilter === 'ONLY_CAPTURED') return false;
+          if (matchCategoryFilter !== 'ALL' && item.category !== matchCategoryFilter) {
+            return false;
+          }
+          if (
+            matchSelectedStyles.length > 0 &&
+            !matchSelectedStyles.includes(item.estilo.toUpperCase())
+          ) {
+            return false;
+          }
+          return true;
+        });
+
+        const capRowsHtml =
+          filteredCap.length === 0
+            ? `<tr><td colspan="5" style="border:1px solid #94a3b8;padding:8px;text-align:center;color:#64748b;">Sin registros con el filtro seleccionado</td></tr>`
+            : filteredCap
+                .map(
+                  (c) => `<tr>
+                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;font-weight:800;">${escapeHtmlF(c.ts)}</td>
+                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;font-weight:800;${
+                      c.status === 'MATCHED' ? 'background:#bbf7d0;' : 'background:#fef08a;'
+                    }">${escapeHtmlF(c.po)}</td>
+                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;">${escapeHtmlF(c.estilo)}</td>
+                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;">${escapeHtmlF(c.color)}</td>
+                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:right;font-weight:800;">${escapeHtmlF(c.capturado)}</td>
+                  </tr>`
+                )
+                .join('');
+
+        const repRowsHtml =
+          filteredRep.length === 0
+            ? `<tr><td colspan="3" style="border:1px solid #94a3b8;padding:8px;text-align:center;color:#64748b;">Sin registros con el filtro seleccionado</td></tr>`
+            : filteredRep
+                .map(
+                  (r) => `<tr>
+                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;font-weight:800;${
+                      r.status === 'MATCHED' ? 'background:#bbf7d0;' : 'background:#ffffff;'
+                    }">${escapeHtmlF(r.po)}</td>
+                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;">${escapeHtmlF(r.estilo)}</td>
+                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:right;font-weight:800;">${escapeHtmlF(r.qty)}</td>
+                  </tr>`
+                )
+                .join('');
+
+        return `<div style="margin-bottom:16px;page-break-inside:avoid;">
+          <div style="background:#1e3a8a;color:#fff;padding:5px 8px;font-weight:900;font-size:11px;display:flex;justify-content:space-between;border:1px solid #0f172a;">
+            <span>MÓDULO: ${escapeHtmlF(blk.title)}</span>
+            <span>Total Cap: ${escapeHtmlF(blk.totalCapturado)} | Pers: ${escapeHtmlF(blk.personalizadas)} (${escapeHtmlF(blk.percent)}) | Stock: ${escapeHtmlF(blk.stock)} | Meta: ${escapeHtmlF(blk.meta)} | Falta: ${escapeHtmlF(blk.falta)}</span>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;margin-top:6px;">
+            <table style="width:58%;border-collapse:collapse;font-size:10px;">
+              <thead>
+                <tr><th colspan="5" style="background:#1d4ed8;color:#fff;padding:4px;border:1px solid #1e293b;">CAPTURADO EN NEWSOFT (${filteredCap.length})</th></tr>
+                <tr>
+                  <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">TS</th>
+                  <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">PO CAPTURADO</th>
+                  <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">ESTILO</th>
+                  <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">COLOR</th>
+                  <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;"># CAPTURADO</th>
+                </tr>
+              </thead>
+              <tbody>${capRowsHtml}</tbody>
+            </table>
+            <table style="width:40%;border-collapse:collapse;font-size:10px;">
+              <thead>
+                <tr><th colspan="3" style="background:#4338ca;color:#fff;padding:4px;border:1px solid #1e293b;">REPORTADO POR SUPERVISOR (${filteredRep.length})</th></tr>
+                <tr>
+                  <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">PO REPORTADO</th>
+                  <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">ESTILO</th>
+                  <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">QTY REPORTADA</th>
+                </tr>
+              </thead>
+              <tbody>${repRowsHtml}</tbody>
+            </table>
+          </div>
+        </div>`;
+      })
+      .join('');
+
+    const printWin = window.open('', '_blank', 'width=1250,height=850');
+    if (!printWin) {
+      setNotification({
+        type: 'error',
+        text: 'El navegador bloqueó la ventana de impresión. Permite las ventanas emergentes.',
+      });
+      return;
+    }
+
+    const htmlDoc = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <title>Auditoría Match Cuadre F - ${escapeHtmlF(supervisorTabName)}</title>
+  <style>
+    @page { size: landscape; margin: 9mm; }
+    body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; padding: 10px; background: #fff; }
+    .top-bar { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 5px; margin-bottom: 8px; }
+    .title-main { font-size: 15px; font-weight: 900; }
+    .sub-info { font-size: 9.5px; color: #475569; margin-top: 2px; }
+    .badge-box { border: 1.5px solid #0f172a; padding: 3px 9px; border-radius: 6px; text-align: right; font-size: 9.5px; font-weight: 800; }
+  </style>
+</head>
+<body>
+  <div class="top-bar">
+    <div>
+      <div class="title-main">BOOMBAH WORKSPACE • AUDITORÍA / MATCH CUADRE F (${escapeHtmlF(supervisorTabName)})</div>
+      <div class="sub-info">Impreso por: ${escapeHtmlF(authenticatedUser || 'OPERADOR')} • ${escapeHtmlF(nowFormatted)} • Estado: ${escapeHtmlF(filterLabelMap[matchFilter])} • Categoría: ${escapeHtmlF(catLabelMap[matchCategoryFilter])}${matchSelectedStyles.length > 0 ? ` • Estilos: ${escapeHtmlF(matchSelectedStyles.join(', '))}` : ''}${q ? ` • Búsqueda: "${escapeHtmlF(q)}"` : ''}</div>
+    </div>
+    <div class="badge-box">
+      <div>CAPTURADO EN NEWSOFT VS REPORTADO</div>
+      <div style="font-size:8.5px;color:#334155;">Verde: Match | Amarillo: Solo Capturado | Blanco: Falta Capturar</div>
+    </div>
+  </div>
+  ${blocksHtml}
+  <script>
+    window.onload = function() {
+      setTimeout(function() {
+        window.focus();
+        window.print();
+      }, 250);
+    };
+  </script>
+</body>
+</html>`;
+
+    printWin.document.open();
+    printWin.document.write(htmlDoc);
+    printWin.document.close();
+  };
 
   const visibleC1Orders = useMemo(() => {
     if (!parsedSupervisor) return [];
@@ -3705,61 +4013,148 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
               </div>
             )}
 
-            {/* SUB-VISTA B: AUDITORÍA / MATCH (CAPTURADO VS REPORTADO) */}
+            {/* SUB-VISTA B: AUDITORÍA / MATCH (CAPTURADO EN NEWSOFT VS REPORTADO) */}
             {!isGlobalSearchActive && moduleSubMode === 'MATCH' && (
               <div className="space-y-4">
-                {/* Barra de Filtros Rápidos por Estado + Buscador */}
-                <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0d1017] p-3 rounded-xl border border-white/10">
-                  <div className="flex flex-wrap items-center gap-1.5">
+                {/* Panel de Filtros por Estado + Categoría + Selección Múltiple de Estilos + Imprimir */}
+                <div className="bg-[#0d1017] p-3 rounded-xl border border-white/10 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {/* Filtros por Estado de Match */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setMatchFilter('ALL')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                          matchFilter === 'ALL'
+                            ? 'bg-[#00f2fe] text-[#0b0e14]'
+                            : 'bg-white/5 text-gray-300 hover:text-white'
+                        }`}
+                      >
+                        Todos
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMatchFilter('MATCHED')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                          matchFilter === 'MATCHED'
+                            ? 'bg-emerald-500 text-black'
+                            : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25'
+                        }`}
+                      >
+                        🟢 Reportado y Capturado
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMatchFilter('ONLY_CAPTURED')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                          matchFilter === 'ONLY_CAPTURED'
+                            ? 'bg-amber-400 text-black'
+                            : 'bg-amber-500/15 text-amber-300 border border-amber-500/35 hover:bg-amber-500/25'
+                        }`}
+                      >
+                        🟡 Solo Capturado
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMatchFilter('ONLY_REPORTED')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                          matchFilter === 'ONLY_REPORTED'
+                            ? 'bg-slate-200 text-black'
+                            : 'bg-white/10 text-gray-200 border border-white/20 hover:bg-white/15'
+                        }`}
+                      >
+                        ⚪ Falta por Capturar
+                      </button>
+                    </div>
+
+                    {/* Buscador + Botón Imprimir Match */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          placeholder="Filtrar PO o Estilo en Match..."
+                          value={matchSearchTerm}
+                          onChange={(e) => setMatchSearchTerm(e.target.value)}
+                          className="pl-8 pr-7 py-1.5 rounded-lg bg-[#12161f] border border-white/15 focus:border-[#00f2fe] text-xs text-white placeholder-gray-500 outline-none w-52"
+                        />
+                        {matchSearchTerm && (
+                          <button
+                            type="button"
+                            onClick={() => setMatchSearchTerm('')}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={executeNativePrintMatch}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs transition-all cursor-pointer shadow-[0_0_12px_rgba(0,242,254,0.25)]"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>Imprimir Match</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Fila 2: Filtros por Categoría (Personalizadas CTM, Sizing Packs, Stock, TS) */}
+                  <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/10">
+                    <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase text-gray-400 mr-1">
+                      <Filter className="w-3 h-3 text-[#00f2fe]" />
+                      <span>Categoría:</span>
+                    </span>
                     <button
                       type="button"
-                      onClick={() => setMatchFilter('ALL')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                        matchFilter === 'ALL'
-                          ? 'bg-[#00f2fe] text-[#0b0e14]'
+                      onClick={() => setMatchCategoryFilter('ALL')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
+                        matchCategoryFilter === 'ALL'
+                          ? 'bg-white text-black'
                           : 'bg-white/5 text-gray-300 hover:text-white'
                       }`}
                     >
-                      Todos
+                      Todas
                     </button>
                     <button
                       type="button"
-                      onClick={() => setMatchFilter('MATCHED')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                        matchFilter === 'MATCHED'
-                          ? 'bg-emerald-500 text-black'
+                      onClick={() => setMatchCategoryFilter('CUSTOM')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
+                        matchCategoryFilter === 'CUSTOM'
+                          ? 'bg-emerald-400 text-black'
                           : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25'
                       }`}
                     >
-                      🟢 Reportado y Capturado
+                      Personalizadas (CTM)
                     </button>
                     <button
                       type="button"
-                      onClick={() => setMatchFilter('ONLY_CAPTURED')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                        matchFilter === 'ONLY_CAPTURED'
-                          ? 'bg-amber-400 text-black'
-                          : 'bg-amber-500/15 text-amber-300 border border-amber-500/35 hover:bg-amber-500/25'
+                      onClick={() => setMatchCategoryFilter('SIZING_PACK')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
+                        matchCategoryFilter === 'SIZING_PACK'
+                          ? 'bg-purple-400 text-black'
+                          : 'bg-purple-500/15 text-purple-300 border border-purple-500/35 hover:bg-purple-500/25'
                       }`}
                     >
-                      🟡 Solo Capturado
+                      Sizing Packs
                     </button>
                     <button
                       type="button"
-                      onClick={() => setMatchFilter('ONLY_REPORTED')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                        matchFilter === 'ONLY_REPORTED'
-                          ? 'bg-slate-200 text-black'
-                          : 'bg-white/10 text-gray-200 border border-white/20 hover:bg-white/15'
+                      onClick={() => setMatchCategoryFilter('STOCK')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
+                        matchCategoryFilter === 'STOCK'
+                          ? 'bg-indigo-400 text-black'
+                          : 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/35 hover:bg-indigo-500/25'
                       }`}
                     >
-                      ⚪ Falta por Capturar
+                      Stock
                     </button>
                     <button
                       type="button"
-                      onClick={() => setMatchFilter('TS')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                        matchFilter === 'TS'
+                      onClick={() => setMatchCategoryFilter('TS')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
+                        matchCategoryFilter === 'TS'
                           ? 'bg-sky-400 text-black'
                           : 'bg-sky-500/15 text-sky-300 border border-sky-500/35 hover:bg-sky-500/25'
                       }`}
@@ -3768,25 +4163,40 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                     </button>
                   </div>
 
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      placeholder="Filtrar PO o Estilo en Match..."
-                      value={matchSearchTerm}
-                      onChange={(e) => setMatchSearchTerm(e.target.value)}
-                      className="pl-8 pr-7 py-1.5 rounded-lg bg-[#12161f] border border-white/15 focus:border-[#00f2fe] text-xs text-white placeholder-gray-500 outline-none w-56"
-                    />
-                    {matchSearchTerm && (
-                      <button
-                        type="button"
-                        onClick={() => setMatchSearchTerm('')}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
+                  {/* Fila 3: Filtro Multi-Selección por Estilo */}
+                  {availableMatchStyles.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/10">
+                      <span className="text-[10px] font-black uppercase text-gray-400 mr-1">
+                        Estilos ({matchSelectedStyles.length > 0 ? `${matchSelectedStyles.length} sel.` : 'Todos'}):
+                      </span>
+                      {matchSelectedStyles.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setMatchSelectedStyles([])}
+                          className="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40 text-[10px] font-black cursor-pointer"
+                        >
+                          Limpiar ({matchSelectedStyles.length})
+                        </button>
+                      )}
+                      {availableMatchStyles.map((st) => {
+                        const active = matchSelectedStyles.includes(st);
+                        return (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => toggleMatchStyle(st)}
+                            className={`px-2 py-0.5 rounded-md font-mono text-[11px] font-bold transition-all cursor-pointer border ${
+                              active
+                                ? 'bg-[#00f2fe] text-[#0b0e14] border-[#00f2fe] font-black'
+                                : 'bg-[#12161f] text-gray-300 border-white/10 hover:border-white/30'
+                            }`}
+                          >
+                            {st}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 {loadingSupervisor ? (
@@ -3808,10 +4218,23 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                         ) {
                           return false;
                         }
-                        if (matchFilter === 'MATCHED') return item.status === 'MATCHED';
-                        if (matchFilter === 'ONLY_CAPTURED') return item.status === 'ONLY_CAPTURED';
+                        if (matchFilter === 'MATCHED' && item.status !== 'MATCHED') return false;
+                        if (matchFilter === 'ONLY_CAPTURED' && item.status !== 'ONLY_CAPTURED') {
+                          return false;
+                        }
                         if (matchFilter === 'ONLY_REPORTED') return false;
-                        if (matchFilter === 'TS') return item.ts.toUpperCase() === 'TS';
+                        if (
+                          matchCategoryFilter !== 'ALL' &&
+                          item.category !== matchCategoryFilter
+                        ) {
+                          return false;
+                        }
+                        if (
+                          matchSelectedStyles.length > 0 &&
+                          !matchSelectedStyles.includes(item.estilo.toUpperCase())
+                        ) {
+                          return false;
+                        }
                         return true;
                       });
 
@@ -3823,9 +4246,23 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                         ) {
                           return false;
                         }
-                        if (matchFilter === 'MATCHED') return item.status === 'MATCHED';
-                        if (matchFilter === 'ONLY_REPORTED') return item.status === 'ONLY_REPORTED';
-                        if (matchFilter === 'ONLY_CAPTURED' || matchFilter === 'TS') return false;
+                        if (matchFilter === 'MATCHED' && item.status !== 'MATCHED') return false;
+                        if (matchFilter === 'ONLY_REPORTED' && item.status !== 'ONLY_REPORTED') {
+                          return false;
+                        }
+                        if (matchFilter === 'ONLY_CAPTURED') return false;
+                        if (
+                          matchCategoryFilter !== 'ALL' &&
+                          item.category !== matchCategoryFilter
+                        ) {
+                          return false;
+                        }
+                        if (
+                          matchSelectedStyles.length > 0 &&
+                          !matchSelectedStyles.includes(item.estilo.toUpperCase())
+                        ) {
+                          return false;
+                        }
                         return true;
                       });
 
@@ -3862,12 +4299,12 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                             </div>
                           </div>
 
-                          {/* Dos Tablas Paralelas: CAPTURADO vs REPORTADO */}
+                          {/* Dos Tablas Paralelas: CAPTURADO EN NEWSOFT vs REPORTADO */}
                           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-                            {/* Tabla Izquierda: CAPTURADO (7 cols) */}
+                            {/* Tabla Izquierda: CAPTURADO EN NEWSOFT (7 cols) */}
                             <div className="xl:col-span-7 overflow-auto max-h-[50vh] custom-scrollbar rounded-xl border border-white/10">
                               <div className="bg-blue-800/60 text-white font-black uppercase text-[11px] px-3 py-1.5 text-center tracking-wider">
-                                CAPTURADO EN NETSUITE ({filteredCap.length})
+                                CAPTURADO EN NEWSOFT ({filteredCap.length})
                               </div>
                               <table className="w-full text-center text-xs font-mono border-collapse">
                                 <thead className="sticky top-0 bg-[#161c28] text-[10px] text-gray-300 uppercase">
