@@ -645,8 +645,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       });
       if (res && res.success && res.weekLines) {
         setWeekData(res.weekLines);
-        setDraftCells({});
-        setSelectedRowNumbers([]);
+        if (!silent) {
+          setDraftCells({});
+          setSelectedRowNumbers([]);
+        }
         setLastSync(new Date().toLocaleTimeString());
       } else if (!silent && res?.error) {
         setNotification({ type: 'error', text: res.error });
@@ -757,6 +759,31 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       loadSupervisorSheet(selectedLine, selectedFileId, false);
     }
   }, [activeView, selectedLine, selectedFileId, loadSupervisorSheet]);
+
+  // Sincronización automática silenciosa cada 15 segundos para ver cambios de otras PC
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (document.hidden) return;
+      if (pendingSyncCount > 0 || isRowActionLoading) return;
+      if (Object.keys(draftCells).length > 0) return;
+
+      if (activeView === 'DIAS_LINEAS') {
+        loadWeekData(selectedFileId, true);
+        loadSupervisorSheet(selectedLine, selectedFileId, true);
+      }
+    }, 15000);
+
+    return () => clearInterval(interval);
+  }, [
+    activeView,
+    selectedFileId,
+    selectedLine,
+    pendingSyncCount,
+    isRowActionLoading,
+    draftCells,
+    loadWeekData,
+    loadSupervisorSheet,
+  ]);
 
   useEffect(() => {
     setSelectedRowNumbers([]);
@@ -2752,7 +2779,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="inline-flex items-center gap-1 text-[11px] font-black uppercase text-gray-400 mr-1">
                       <Layers className="w-3.5 h-3.5 text-[#39ff14]" />
-                      <span>Línea:</span>
+                      <span>Módulo:</span>
                     </div>
 
                     {LINEAS_PRODUCCION.map((lineKey) => {
