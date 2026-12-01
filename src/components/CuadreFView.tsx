@@ -202,11 +202,17 @@ interface ParsedSupervisorViewF {
   c2Orders: ParsedSupervisorOrderRowF[];
 }
 
+interface ScreenshotItem {
+  id: string;
+  label: string;
+  dataUrl: string;
+}
+
 interface CuadreFViewProps {
   authenticatedUser?: string | null;
 }
 
-const SCREENSHOT_STORAGE_PREFIX_F = 'boombah_cuadref_sup_screenshot_v1_';
+const SCREENSHOT_STORAGE_PREFIX_F = 'boombah_cuadref_sup_screenshots_v2_';
 const ALMACEN_STORAGE_PREFIX_F = 'boombah_cuadref_falta_almacen_v1_';
 
 function detectsTeamSpiritF(orden: string, comentario: string, estilo: string): boolean {
@@ -292,13 +298,15 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   const [loadingDay, setLoadingDay] = useState<boolean>(false);
   const [lastSync, setLastSync] = useState<string>('');
 
-  // Hoja del Supervisor + Falta por Almacén + Impresión
+  // Hoja del Supervisor + Falta por Almacén + Galería de Capturas Múltiples + Impresión
   const [supervisorSheet, setSupervisorSheet] = useState<SupervisorSheetDataF | null>(null);
   const [loadingSupervisor, setLoadingSupervisor] = useState<boolean>(false);
   const [hideZeroPcRows, setHideZeroPcRows] = useState<boolean>(false);
   const [hiddenOrderIds, setHiddenOrderIds] = useState<Record<string, boolean>>({});
   const [isPrintModalOpen, setIsPrintModalOpen] = useState<boolean>(false);
-  const [pastedScreenshots, setPastedScreenshots] = useState<Record<string, string>>({});
+  const [pastedScreenshotsMap, setPastedScreenshotsMap] = useState<
+    Record<string, ScreenshotItem[]>
+  >({});
   const [faltaAlmacenByLine, setFaltaAlmacenByLine] = useState<Record<string, string>>({});
 
   // Pestañas de resumen
@@ -350,7 +358,10 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     try {
       const saved = localStorage.getItem(screenshotKey);
       if (saved) {
-        setPastedScreenshots((prev) => ({ ...prev, [screenshotKey]: saved }));
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          setPastedScreenshotsMap((prev) => ({ ...prev, [screenshotKey]: parsed }));
+        }
       }
       const nextAlmacen: Record<string, string> = {};
       LINEAS_CUADRE_F.forEach((l) => {
@@ -391,23 +402,84 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     [getAlmacenKeyForLine, isReadOnlyBackup, selectedFileId]
   );
 
-  const saveScreenshotDataUrl = useCallback(
-    (dataUrl: string) => {
-      setPastedScreenshots((prev) => ({ ...prev, [screenshotKey]: dataUrl }));
-      try {
-        localStorage.setItem(screenshotKey, dataUrl);
-      } catch {
-        setNotification({
-          type: 'error',
-          text: 'La imagen es muy pesada para guardarla en caché local, pero se muestra en pantalla.',
-        });
-      }
+  const addScreenshotItem = useCallback(
+    (dataUrl: string, customLabel?: string) => {
+      setPastedScreenshotsMap((prev) => {
+        const currentList = prev[screenshotKey] || [];
+        const defaultLabel =
+          customLabel ||
+          (supervisorTabName === 'C1 y C2'
+            ? currentList.length === 0
+              ? 'CELDA 1'
+              : currentList.length === 1
+              ? 'CELDA 2'
+              : `${selectedLine} #${currentList.length + 1}`
+            : `${supervisorTabName} #${currentList.length + 1}`);
+
+        const nextList: ScreenshotItem[] = [
+          ...currentList,
+          {
+            id: `img_${Date.now()}_${Math.round(Math.random() * 10000)}`,
+            label: defaultLabel,
+            dataUrl,
+          },
+        ];
+
+        try {
+          localStorage.setItem(screenshotKey, JSON.stringify(nextList));
+        } catch {
+          setNotification({
+            type: 'error',
+            text: 'Las imágenes superan el límite de caché local, pero se muestran y se imprimen correctamente.',
+          });
+        }
+
+        return { ...prev, [screenshotKey]: nextList };
+      });
+    },
+    [screenshotKey, supervisorTabName, selectedLine]
+  );
+
+  const updateScreenshotLabel = useCallback(
+    (itemId: string, newLabel: string) => {
+      setPastedScreenshotsMap((prev) => {
+        const currentList = prev[screenshotKey] || [];
+        const nextList = currentList.map((it) =>
+          it.id === itemId ? { ...it, label: newLabel } : it
+        );
+        try {
+          localStorage.setItem(screenshotKey, JSON.stringify(nextList));
+        } catch {
+          // Ignorar
+        }
+        return { ...prev, [screenshotKey]: nextList };
+      });
     },
     [screenshotKey]
   );
 
-  const handleClearScreenshot = () => {
-    setPastedScreenshots((prev) => {
+  const removeSingleScreenshot = useCallback(
+    (itemId: string) => {
+      setPastedScreenshotsMap((prev) => {
+        const currentList = prev[screenshotKey] || [];
+        const nextList = currentList.filter((it) => it.id !== itemId);
+        try {
+          if (nextList.length === 0) {
+            localStorage.removeItem(screenshotKey);
+          } else {
+            localStorage.setItem(screenshotKey, JSON.stringify(nextList));
+          }
+        } catch {
+          // Ignorar
+        }
+        return { ...prev, [screenshotKey]: nextList };
+      });
+    },
+    [screenshotKey]
+  );
+
+  const handleClearAllScreenshots = () => {
+    setPastedScreenshotsMap((prev) => {
       const next = { ...prev };
       delete next[screenshotKey];
       return next;
@@ -422,37 +494,40 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   const handlePasteScreenshot = (e: React.ClipboardEvent) => {
     const items = e.clipboardData?.items;
     if (!items) return;
+    let pastedAny = false;
     for (let i = 0; i < items.length; i++) {
       if (items[i].type.indexOf('image') !== -1) {
         const file = items[i].getAsFile();
         if (!file) continue;
+        pastedAny = true;
         const reader = new FileReader();
         reader.onload = (ev) => {
           if (typeof ev.target?.result === 'string') {
-            saveScreenshotDataUrl(ev.target.result);
+            addScreenshotItem(ev.target.result);
             setNotification({
               type: 'success',
-              text: `Captura pegada en la Hoja del Supervisor (${supervisorTabName}).`,
+              text: `Captura agregada en la Hoja del Supervisor (${supervisorTabName}).`,
             });
           }
         };
         reader.readAsDataURL(file);
-        e.preventDefault();
-        break;
       }
     }
+    if (pastedAny) e.preventDefault();
   };
 
   const handleFileUploadScreenshot = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      if (typeof ev.target?.result === 'string') {
-        saveScreenshotDataUrl(ev.target.result);
-      }
-    };
-    reader.readAsDataURL(file);
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    Array.from(files).forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        if (typeof ev.target?.result === 'string') {
+          addScreenshotItem(ev.target.result);
+        }
+      };
+      reader.readAsDataURL(file);
+    });
     e.target.value = '';
   };
 
@@ -1336,13 +1411,9 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     const hasWeekLoaded = Object.keys(weekData).length > 0;
 
     if (isDualC1C2) {
-      // En C1 y C2:
-      // Tabla izquierda (Cols A..E -> índices 0..4): Orders, CONTRATO., REPORTADO, ED, PC
-      // Tabla derecha (Cols G..K -> índices 6..10): Orders, CONTRATO., REPORTADO, ED, PC
       for (let r = 19; r < vals.length; r++) {
         const row = vals[r] || [];
 
-        // Izquierda: FULL DYE CELDA 1
         const c1Ord = (row[0] || '').trim();
         const c1Cont = (row[1] || '').trim();
         const c1RepSheet = (row[2] || '').trim();
@@ -1370,7 +1441,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           });
         }
 
-        // Derecha: FULL DYE CELDA 2
         const c2Ord = (row[6] || '').trim();
         const c2Cont = (row[7] || '').trim();
         const c2RepSheet = (row[8] || '').trim();
@@ -1508,10 +1578,10 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       : parsedSupervisor.singleOrders.filter((r) => r.isPcZero).length
     : 0;
 
-  const activeScreenshotUrl = pastedScreenshots[screenshotKey] || '';
+  const activeScreenshotsList = pastedScreenshotsMap[screenshotKey] || [];
 
   // =========================================================================
-  // IMPRESIÓN NATIVA DIRECTA (INCLUYE CELDA 1 Y CELDA 2 LADO A LADO)
+  // IMPRESIÓN NATIVA DIRECTA (INCLUYE CELDA 1, CELDA 2 Y TODAS LAS CAPTURAS)
   // =========================================================================
   const executeNativePrintSupervisor = (mode: 'filtered' | 'all') => {
     setIsPrintModalOpen(false);
@@ -1683,11 +1753,22 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       </table>`;
     }
 
-    const screenshotHtml = activeScreenshotUrl
-      ? `<div style="margin-top:14px;text-align:center;page-break-inside:avoid;">
-           <img src="${activeScreenshotUrl}" style="max-width:100%;max-height:270px;object-fit:contain;border:1px solid #cbd5e1;padding:4px;" />
-         </div>`
-      : '';
+    const screenshotsHtml =
+      activeScreenshotsList.length > 0
+        ? `<div style="margin-top:14px;display:grid;grid-template-columns:${
+            activeScreenshotsList.length > 1 ? '1fr 1fr' : '1fr'
+          };gap:12px;page-break-inside:avoid;">
+            ${activeScreenshotsList
+              .map(
+                (item) => `
+              <div style="border:1px solid #cbd5e1;padding:6px;text-align:center;border-radius:4px;">
+                <div style="font-size:10px;font-weight:900;color:#1e3a8a;margin-bottom:4px;text-transform:uppercase;">${escapeHtmlF(item.label)}</div>
+                <img src="${item.dataUrl}" style="max-width:100%;max-height:240px;object-fit:contain;" />
+              </div>`
+              )
+              .join('')}
+           </div>`
+        : '';
 
     const htmlDoc = `<!DOCTYPE html>
 <html>
@@ -1740,7 +1821,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   </table>
 
   ${ordersSectionHtml}
-  ${screenshotHtml}
+  ${screenshotsHtml}
 
   <script>
     window.onload = function() {
@@ -1951,11 +2032,9 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         if (cnt > 1) sameDayDuplicateDays.push(d);
       });
 
-      // Si dice PO COMPARTIDO o Team Spirit, NO se marca como repetido
       const isSameDayDuplicateInActiveDay =
         !entry.isSharedPO && !entry.isTeamSpirit && (countByDay.get(selectedDay) || 0) > 1;
 
-      // Si la cantidad reportada acumulada excede la cantidad que pide (incluso en PO Compartido), sí alerta
       const isOverPide =
         !entry.isTeamSpirit && entry.maxPide > 0 && entry.totalReportadoWeek > entry.maxPide;
       const excessAmount = isOverPide ? entry.totalReportadoWeek - entry.maxPide : 0;
@@ -3638,7 +3717,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
               </div>
             )}
 
-            {/* 3. Zona de Captura de Pantalla (Ctrl + V) */}
+            {/* 3. Galería de Capturas de Pantalla Múltiples (Ctrl + V) */}
             <div
               tabIndex={0}
               onPaste={handlePasteScreenshot}
@@ -3648,8 +3727,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                 <div className="flex items-center gap-2 text-xs font-black uppercase text-[#00f2fe]">
                   <ClipboardPaste className="w-4 h-4" />
                   <span>
-                    Captura de Pantalla del Supervisor ({supervisorTabName}) — Haz clic aquí y
-                    presiona Ctrl + V
+                    Capturas de Pantalla ({supervisorTabName}) — Haz clic aquí y presiona Ctrl + V
+                    para agregar una o varias fotos ({activeScreenshotsList.length})
                   </span>
                 </div>
 
@@ -3658,6 +3737,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                     ref={fileInputRef}
                     type="file"
                     accept="image/*"
+                    multiple
                     onChange={handleFileUploadScreenshot}
                     className="hidden"
                   />
@@ -3667,29 +3747,59 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-gray-200 border border-white/10 text-xs font-bold cursor-pointer"
                   >
                     <ImageIcon className="w-3.5 h-3.5 text-[#00f2fe]" />
-                    <span>Subir Imagen</span>
+                    <span>Subir Imagen(es)</span>
                   </button>
 
-                  {activeScreenshotUrl && (
+                  {activeScreenshotsList.length > 0 && (
                     <button
                       type="button"
-                      onClick={handleClearScreenshot}
+                      onClick={handleClearAllScreenshots}
                       className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40 text-xs font-bold cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      <span>Quitar Captura</span>
+                      <span>Quitar Todas ({activeScreenshotsList.length})</span>
                     </button>
                   )}
                 </div>
               </div>
 
-              {activeScreenshotUrl ? (
-                <div className="rounded-xl overflow-hidden border border-white/15 bg-white p-2 flex justify-center">
-                  <img
-                    src={activeScreenshotUrl}
-                    alt={`Captura ${supervisorTabName}`}
-                    className="max-h-[360px] w-auto object-contain"
-                  />
+              {activeScreenshotsList.length > 0 ? (
+                <div
+                  className={`grid gap-4 ${
+                    activeScreenshotsList.length > 1 ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'
+                  }`}
+                >
+                  {activeScreenshotsList.map((item) => (
+                    <div
+                      key={item.id}
+                      className="rounded-xl overflow-hidden border border-white/15 bg-[#12161f] p-2.5 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <input
+                          type="text"
+                          value={item.label}
+                          onChange={(e) => updateScreenshotLabel(item.id, e.target.value)}
+                          placeholder="Etiqueta (ej. CELDA 1, CELDA 2)..."
+                          className="px-2.5 py-1 rounded-lg bg-[#0d1017] border border-white/15 focus:border-[#00f2fe] text-xs font-black uppercase text-[#00f2fe] outline-none flex-1"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => removeSingleScreenshot(item.id)}
+                          title="Eliminar esta captura"
+                          className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="rounded-lg overflow-hidden bg-white p-2 flex justify-center">
+                        <img
+                          src={item.dataUrl}
+                          alt={item.label}
+                          className="max-h-[300px] w-auto object-contain"
+                        />
+                      </div>
+                    </div>
+                  ))}
                 </div>
               ) : (
                 <div className="py-6 text-center text-xs text-gray-400">
@@ -3697,7 +3807,12 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                   <kbd className="px-2 py-0.5 rounded bg-white/10 text-white font-mono">
                     Ctrl + V
                   </kbd>{' '}
-                  para pegar aquí la captura de Código Dept./Módulo (Celda 1 y Celda 2).
+                  para pegar la captura de <strong>CELDA 1</strong> y luego vuelve a presionar{' '}
+                  <kbd className="px-2 py-0.5 rounded bg-white/10 text-white font-mono">
+                    Ctrl + V
+                  </kbd>{' '}
+                  para agregar la captura de <strong>CELDA 2</strong>. Todas saldrán juntas al
+                  imprimir.
                 </div>
               )}
             </div>
@@ -3847,7 +3962,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
             <p className="text-xs text-gray-300 leading-relaxed">
               Selecciona qué órdenes deseas incluir en la hoja de impresión (incluye resumen semanal,
-              Falta por Almacén y captura pegada):
+              Falta por Almacén y las {activeScreenshotsList.length} captura(s) pegada(s)):
             </p>
 
             <div className="space-y-2.5">
