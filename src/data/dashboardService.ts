@@ -25,7 +25,7 @@ export const INITIAL_FALLBACK_DASHBOARD: DashboardData = {
   lastUpdated: new Date().toLocaleTimeString(),
 };
 
-const WEB_APP_DASHBOARD_URL =
+export const WEB_APP_DASHBOARD_URL =
   'https://script.google.com/macros/s/AKfycbxMN9J7ZwYqRehAU5H5ugbTtAtbySfC8dNb05PhhUWlmJBtRJILVV0EMylxjdjkpT862w/exec';
 
 export async function fetchLiveDashboardData(): Promise<{ data: DashboardData | null; isLive: boolean }> {
@@ -53,9 +53,10 @@ export async function fetchLiveDashboardData(): Promise<{ data: DashboardData | 
       return { data: null, isLive: false };
     }
 
-    const parsedData: DashboardData = {
+    const parsedData: DashboardData & { appVersion?: string } = {
       ...json,
       status: json.status || 'SUCCESS',
+      appVersion: json.appVersion ? String(json.appVersion).trim() : undefined,
       kpiMochilas: json.kpiMochilas || INITIAL_FALLBACK_DASHBOARD.kpiMochilas,
       mochilas: json.mochilas || [],
       kpiApparel: json.kpiApparel || INITIAL_FALLBACK_DASHBOARD.kpiApparel,
@@ -77,4 +78,43 @@ export async function fetchLiveDashboardData(): Promise<{ data: DashboardData | 
     console.warn('Reintentando sincronización con Google Apps Script...', err);
     return { data: null, isLive: false };
   }
+}
+
+export async function forceGlobalDashboardUpgrade(): Promise<{
+  status: string;
+  appVersion?: string;
+  message?: string;
+}> {
+  const url = `${WEB_APP_DASHBOARD_URL}?action=forceGlobalRefresh&_t=${Date.now()}`;
+
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+      },
+    });
+    if (response.ok) {
+      return await response.json();
+    }
+  } catch {
+    // Fallback JSONP si hay restricción de red/CORS
+  }
+
+  return new Promise((resolve, reject) => {
+    const cb = 'gas_wip_force_upgrade_cb_' + Math.round(100000 * Math.random());
+    (window as any)[cb] = (data: any) => {
+      delete (window as any)[cb];
+      if (document.body.contains(script)) document.body.removeChild(script);
+      resolve(data);
+    };
+    const script = document.createElement('script');
+    script.src = `${url}&callback=${cb}`;
+    script.onerror = () => {
+      delete (window as any)[cb];
+      if (document.body.contains(script)) document.body.removeChild(script);
+      reject(new Error('No se pudo conectar con Google Apps Script del Dashboard WIP.'));
+    };
+    document.body.appendChild(script);
+  });
 }
