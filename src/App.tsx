@@ -611,22 +611,6 @@ export default function App() {
         </button>
       )}
 
-      {/* Botón flotante exclusivo para Juan Mercado: Forzar Upgrade Global en todas las pantallas */}
-      {isJuanMercado && (
-        <button
-          type="button"
-          disabled={isForcingGlobalUpgrade}
-          onClick={handleForceGlobalUpgrade}
-          title="Enviar aviso de actualización de versión a todas las pantallas abiertas"
-          className="fixed bottom-4 right-4 z-50 inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-emerald-500 hover:bg-emerald-400 text-[#0b0e14] font-black text-xs shadow-[0_0_20px_rgba(16,185,129,0.5)] border border-emerald-300/60 transition-all cursor-pointer disabled:opacity-50"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${isForcingGlobalUpgrade ? 'animate-spin' : ''}`} />
-          <span>
-            {isForcingGlobalUpgrade ? 'ACTUALIZANDO PANTALLAS...' : 'FORZAR UPGRADE GLOBAL'}
-          </span>
-        </button>
-      )}
-
       <div className="flex flex-1 w-full overflow-hidden">
         <Sidebar
           activeTab={activeTab}
@@ -635,6 +619,9 @@ export default function App() {
           headerVisible={headerVisible}
           onSelectTab={handleSelectTab}
           onLogout={handleLogout}
+          isJuanMercado={isJuanMercado}
+          isForcingGlobalUpgrade={isForcingGlobalUpgrade}
+          onForceGlobalUpgrade={handleForceGlobalUpgrade}
         />
 
         <main className="flex-1 min-w-0 flex flex-col overflow-y-auto custom-scrollbar pt-16">
