@@ -345,6 +345,33 @@ function detectsSharedCommentF(comentario: string): boolean {
   return /\bpo\s*compartido\b/.test(clean) || /\bcompartido\b/.test(clean);
 }
 
+// Detecta si en el comentario dice "SEMANA XX" o "CAPTURADO EL DD/MM/YYYY" (capturado en semana anterior)
+function parsePriorWeekCaptureF(comentario: string): { isPrior: boolean; badgeText: string } {
+  const raw = String(comentario || '').trim();
+  if (!raw) return { isPrior: false, badgeText: '' };
+
+  const semMatch = raw.match(/\bSEMANA\s*(\d+)\b/i);
+  const dateMatch = raw.match(/\b(\d{1,2}[\/\-]\d{1,2}(?:[\/\-]\d{2,4})?)\b/);
+  const capDiaMatch = raw.match(/\bCAPTURADO\s*(?:EL\s*)?(?:D[IÍ]A\s*)?([A-Z0-9\/\-]+)/i);
+
+  if (!semMatch && !capDiaMatch) {
+    return { isPrior: false, badgeText: '' };
+  }
+
+  const parts: string[] = [];
+  if (semMatch) parts.push(`Semana ${semMatch[1]}`);
+  if (dateMatch) {
+    parts.push(dateMatch[1]);
+  } else if (capDiaMatch && capDiaMatch[1] && !/^EL$/i.test(capDiaMatch[1])) {
+    parts.push(capDiaMatch[1].toUpperCase());
+  }
+
+  return {
+    isPrior: true,
+    badgeText: parts.length > 0 ? `Capturado: ${parts.join(' • ')}` : 'Semana Anterior',
+  };
+}
+
 function normalizeModuleCodeF(val: string): string {
   const clean = val.trim().toUpperCase();
   if (clean === 'C1' || clean === 'CELDA 1' || clean === 'CELDA1') return 'CELDA 1';
@@ -685,8 +712,10 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       });
       if (res && res.success && res.weekLines) {
         setWeekData(res.weekLines);
-        setDraftCells({});
-        setSelectedRowNumbers([]);
+        if (!silent) {
+          setDraftCells({});
+          setSelectedRowNumbers([]);
+        }
         setLastSync(new Date().toLocaleTimeString());
       } else if (!silent && res?.error) {
         setNotification({ type: 'error', text: res.error });
@@ -807,6 +836,31 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     }
   }, [activeView, selectedLine, selectedFileId, loadSupervisorSheet]);
 
+  // Sincronización automática silenciosa cada 15 segundos para ver cambios de otras PC
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (document.hidden) return;
+      if (pendingSyncCount > 0 || isRowActionLoading) return;
+      if (Object.keys(draftCells).length > 0) return;
+
+      if (activeView === 'DIAS_LINEAS') {
+        loadWeekData(selectedFileId, true);
+        loadSupervisorSheet(selectedLine, selectedFileId, true);
+      }
+    }, 15000);
+
+    return () => clearInterval(interval);
+  }, [
+    activeView,
+    selectedFileId,
+    selectedLine,
+    pendingSyncCount,
+    isRowActionLoading,
+    draftCells,
+    loadWeekData,
+    loadSupervisorSheet,
+  ]);
+
   useEffect(() => {
     setSelectedRowNumbers([]);
     setConfirmClearAllArmed(false);
@@ -848,7 +902,10 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
               r.rowNumber === task.rowNumber ? { ...r, ...res.row, isEmpty: false } : r
             );
             const sumReportado = roundCleanF(
-              nextRows.reduce((acc, r) => acc + (Number(r.reportado) || 0), 0)
+              nextRows.reduce((acc, r) => {
+                if (parsePriorWeekCaptureF(r.comentario).isPrior) return acc;
+                return acc + (Number(r.reportado) || 0);
+              }, 0)
             );
             const sumPide = roundCleanF(
               nextRows.reduce((acc, r) => acc + (Number(r.pide) || 0), 0)
@@ -978,7 +1035,10 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         });
 
         const sumReportado = roundCleanF(
-          nextRows.reduce((acc, r) => acc + (Number(r.reportado) || 0), 0)
+          nextRows.reduce((acc, r) => {
+            if (parsePriorWeekCaptureF(r.comentario).isPrior) return acc;
+            return acc + (Number(r.reportado) || 0);
+          }, 0)
         );
         const sumPide = roundCleanF(
           nextRows.reduce((acc, r) => acc + (Number(r.pide) || 0), 0)
@@ -1099,6 +1159,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         setWeekData((prev) => ({ ...prev, [selectedDay]: res.lines }));
         setDraftCells({});
         setSelectedRowNumbers([]);
+        setShowEmptyRows(true);
         setLastSync(new Date().toLocaleTimeString());
         loadSupervisorSheet(selectedLine, selectedFileId, true);
         setNotification({
@@ -1288,6 +1349,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           const revKey = `${dayKey}_${targetL}_${r.rowNumber}_rev`;
           const fbRevKey = `${dayKey}_${targetL}_${r.rowNumber}_fbRev`;
           const falditasKey = `${dayKey}_${targetL}_${r.rowNumber}_falditas`;
+          const comKey = `${dayKey}_${targetL}_${r.rowNumber}_comentario`;
 
           const effOrden = (
             draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
@@ -1310,8 +1372,12 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             draftCells[falditasKey] !== undefined
               ? parseFloat(draftCells[falditasKey]) || 0
               : Number(r.falditas) || 0;
+          const effCom =
+            draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
 
-          supSum += effRep;
+          if (!parsePriorWeekCaptureF(effCom).isPrior) {
+            supSum += effRep;
+          }
           revSum += effRev;
           fbRevSum += effFbRev;
           falditasSum += effFalditas;
@@ -2557,6 +2623,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           const effectiveCom =
             draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
 
+          if (parsePriorWeekCaptureF(effectiveCom).isPrior) continue;
+
           const rowIsTS = detectsTeamSpiritF(effectiveOrden, effectiveCom, r.estilo);
           const rowIsShared = detectsSharedCommentF(effectiveCom);
 
@@ -2688,6 +2756,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           const effectiveCom =
             draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
 
+          if (parsePriorWeekCaptureF(effectiveCom).isPrior) continue;
+
           const st = effectiveOrden ? statusByPO.get(effectiveOrden) : undefined;
           const hasDupOrExcess = Boolean(
             st && (st.isSameDayDuplicateInActiveDay || st.isOverPide)
@@ -2726,6 +2796,33 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     };
   }, [weekData, linesData, draftCells, selectedDay]);
 
+  const effectiveSumReportadoByLine = useMemo(() => {
+    const sums: Record<string, number> = {};
+    for (const lineKey of LINEAS_CUADRE_F) {
+      const blk = linesData[lineKey];
+      if (!blk) {
+        sums[lineKey] = 0;
+        continue;
+      }
+      let total = 0;
+      for (const r of blk.rows) {
+        const repKey = `${selectedDay}_${lineKey}_${r.rowNumber}_reportado`;
+        const comKey = `${selectedDay}_${lineKey}_${r.rowNumber}_comentario`;
+        const effRep =
+          draftCells[repKey] !== undefined
+            ? parseFloat(draftCells[repKey]) || 0
+            : Number(r.reportado) || 0;
+        const effCom =
+          draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
+        if (!parsePriorWeekCaptureF(effCom).isPrior) {
+          total += effRep;
+        }
+      }
+      sums[lineKey] = roundCleanF(total);
+    }
+    return sums;
+  }, [linesData, draftCells, selectedDay]);
+
   const dayTotals = useMemo(() => {
     let reportado = 0;
     let pide = 0;
@@ -2733,7 +2830,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     for (const lineKey of LINEAS_CUADRE_F) {
       const blk = linesData[lineKey];
       if (!blk) continue;
-      reportado += Number(blk.sumReportado) || 0;
+      reportado += effectiveSumReportadoByLine[lineKey] || 0;
       pide += Number(blk.sumPide) || 0;
       capturado += blk.rows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0);
     }
@@ -2746,7 +2843,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       capturado: cleanCap,
       diferencia: roundCleanF(cleanCap - cleanRep),
     };
-  }, [linesData]);
+  }, [linesData, effectiveSumReportadoByLine]);
 
   const currentLineBlock = linesData[selectedLine];
   const isGlobalSearchActive = searchTerm.trim().length > 0;
@@ -3290,7 +3387,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                             blk.rows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0)
                           )
                         : 0;
-                      const totalRep = blk ? roundCleanF(blk.sumReportado) : 0;
+                      const totalRep = effectiveSumReportadoByLine[lineKey] || 0;
                       const isSelected = selectedLine === lineKey;
                       const lineAlertCount = weeklyValidation.alertCountByLine[lineKey] || 0;
 
@@ -3559,6 +3656,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                           const comDisplay =
                             draftCells[comKey] !== undefined ? draftCells[comKey] : row.comentario;
 
+                          const priorWeekInfo = parsePriorWeekCaptureF(comDisplay);
                           const normalizedOrden = ordenDisplay.trim().toUpperCase();
                           const poStatus = normalizedOrden
                             ? weeklyValidation.statusByPO.get(normalizedOrden)
@@ -3573,25 +3671,31 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                           );
 
                           const missingInContractsDb = Boolean(
-                            normalizedOrden && !isRowTS && Number(row.pide) === 0
+                            normalizedOrden &&
+                              !priorWeekInfo.isPrior &&
+                              !isRowTS &&
+                              Number(row.pide) === 0
                           );
 
                           const capturedNorm = row.capturadoEn
                             ? normalizeModuleCodeF(row.capturadoEn)
                             : '';
                           const hasModuleMismatch = Boolean(
-                            !isRowSharedPO &&
+                            !priorWeekInfo.isPrior &&
+                              !isRowSharedPO &&
                               normalizedOrden &&
                               capturedNorm &&
                               capturedNorm !== rowModule
                           );
 
                           const hasRedAlert = Boolean(
-                            poStatus &&
+                            !priorWeekInfo.isPrior &&
+                              poStatus &&
                               (poStatus.isSameDayDuplicateInActiveDay || poStatus.isOverPide)
                           );
                           const isValidMultiDayPartial = Boolean(
-                            poStatus &&
+                            !priorWeekInfo.isPrior &&
+                              poStatus &&
                               !hasRedAlert &&
                               !isRowTS &&
                               !isRowSharedPO &&
@@ -3599,6 +3703,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                           );
 
                           const cuadraOk =
+                            !priorWeekInfo.isPrior &&
                             !hasRedAlert &&
                             !hasModuleMismatch &&
                             !missingInContractsDb &&
@@ -3611,7 +3716,9 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                             <tr
                               key={`${rowModule}_${row.rowNumber}`}
                               className={`transition-colors ${
-                                hasRedAlert
+                                priorWeekInfo.isPrior
+                                  ? 'bg-purple-500/10 hover:bg-purple-500/15 border-l-4 border-l-purple-400'
+                                  : hasRedAlert
                                   ? 'bg-rose-500/20 hover:bg-rose-500/25 border-l-4 border-l-rose-500'
                                   : hasModuleMismatch
                                   ? 'bg-amber-500/15 hover:bg-amber-500/20 border-l-4 border-l-amber-400'
@@ -3635,7 +3742,9 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
                               <td
                                 className={`py-1.5 px-2.5 text-center font-mono ${
-                                  hasRedAlert
+                                  priorWeekInfo.isPrior
+                                    ? 'text-purple-300 font-black'
+                                    : hasRedAlert
                                     ? 'text-rose-300 font-black'
                                     : hasModuleMismatch
                                     ? 'text-amber-300 font-black'
@@ -3652,9 +3761,13 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                               </td>
 
                               <td className="py-1.5 px-3 font-mono font-bold">
-                                {isRowSharedPO &&
-                                poStatus &&
-                                poStatus.activeDayCapturedBreakdown.length > 0 ? (
+                                {priorWeekInfo.isPrior ? (
+                                  <span className="px-2 py-0.5 rounded bg-purple-500/20 border border-purple-400/50 text-purple-200 text-[10px] font-black whitespace-nowrap">
+                                    Semana Anterior
+                                  </span>
+                                ) : isRowSharedPO &&
+                                  poStatus &&
+                                  poStatus.activeDayCapturedBreakdown.length > 0 ? (
                                   <div className="inline-flex flex-wrap items-center gap-1">
                                     {poStatus.activeDayCapturedBreakdown.map((item) => (
                                       <span
@@ -3728,13 +3841,24 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                                       }
                                     }}
                                     className={`w-32 px-2.5 py-1 rounded-lg border font-mono font-bold uppercase placeholder-gray-600 outline-none transition-colors disabled:opacity-60 ${
-                                      hasRedAlert
+                                      priorWeekInfo.isPrior
+                                        ? 'bg-purple-950/60 border-purple-400/60 text-purple-200'
+                                        : hasRedAlert
                                         ? 'bg-rose-950/80 border-rose-500 text-rose-200 focus:border-rose-400'
                                         : hasModuleMismatch
                                         ? 'bg-amber-950/60 border-amber-400 text-amber-200'
                                         : 'bg-[#0d1017]/80 border-white/10 focus:border-[#00f2fe] text-[#00f2fe]'
                                     }`}
                                   />
+
+                                  {priorWeekInfo.isPrior && (
+                                    <span
+                                      title="No se suma al total de esta semana porque fue capturado en una semana anterior"
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-500/25 border border-purple-400/60 text-purple-200 text-[9px] font-black uppercase shrink-0 whitespace-nowrap"
+                                    >
+                                      <span>{priorWeekInfo.badgeText}</span>
+                                    </span>
+                                  )}
 
                                   {hasRedAlert && poStatus && (
                                     <span
@@ -3752,31 +3876,34 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                                     </span>
                                   )}
 
-                                  {!hasRedAlert && isRowTS && (
+                                  {!priorWeekInfo.isPrior && !hasRedAlert && isRowTS && (
                                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/50 text-sky-300 text-[9px] font-black uppercase shrink-0">
                                       <span>Team Spirit</span>
                                     </span>
                                   )}
 
-                                  {!hasRedAlert && !isRowTS && isRowSharedPO && (
-                                    <span
-                                      title={
-                                        poStatus
-                                          ? `PO Compartido (${poStatus.occurrences
-                                              .map((o) => `${o.day} [${o.line} #${o.rowNumber}: ${o.reportado}]`)
-                                              .join(' + ')}) = ${poStatus.totalReportadoWeek}/${poStatus.maxPide}`
-                                          : 'PO Compartido'
-                                      }
-                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/50 text-indigo-300 text-[9px] font-black uppercase shrink-0"
-                                    >
-                                      <span>
-                                        PO Compartido
-                                        {poStatus && poStatus.maxPide > 0
-                                          ? ` (${poStatus.totalReportadoWeek}/${poStatus.maxPide})`
-                                          : ''}
+                                  {!priorWeekInfo.isPrior &&
+                                    !hasRedAlert &&
+                                    !isRowTS &&
+                                    isRowSharedPO && (
+                                      <span
+                                        title={
+                                          poStatus
+                                            ? `PO Compartido (${poStatus.occurrences
+                                                .map((o) => `${o.day} [${o.line} #${o.rowNumber}: ${o.reportado}]`)
+                                                .join(' + ')}) = ${poStatus.totalReportadoWeek}/${poStatus.maxPide}`
+                                            : 'PO Compartido'
+                                        }
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/50 text-indigo-300 text-[9px] font-black uppercase shrink-0"
+                                      >
+                                        <span>
+                                          PO Compartido
+                                          {poStatus && poStatus.maxPide > 0
+                                            ? ` (${poStatus.totalReportadoWeek}/${poStatus.maxPide})`
+                                            : ''}
+                                        </span>
                                       </span>
-                                    </span>
-                                  )}
+                                    )}
 
                                   {isValidMultiDayPartial && poStatus && (
                                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[9px] font-black uppercase shrink-0">
@@ -3805,6 +3932,11 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                                   disabled={isReadOnlyBackup}
                                   value={repDisplay}
                                   placeholder="0"
+                                  title={
+                                    priorWeekInfo.isPrior
+                                      ? 'Excluido de la suma de esta semana (capturado en semana anterior)'
+                                      : undefined
+                                  }
                                   onChange={(e) => {
                                     const val = e.target.value;
                                     setDraftCells((prev) => ({ ...prev, [repKey]: val }));
@@ -3831,7 +3963,11 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                                       focusNextField(rowIndex, 'reportado', visibleLineRows);
                                     }
                                   }}
-                                  className="w-20 px-2 py-1 text-right rounded-lg bg-[#0d1017]/80 border border-white/10 focus:border-emerald-400 text-emerald-300 font-mono font-bold outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                  className={`w-20 px-2 py-1 text-right rounded-lg border font-mono font-bold outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
+                                    priorWeekInfo.isPrior
+                                      ? 'bg-purple-950/40 border-purple-400/50 text-purple-300 line-through opacity-75'
+                                      : 'bg-[#0d1017]/80 border-white/10 focus:border-emerald-400 text-emerald-300'
+                                  }`}
                                 />
                               </td>
 
