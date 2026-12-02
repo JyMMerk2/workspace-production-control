@@ -24,6 +24,7 @@ import {
   History,
   BarChart3,
   ClipboardCheck,
+  RefreshCw,
 } from 'lucide-react';
 import { TabType } from '../types';
 import { SHEETS_CONFIG } from '../data/sheetsConfig';
@@ -37,6 +38,9 @@ interface SidebarProps {
   headerVisible: boolean;
   onSelectTab: (tab: TabType, subGid?: string, customTitle?: string) => void;
   onLogout: () => void;
+  isJuanMercado?: boolean;
+  isForcingGlobalUpgrade?: boolean;
+  onForceGlobalUpgrade?: () => void;
 }
 
 const APPS_SCRIPT_URLS: Record<string, string> = {
@@ -58,6 +62,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   headerVisible,
   onSelectTab,
   onLogout,
+  isJuanMercado = false,
+  isForcingGlobalUpgrade = false,
+  onForceGlobalUpgrade,
 }) => {
   const appVersion = useAppVersion();
 
@@ -140,7 +147,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             : 'text-[#6c7a89] hover:text-[#00f2fe] hover:bg-white/5'
         }`}
       >
-- {sub.nombre}
+        - {sub.nombre}
       </button>
     ));
   };
@@ -633,10 +640,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span>Historial de Updates</span>
         </button>
 
+        {/* Botón exclusivo para Juan Mercado: Forzar Upgrade Global antes de Configuración */}
+        {isJuanMercado && onForceGlobalUpgrade && (
+          <button
+            type="button"
+            disabled={isForcingGlobalUpgrade}
+            onClick={onForceGlobalUpgrade}
+            title="Enviar aviso de actualización de versión a todas las pantallas abiertas"
+            className="flex items-center gap-3 px-4 py-2.5 text-xs font-black uppercase tracking-wider text-left text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 transition-all border-l-4 border-emerald-400 cursor-pointer disabled:opacity-50 mt-auto"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isForcingGlobalUpgrade ? 'animate-spin' : ''}`} />
+            <span>
+              {isForcingGlobalUpgrade ? 'Actualizando Pantallas...' : '🚀 Forzar Upgrade Global'}
+            </span>
+          </button>
+        )}
+
         {/* Configuración */}
         <button
           onClick={() => onSelectTab('configuracion', undefined, 'Configuración del Sistema')}
-          className={`flex items-center gap-3 px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-left transition-all border-l-4 cursor-pointer mt-auto ${
+          className={`flex items-center gap-3 px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-left transition-all border-l-4 cursor-pointer ${
+            isJuanMercado ? '' : 'mt-auto'
+          } ${
             activeTab === 'configuracion'
               ? 'text-[#00f2fe] bg-[#00f2fe]/10 border-[#00f2fe]'
               : 'text-[#8f9ba8] border-transparent hover:text-white hover:bg-white/5'
