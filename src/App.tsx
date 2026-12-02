@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createClient } from '@supabase/supabase-js';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, Clock, Sparkles } from 'lucide-react';
 import { TabType, DashboardData, ThemeType } from './types';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
@@ -36,6 +36,7 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const SAVED_NAV_STATE_KEY = 'boombah_active_nav_state_v1';
 const GLOBAL_APP_VERSION_KEY = 'boombah_global_app_version';
+const SNOOZE_DURATION_MS = 60 * 1000; // 1 minuto
 
 interface SavedNavState {
   tab: TabType;
@@ -106,6 +107,11 @@ export default function App() {
   const [isAuthChecking, setIsAuthChecking] = useState<boolean>(true);
   const [isForcingGlobalUpgrade, setIsForcingGlobalUpgrade] = useState<boolean>(false);
 
+  // Estado para aviso de actualización remota (Actualizar Ahora vs Aplazar 1 minuto)
+  const [pendingRemoteVersion, setPendingRemoteVersion] = useState<string | null>(null);
+  const [snoozedUntil, setSnoozedUntil] = useState<number>(0);
+  const [snoozeSecondsLeft, setSnoozeSecondsLeft] = useState<number>(0);
+
   const [initialNav] = useState<SavedNavState>(getInitialNavState);
   const [activeTab, setActiveTab] = useState<TabType>(initialNav.tab);
   const [activeSubTabGid, setActiveSubTabGid] = useState<string | undefined>(initialNav.subGid);
@@ -128,6 +134,28 @@ export default function App() {
       normEmail.includes('juan.mercado')
     );
   }, [authenticatedUser, userEmail]);
+
+  // Temporizador para reactivar automáticamente el recordatorio al cumplirse 1 minuto de aplazamiento
+  useEffect(() => {
+    if (!pendingRemoteVersion || snoozedUntil <= 0) {
+      setSnoozeSecondsLeft(0);
+      return;
+    }
+
+    const updateCountdown = () => {
+      const remainingMs = snoozedUntil - Date.now();
+      if (remainingMs <= 0) {
+        setSnoozedUntil(0);
+        setSnoozeSecondsLeft(0);
+      } else {
+        setSnoozeSecondsLeft(Math.ceil(remainingMs / 1000));
+      }
+    };
+
+    updateCountdown();
+    const timer = setInterval(updateCountdown, 1000);
+    return () => clearInterval(timer);
+  }, [pendingRemoteVersion, snoozedUntil]);
 
   // Persistir continuamente la vista/sheet embebido activo para restaurarlo tras UPDATE • REINICIAR
   useEffect(() => {
@@ -280,7 +308,7 @@ export default function App() {
   const [isLiveConnection, setIsLiveConnection] = useState<boolean>(false);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
 
-  // REFRESH GLOBAL EN TIEMPO REAL + DETECCIÓN REMOTA DE VERSIÓN (appVersion)
+  // REFRESH GLOBAL EN TIEMPO REAL + DETECCIÓN REMOTA DE VERSIÓN (SIN PERDER DATOS)
   const refreshDashboard = useCallback(async () => {
     setIsRefreshing(true);
     try {
@@ -293,8 +321,7 @@ export default function App() {
           if (!localVersion) {
             localStorage.setItem(GLOBAL_APP_VERSION_KEY, remoteVersion);
           } else if (localVersion !== remoteVersion) {
-            triggerGlobalAppReload(remoteVersion);
-            return;
+            setPendingRemoteVersion(remoteVersion);
           }
         }
 
@@ -329,6 +356,15 @@ export default function App() {
       setIsForcingGlobalUpgrade(false);
     }
   }, [isJuanMercado, isForcingGlobalUpgrade]);
+
+  const handleConfirmUpdateNow = useCallback(() => {
+    if (!pendingRemoteVersion) return;
+    triggerGlobalAppReload(pendingRemoteVersion);
+  }, [pendingRemoteVersion]);
+
+  const handleSnoozeUpdateOneMinute = useCallback(() => {
+    setSnoozedUntil(Date.now() + SNOOZE_DURATION_MS);
+  }, []);
 
   // POLLING AUTOMÁTICO CADA 5 SEGUNDOS + REFRESCAMIENTO POR FOCO Y VISIBILIDAD
   useEffect(() => {
@@ -480,6 +516,8 @@ export default function App() {
     (dashboardData as any)?.apparelAbiertas ?? 
     27;
 
+  const showUpdateReminderModal = Boolean(pendingRemoteVersion) && snoozedUntil === 0;
+
   return (
     <div
       className={`min-h-screen ${
@@ -512,13 +550,74 @@ export default function App() {
         }}
       />
 
+      {/* Modal de Aviso de Actualización Disponible (Actualizar Ahora o Aplazar 1 minuto) */}
+      {showUpdateReminderModal && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+          <div className="bg-[#12161f] border-2 border-[#00f2fe]/60 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-[0_0_40px_rgba(0,242,254,0.25)]">
+            <div className="flex items-center gap-3 border-b border-white/10 pb-3">
+              <div className="p-2.5 rounded-xl bg-[#00f2fe]/15 border border-[#00f2fe]/40 text-[#00f2fe]">
+                <Sparkles className="w-5 h-5 animate-pulse" />
+              </div>
+              <div>
+                <h3 className="text-sm font-black uppercase text-white tracking-wide">
+                  Nueva Actualización Disponible
+                </h3>
+                <p className="text-[11px] font-mono text-[#00f2fe]">
+                  Versión: {pendingRemoteVersion}
+                </p>
+              </div>
+            </div>
+
+            <p className="text-xs text-gray-300 leading-relaxed">
+              Se publicó una nueva versión de <strong>Boombah Workspace</strong>. Si estás
+              digitando o guardando información en este momento, puedes{' '}
+              <strong className="text-amber-300">aplazar 1 minuto</strong> para terminar sin perder
+              nada; el aviso volverá a aparecer hasta que actualices.
+            </p>
+
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-white/10">
+              <button
+                type="button"
+                onClick={handleSnoozeUpdateOneMinute}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-400/50 font-black text-xs transition-all cursor-pointer"
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>Aplazar 1 minuto</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleConfirmUpdateNow}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs transition-all cursor-pointer shadow-[0_0_15px_rgba(0,242,254,0.35)]"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Actualizar Ahora</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Píldora discreta en esquina inferior izquierda mientras corre el minuto aplazado */}
+      {pendingRemoteVersion && snoozedUntil > 0 && (
+        <button
+          type="button"
+          onClick={handleConfirmUpdateNow}
+          title="Haz clic para actualizar ahora"
+          className="fixed bottom-4 left-4 z-50 inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-400/50 font-mono font-black text-xs backdrop-blur-md shadow-lg transition-all cursor-pointer"
+        >
+          <Clock className="w-3.5 h-3.5 animate-spin" />
+          <span>Actualización aplazada ({snoozeSecondsLeft}s) • Clic para actualizar ya</span>
+        </button>
+      )}
+
       {/* Botón flotante exclusivo para Juan Mercado: Forzar Upgrade Global en todas las pantallas */}
       {isJuanMercado && (
         <button
           type="button"
           disabled={isForcingGlobalUpgrade}
           onClick={handleForceGlobalUpgrade}
-          title="Forzar recarga y actualización de versión en todos los dispositivos abiertos"
+          title="Enviar aviso de actualización de versión a todas las pantallas abiertas"
           className="fixed bottom-4 right-4 z-50 inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-emerald-500 hover:bg-emerald-400 text-[#0b0e14] font-black text-xs shadow-[0_0_20px_rgba(16,185,129,0.5)] border border-emerald-300/60 transition-all cursor-pointer disabled:opacity-50"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${isForcingGlobalUpgrade ? 'animate-spin' : ''}`} />
