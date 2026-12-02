@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createClient } from '@supabase/supabase-js';
+import { RefreshCw } from 'lucide-react';
 import { TabType, DashboardData, ThemeType } from './types';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
@@ -30,6 +31,9 @@ const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInJlZiI6InFwb3pna3hkemNpeGpramJsbnRkIi
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const SAVED_NAV_STATE_KEY = 'boombah_active_nav_state_v1';
+const GLOBAL_APP_VERSION_KEY = 'boombah_global_app_version';
+const WIP_DASHBOARD_APPS_SCRIPT_URL =
+  'https://script.google.com/macros/s/AKfycbx-Y4r5Q4uR4T5F2oH8gZ0hK8L7V9j0eR3w_9M1xN2c4vB6nM8kL0pQ3wE5rT7yU9iO1pA3sD5fG7hJ9kL1zX3cV5bN7mQ9wE1rT3yU5iO7pA9sD1fG3hJ5kL7jkpT862w/exec';
 
 interface SavedNavState {
   tab: TabType;
@@ -60,6 +64,57 @@ function getInitialNavState(): SavedNavState {
   };
 }
 
+function triggerGlobalAppReload(newVersion: string) {
+  try {
+    localStorage.setItem(GLOBAL_APP_VERSION_KEY, newVersion);
+  } catch {
+    // Ignorar errores de storage
+  }
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((registrations) => {
+        registrations.forEach((reg) => reg.unregister());
+      })
+      .finally(() => {
+        window.location.reload();
+      });
+  } else {
+    window.location.reload();
+  }
+}
+
+async function callWipAppsScript(params: Record<string, string>): Promise<any> {
+  const endpoint =
+    (import.meta as any).env?.VITE_WIP_GAS_URL || WIP_DASHBOARD_APPS_SCRIPT_URL;
+  const query = new URLSearchParams(params).toString();
+  const url = `${endpoint}?${query}`;
+
+  try {
+    const res = await fetch(url);
+    if (res.ok) return await res.json();
+  } catch {
+    // Fallback JSONP
+  }
+
+  return new Promise((resolve, reject) => {
+    const cb = 'gas_wip_upgrade_cb_' + Math.round(100000 * Math.random());
+    (window as any)[cb] = (data: any) => {
+      delete (window as any)[cb];
+      if (document.body.contains(script)) document.body.removeChild(script);
+      resolve(data);
+    };
+    const script = document.createElement('script');
+    script.src = `${url}&callback=${cb}`;
+    script.onerror = () => {
+      delete (window as any)[cb];
+      if (document.body.contains(script)) document.body.removeChild(script);
+      reject(new Error('No se pudo conectar con Google Apps Script del Dashboard WIP.'));
+    };
+    document.body.appendChild(script);
+  });
+}
+
 // Blindar las barras superiores para que NO se re-rendericen ni parpadeen con el polling de 5s
 const MemoizedProductionToolbar = React.memo(ProductionControlToolbar);
 const MemoizedFeaturesTicker = React.memo(FeaturesTicker);
@@ -78,6 +133,7 @@ export default function App() {
   });
 
   const [isAuthChecking, setIsAuthChecking] = useState<boolean>(true);
+  const [isForcingGlobalUpgrade, setIsForcingGlobalUpgrade] = useState<boolean>(false);
 
   const [initialNav] = useState<SavedNavState>(getInitialNavState);
   const [activeTab, setActiveTab] = useState<TabType>(initialNav.tab);
@@ -87,6 +143,20 @@ export default function App() {
 
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
   const [headerVisible, setHeaderVisible] = useState<boolean>(true);
+
+  const isJuanMercado = useMemo(() => {
+    const normUser = String(authenticatedUser || '')
+      .toUpperCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim();
+    const normEmail = String(userEmail || '').toLowerCase().trim();
+    return (
+      normUser === 'JUAN MERCADO' ||
+      normUser.includes('JUAN MERCADO') ||
+      normEmail.includes('juan.mercado')
+    );
+  }, [authenticatedUser, userEmail]);
 
   // Persistir continuamente la vista/sheet embebido activo para restaurarlo tras UPDATE • REINICIAR
   useEffect(() => {
@@ -169,6 +239,7 @@ export default function App() {
           sessionStorage.setItem('authenticated_email', email);
           sessionStorage.setItem('authenticated_picture', picture);
           localStorage.setItem('authenticated_user', name);
+          localStorage.setItem('authenticated_email', email);
 
           setAuthenticatedUser(name);
           setUserEmail(email);
@@ -203,6 +274,7 @@ export default function App() {
         sessionStorage.setItem('authenticated_email', email);
         sessionStorage.setItem('authenticated_picture', picture);
         localStorage.setItem('authenticated_user', name);
+        localStorage.setItem('authenticated_email', email);
 
         setAuthenticatedUser(name);
         setUserEmail(email);
@@ -237,13 +309,24 @@ export default function App() {
   const [isLiveConnection, setIsLiveConnection] = useState<boolean>(false);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
 
-  // REFRESH GLOBAL EN TIEMPO REAL (RESILIENTE)
+  // REFRESH GLOBAL EN TIEMPO REAL + DETECCIÓN REMOTA DE VERSIÓN (appVersion)
   const refreshDashboard = useCallback(async () => {
     setIsRefreshing(true);
     try {
       const { data, isLive } = await fetchLiveDashboardData();
 
       if (data) {
+        const remoteVersion = String((data as any).appVersion || '').trim();
+        if (remoteVersion) {
+          const localVersion = localStorage.getItem(GLOBAL_APP_VERSION_KEY);
+          if (!localVersion) {
+            localStorage.setItem(GLOBAL_APP_VERSION_KEY, remoteVersion);
+          } else if (localVersion !== remoteVersion) {
+            triggerGlobalAppReload(remoteVersion);
+            return;
+          }
+        }
+
         setDashboardData(data);
         setIsLiveConnection(isLive);
         localStorage.setItem('boombah_dashboard_cached_data', JSON.stringify(data));
@@ -257,6 +340,24 @@ export default function App() {
       setIsRefreshing(false);
     }
   }, []);
+
+  // DISPARADOR EXCLUSIVO PARA JUAN MERCADO: FORZAR UPGRADE EN TODOS LOS DISPOSITIVOS
+  const handleForceGlobalUpgrade = useCallback(async () => {
+    if (!isJuanMercado || isForcingGlobalUpgrade) return;
+    setIsForcingGlobalUpgrade(true);
+    try {
+      const res = await callWipAppsScript({ action: 'forceGlobalRefresh' });
+      if (res && res.status === 'SUCCESS' && res.appVersion) {
+        triggerGlobalAppReload(String(res.appVersion).trim());
+      } else {
+        alert(res?.message || 'No se pudo enviar la orden de actualización global.');
+      }
+    } catch (err: any) {
+      alert('Error al conectar con el servidor para forzar actualización: ' + (err?.message || err));
+    } finally {
+      setIsForcingGlobalUpgrade(false);
+    }
+  }, [isJuanMercado, isForcingGlobalUpgrade]);
 
   // POLLING AUTOMÁTICO CADA 5 SEGUNDOS + REFRESCAMIENTO POR FOCO Y VISIBILIDAD
   useEffect(() => {
@@ -439,6 +540,22 @@ export default function App() {
           ordenesApparel,
         }}
       />
+
+      {/* Botón flotante exclusivo para Juan Mercado: Forzar Upgrade Global en todas las pantallas */}
+      {isJuanMercado && (
+        <button
+          type="button"
+          disabled={isForcingGlobalUpgrade}
+          onClick={handleForceGlobalUpgrade}
+          title="Forzar recarga y actualización de versión en todos los dispositivos abiertos"
+          className="fixed bottom-4 right-4 z-50 inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-emerald-500 hover:bg-emerald-400 text-[#0b0e14] font-black text-xs shadow-[0_0_20px_rgba(16,185,129,0.5)] border border-emerald-300/60 transition-all cursor-pointer disabled:opacity-50"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${isForcingGlobalUpgrade ? 'animate-spin' : ''}`} />
+          <span>
+            {isForcingGlobalUpgrade ? 'ACTUALIZANDO PANTALLAS...' : 'FORZAR UPGRADE GLOBAL'}
+          </span>
+        </button>
+      )}
 
       <div className="flex flex-1 w-full overflow-hidden">
         <Sidebar
