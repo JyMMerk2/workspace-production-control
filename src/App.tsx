@@ -24,7 +24,11 @@ import { FeaturesTicker } from './components/FeaturesTicker';
 import { UpdatesHistoryView } from './components/UpdatesHistoryView';
 import { AuthModal } from './components/AuthModal';
 import { SHEETS_CONFIG } from './data/sheetsConfig';
-import { INITIAL_FALLBACK_DASHBOARD, fetchLiveDashboardData } from './data/dashboardService';
+import {
+  INITIAL_FALLBACK_DASHBOARD,
+  fetchLiveDashboardData,
+  forceGlobalDashboardUpgrade,
+} from './data/dashboardService';
 
 const SUPABASE_URL = 'https://qpozgkxdzcixjkjblntd.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInJlZiI6InFwb3pna3hkemNpeGpramJsbnRkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg0NDAzMjEsImV4cCI6MjEwNDAxNjMyMX0.RYHR0XYeG6-YGI8zmird9FF-KP67_CmVsVpv5gYTS5o';
@@ -32,8 +36,6 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const SAVED_NAV_STATE_KEY = 'boombah_active_nav_state_v1';
 const GLOBAL_APP_VERSION_KEY = 'boombah_global_app_version';
-const WIP_DASHBOARD_APPS_SCRIPT_URL =
-  'https://script.google.com/macros/s/AKfycbx-Y4r5Q4uR4T5F2oH8gZ0hK8L7V9j0eR3w_9M1xN2c4vB6nM8kL0pQ3wE5rT7yU9iO1pA3sD5fG7hJ9kL1zX3cV5bN7mQ9wE1rT3yU5iO7pA9sD1fG3hJ5kL7jkpT862w/exec';
 
 interface SavedNavState {
   tab: TabType;
@@ -82,37 +84,6 @@ function triggerGlobalAppReload(newVersion: string) {
   } else {
     window.location.reload();
   }
-}
-
-async function callWipAppsScript(params: Record<string, string>): Promise<any> {
-  const endpoint =
-    (import.meta as any).env?.VITE_WIP_GAS_URL || WIP_DASHBOARD_APPS_SCRIPT_URL;
-  const query = new URLSearchParams(params).toString();
-  const url = `${endpoint}?${query}`;
-
-  try {
-    const res = await fetch(url);
-    if (res.ok) return await res.json();
-  } catch {
-    // Fallback JSONP
-  }
-
-  return new Promise((resolve, reject) => {
-    const cb = 'gas_wip_upgrade_cb_' + Math.round(100000 * Math.random());
-    (window as any)[cb] = (data: any) => {
-      delete (window as any)[cb];
-      if (document.body.contains(script)) document.body.removeChild(script);
-      resolve(data);
-    };
-    const script = document.createElement('script');
-    script.src = `${url}&callback=${cb}`;
-    script.onerror = () => {
-      delete (window as any)[cb];
-      if (document.body.contains(script)) document.body.removeChild(script);
-      reject(new Error('No se pudo conectar con Google Apps Script del Dashboard WIP.'));
-    };
-    document.body.appendChild(script);
-  });
 }
 
 // Blindar las barras superiores para que NO se re-rendericen ni parpadeen con el polling de 5s
@@ -346,7 +317,7 @@ export default function App() {
     if (!isJuanMercado || isForcingGlobalUpgrade) return;
     setIsForcingGlobalUpgrade(true);
     try {
-      const res = await callWipAppsScript({ action: 'forceGlobalRefresh' });
+      const res = await forceGlobalDashboardUpgrade();
       if (res && res.status === 'SUCCESS' && res.appVersion) {
         triggerGlobalAppReload(String(res.appVersion).trim());
       } else {
