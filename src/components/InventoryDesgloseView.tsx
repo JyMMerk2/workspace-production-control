@@ -684,7 +684,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     setIsNewItemModalOpen(true);
   };
 
-  // Descarga completa en memoria desde CSV (al entrar, al pulsar Actualizar o cuando cambia la versión)
+  // Descarga completa en memoria desde CSV con respaldo infalible vía Apps Script (GET_ALL_ITEMS_COMPACT)
   const fetchSheetData = useCallback(async (silent = false, forceNow = false) => {
     if (isFetchingCsvRef.current) return;
     if (silent && itemsRef.current.length > 0 && (isBusyRef.current || document.hidden)) return;
@@ -697,18 +697,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     if (!silent || itemsRef.current.length === 0) setLoading(true);
 
     try {
-      const res = await fetch(`${CSV_URL}&t=${now}`, { cache: 'no-store' });
-      if (!res.ok) return;
-
-      const csvText = await res.text();
-      if (!csvText || csvText.trim().startsWith('<')) {
-        return;
-      }
-
-      const allRows = parseCSVExact(csvText);
-      if (allRows.length < 4) return;
-
-      const parsedItems: SheetRowItem[] = [];
+      let parsedItems: SheetRowItem[] = [];
       const currentTs = Date.now();
 
       recentOverridesRef.current.forEach((val, key) => {
@@ -718,69 +707,143 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         if (currentTs > exp) recentDeletedCodesRef.current.delete(key);
       });
 
-      for (let i = 3; i < allRows.length; i++) {
-        const cols = allRows[i];
-        if (!cols || cols.length < 3) continue;
-        
-        const rawValidado = (cols[0] || '').toUpperCase();
-        const isValid = rawValidado === 'TRUE' || rawValidado === 'VERDADERO' || rawValidado === 'OK' || rawValidado === '1';
+      // Intento 1: Descarga directa CSV de Google Sheets
+      try {
+        const res = await fetch(`${CSV_URL}&t=${now}`, { cache: 'no-store' });
+        if (res.ok) {
+          const csvText = await res.text();
+          if (csvText && !csvText.trim().startsWith('<')) {
+            const allRows = parseCSVExact(csvText);
+            for (let i = 3; i < allRows.length; i++) {
+              const cols = allRows[i];
+              if (!cols || cols.length < 3) continue;
+              
+              const rawValidado = (cols[0] || '').toUpperCase();
+              const isValid = rawValidado === 'TRUE' || rawValidado === 'VERDADERO' || rawValidado === 'OK' || rawValidado === '1';
 
-        const rawCandado = (cols[8] || '').toUpperCase();
-        const isLocked = rawCandado === 'TRUE' || rawCandado === 'VERDADERO' || rawCandado === 'OK' || rawCandado === '1';
+              const rawCandado = (cols[8] || '').toUpperCase();
+              const isLocked = rawCandado === 'TRUE' || rawCandado === 'VERDADERO' || rawCandado === 'OK' || rawCandado === '1';
 
-        const rawDigitado = (cols[14] || '').toUpperCase();
-        const isDigitado = rawDigitado === 'TRUE' || rawDigitado === 'VERDADERO' || rawDigitado === 'OK' || rawDigitado === '1';
+              const rawDigitado = (cols[14] || '').toUpperCase();
+              const isDigitado = rawDigitado === 'TRUE' || rawDigitado === 'VERDADERO' || rawDigitado === 'OK' || rawDigitado === '1';
 
-        const codigo = cols[1] || '';
-        const itemName = cols[2] || '';
-        if (!itemName && !codigo) continue;
+              const codigo = cols[1] || '';
+              const itemName = cols[2] || '';
+              if (!itemName && !codigo) continue;
 
-        if (codigo.toUpperCase() === 'COMENTARIO' || itemName.toUpperCase() === 'COMENTARIO') continue;
+              if (codigo.toUpperCase() === 'COMENTARIO' || itemName.toUpperCase() === 'COMENTARIO') continue;
 
-        const codeKey = codigo.trim().toUpperCase();
-        if (codeKey && recentDeletedCodesRef.current.has(codeKey)) continue;
+              const codeKey = codigo.trim().toUpperCase();
+              if (codeKey && recentDeletedCodesRef.current.has(codeKey)) continue;
 
-        const nsVal = parseFloat(cols[3]?.replace(/[^0-9.-]+/g, '')) || 0;
-        const almacenEVal = parseFloat(cols[4]?.replace(/[^0-9.-]+/g, '')) || 0;
-        const salidaGVal = parseFloat(cols[6]?.replace(/[^0-9.-]+/g, '')) || 0;
-        const nave7NVal = parseFloat(cols[13]?.replace(/[^0-9.-]+/g, '')) || 0;
-        
-        const newsoftKVal = parseFloat(cols[10]?.replace(/[^0-9.-]+/g, ''));
-        const finalNewsoftVal = !isNaN(newsoftKVal) ? newsoftKVal : ((almacenEVal - salidaGVal) + nave7NVal);
+              const nsVal = parseFloat(cols[3]?.replace(/[^0-9.-]+/g, '')) || 0;
+              const almacenEVal = parseFloat(cols[4]?.replace(/[^0-9.-]+/g, '')) || 0;
+              const salidaGVal = parseFloat(cols[6]?.replace(/[^0-9.-]+/g, '')) || 0;
+              const nave7NVal = parseFloat(cols[13]?.replace(/[^0-9.-]+/g, '')) || 0;
+              
+              const newsoftKVal = parseFloat(cols[10]?.replace(/[^0-9.-]+/g, ''));
+              const finalNewsoftVal = !isNaN(newsoftKVal) ? newsoftKVal : ((almacenEVal - salidaGVal) + nave7NVal);
 
-        const difVal = cols[5] !== undefined && cols[5] !== '' ? cols[5] : (finalNewsoftVal - nsVal);
-        const ubicacion = cols[7] || cols[6] || '-';
-        const comentario = cols[11] || '';
+              const difVal = cols[5] !== undefined && cols[5] !== '' ? cols[5] : (finalNewsoftVal - nsVal);
+              const ubicacion = cols[7] || cols[6] || '-';
+              const comentario = cols[11] || '';
 
-        const enRevision = isValid && !isLocked && /\[REVISIÓN/i.test(comentario);
+              const enRevision = isValid && !isLocked && /\[REVISIÓN/i.test(comentario);
 
-        let builtItem: SheetRowItem = {
-          rowNumber: i + 1,
-          validado: isValid,
-          candado: isLocked,
-          digitado: isDigitado,
-          enRevision,
-          codigo,
-          item: itemName,
-          ns: nsVal,
-          almacen: almacenEVal,
-          salida: salidaGVal,
-          nave7: nave7NVal,
-          newsoft: finalNewsoftVal,
-          dif: difVal,
-          ubicacion,
-          comentario
-        };
+              let builtItem: SheetRowItem = {
+                rowNumber: i + 1,
+                validado: isValid,
+                candado: isLocked,
+                digitado: isDigitado,
+                enRevision,
+                codigo,
+                item: itemName,
+                ns: nsVal,
+                almacen: almacenEVal,
+                salida: salidaGVal,
+                nave7: nave7NVal,
+                newsoft: finalNewsoftVal,
+                dif: difVal,
+                ubicacion,
+                comentario
+              };
 
-        const override = codeKey ? recentOverridesRef.current.get(codeKey) : undefined;
-        if (override && currentTs <= override.expiresAt) {
-          builtItem = {
-            ...override.item,
-            rowNumber: builtItem.rowNumber,
-          };
+              const override = codeKey ? recentOverridesRef.current.get(codeKey) : undefined;
+              if (override && currentTs <= override.expiresAt) {
+                builtItem = {
+                  ...override.item,
+                  rowNumber: builtItem.rowNumber,
+                };
+              }
+
+              parsedItems.push(builtItem);
+            }
+          }
         }
+      } catch {
+        // Si falla el CSV directo, pasa al respaldo de Apps Script
+      }
 
-        parsedItems.push(builtItem);
+      // Intento 2 (Respaldo Infalible): Si el CSV falló o devolvió 0 filas, leer desde Apps Script RAM
+      if (parsedItems.length === 0) {
+        try {
+          const gasRes = await updateSheetRowGAS({ action: 'GET_ALL_ITEMS_COMPACT' });
+          if (gasRes && gasRes.success && Array.isArray(gasRes.rows)) {
+            if (gasRes.version) {
+              serverVersionRef.current = gasRes.version;
+              cachedDesgloseVersion = gasRes.version;
+            }
+            for (let idx = 0; idx < gasRes.rows.length; idx++) {
+              const r = gasRes.rows[idx] || [];
+              const codigo = String(r[1] || '').trim();
+              const itemName = String(r[2] || '').trim();
+              if (!codigo && !itemName) continue;
+              if (codigo.toUpperCase() === 'COMENTARIO' || itemName.toUpperCase() === 'COMENTARIO') continue;
+
+              const codeKey = codigo.toUpperCase();
+              if (codeKey && recentDeletedCodesRef.current.has(codeKey)) continue;
+
+              const isValid = r[0] === 1 || r[0] === true;
+              const isLocked = r[8] === 1 || r[8] === true;
+              const isDigitado = r[11] === 1 || r[11] === true;
+              const comentario = String(r[9] || '');
+              const enRevision = isValid && !isLocked && /\[REVISIÓN/i.test(comentario);
+              const nsVal = Number(r[3]) || 0;
+              const almacenEVal = Number(r[4]) || 0;
+              const salidaGVal = Number(r[6]) || 0;
+              const nave7NVal = Number(r[10]) || 0;
+              const finalNewsoftVal = (almacenEVal - salidaGVal) + nave7NVal;
+
+              let builtItem: SheetRowItem = {
+                rowNumber: idx + 4,
+                validado: isValid,
+                candado: isLocked,
+                digitado: isDigitado,
+                enRevision,
+                codigo,
+                item: itemName,
+                ns: nsVal,
+                almacen: almacenEVal,
+                salida: salidaGVal,
+                nave7: nave7NVal,
+                newsoft: finalNewsoftVal,
+                dif: r[5] !== undefined && r[5] !== '' ? r[5] : (finalNewsoftVal - nsVal),
+                ubicacion: String(r[7] || '-'),
+                comentario
+              };
+
+              const override = codeKey ? recentOverridesRef.current.get(codeKey) : undefined;
+              if (override && currentTs <= override.expiresAt) {
+                builtItem = {
+                  ...override.item,
+                  rowNumber: builtItem.rowNumber,
+                };
+              }
+
+              parsedItems.push(builtItem);
+            }
+          }
+        } catch {}
       }
 
       if (parsedItems.length > 0 && (!silent || itemsRef.current.length === 0 || !isBusyRef.current)) {
@@ -791,8 +854,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         setItems(parsedItems);
         setLastSync(syncLabel);
       }
-    } catch {
-      // Conservar datos previos si hay micro-corte de red
     } finally {
       isFetchingCsvRef.current = false;
       initialLoadDoneRef.current = true;
