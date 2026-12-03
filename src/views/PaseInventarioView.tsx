@@ -37,6 +37,7 @@ interface InventoryItem {
   colI_Candado: boolean;
   colL_Comentario: string;
   colN_Nave7: number;
+  colO_Digitado?: boolean;
   isLocked: boolean;
 }
 
@@ -59,6 +60,10 @@ const MASTER_PIN = '030621';
 const ACTIVITY_LOG_CACHE_KEY = 'nave6_season_activity_v1';
 const PASE_SESSIONS_CACHE_KEY = 'nave6_pase_active_sessions_v1';
 const BROADCAST_CHANNEL_NAME = 'nave6_realtime_sync_channel';
+
+// Caché compartida en memoria de sesión para no recargar las 36k+ filas al cambiar de pestaña
+let cachedGlobalPaseItems: InventoryItem[] = [];
+let cachedGlobalPaseVersion = '';
 
 function broadcastSyncMessage(payload: Record<string, any>) {
   try {
@@ -88,7 +93,7 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
-// Parser CSV exacto para sincronización en tiempo real sin consumir cuota de Apps Script
+// Parser CSV exacto para carga base en memoria
 function parseCSVExact(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
@@ -124,13 +129,13 @@ function parseCSVExact(text: string): string[][] {
   return rows;
 }
 
-// Cliente de conexión híbrido y resistente (Fetch con fallback a JSONP)
+// Cliente de conexión híbrido y resistente (Fetch con fallback a JSONP) con soporte de versión (&v=)
 async function queryGAS(params: Record<string, string>): Promise<any> {
   const query = new URLSearchParams(params).toString();
   const url = `${APPS_SCRIPT_URL}?${query}`;
 
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { cache: 'no-store' });
     if (res.ok) {
       return await res.json();
     }
@@ -140,13 +145,14 @@ async function queryGAS(params: Record<string, string>): Promise<any> {
 
   return new Promise((resolve, reject) => {
     const cb = 'gas_cb_' + Math.round(100000 * Math.random());
+    const script = document.createElement('script');
+
     (window as any)[cb] = (data: any) => {
       delete (window as any)[cb];
       if (document.body.contains(script)) document.body.removeChild(script);
       resolve(data);
     };
 
-    const script = document.createElement('script');
     script.src = `${url}&callback=${cb}`;
     script.onerror = () => {
       delete (window as any)[cb];
@@ -155,6 +161,28 @@ async function queryGAS(params: Record<string, string>): Promise<any> {
     };
     document.body.appendChild(script);
   });
+}
+
+// Cliente POST sin preflight CORS (text/plain) para escrituras seguras con respaldo a GET/JSONP
+async function postGAS(action: string, payload?: any): Promise<any> {
+  try {
+    const res = await fetch(APPS_SCRIPT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload !== undefined ? { action, payload } : { action }),
+    });
+    if (res.ok) {
+      return await res.json();
+    }
+  } catch {
+    // Fallback a GET/JSONP
+  }
+
+  const fallbackParams: Record<string, string> = { action };
+  if (payload !== undefined) {
+    fallbackParams.payload = JSON.stringify(payload);
+  }
+  return queryGAS(fallbackParams);
 }
 
 export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
@@ -193,7 +221,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   const [itemsList, setItemsList] = useState<InventoryItem[]>([]);
   const [selectedItem, setSelectedItem] = useState<InventoryItem | null>(null);
   const [notification, setNotification] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [baseListaEnMemoria, setBaseListaEnMemoria] = useState(false);
+  const [baseListaEnMemoria, setBaseListaEnMemoria] = useState(cachedGlobalPaseItems.length > 0);
   const [activePaseSessions, setActivePaseSessions] = useState<PaseActiveSession[]>([]);
 
   // Modal de selección de filtro para imprimir localidad(es)
@@ -228,13 +256,30 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const ubiContainerRef = useRef<HTMLDivElement>(null);
-  const allInventoryRef = useRef<InventoryItem[]>([]);
-  const isSyncingRef = useRef(false);
-  const selectedUbicacionesRef = useRef<string[]>([]);
+  const allInventoryRef = useRef<InventoryItem[]>(cachedGlobalPaseItems);
+  const serverVersionRef = useRef<string>(cachedGlobalPaseVersion);
+  const isPulseInFlightRef = useRef(false);
+  const isCsvFetchingRef = useRef(false);
+  const lastCsvFetchAtRef = useRef<number>(0);
+  const deferredCsvTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasLocalEditsRef = useRef<boolean>(false);
 
-  useEffect(() => {
-    selectedUbicacionesRef.current = selectedUbicaciones;
-  }, [selectedUbicaciones]);
+  // Protección temporal para que una descarga CSV con 1-2s de retraso nunca pise cambios recién guardados en FastCache RAM
+  const recentOverridesRef = useRef>(new Map());
+  const recentDeletedCodesRef = useRef>(new Map());
+
+  // Refs sincronizadas para el ciclo de 2s sin reiniciar timers
+  const selectedUbicacionesRef = useRef<string[]>([]);
+  const selectedItemRef = useRef<InventoryItem | null>(null);
+  const savingRef = useRef(false);
+  const archivingRef = useRef(false);
+  const unlockedByPinRef = useRef(false);
+
+  useEffect(() => { selectedUbicacionesRef.current = selectedUbicaciones; }, [selectedUbicaciones]);
+  useEffect(() => { selectedItemRef.current = selectedItem; }, [selectedItem]);
+  useEffect(() => { savingRef.current = saving; }, [saving]);
+  useEffect(() => { archivingRef.current = archivingZeroRows; }, [archivingZeroRows]);
+  useEffect(() => { unlockedByPinRef.current = isUnlockedByPin; }, [isUnlockedByPin]);
 
   // Calcular qué localidades están cerradas al 100% a partir de una lista de ítems
   const recomputeUbicacionesEstado = useCallback((items: InventoryItem[]) => {
@@ -267,6 +312,42 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setClosedUbicacionesSet(autoClosed);
   }, []);
 
+  // Hidratar inmediatamente desde caché de sesión si ya estaba cargada
+  useEffect(() => {
+    if (cachedGlobalPaseItems.length > 0) {
+      allInventoryRef.current = cachedGlobalPaseItems;
+      setBaseListaEnMemoria(true);
+      recomputeUbicacionesEstado(cachedGlobalPaseItems);
+    }
+  }, [recomputeUbicacionesEstado]);
+
+  const applyItemToForm = useCallback((it: InventoryItem, resetPin = true, resetDirty = true) => {
+    setSelectedItem(it);
+    setColA(it.colA_Validado);
+    setColB(it.colB_Codigo);
+    setColC(it.colC_Item);
+    setColD(it.colD_NetSuite);
+    setColE(it.colE_Newsoft);
+    setColG(it.colG_Salida);
+    setColH(it.colH_Ubicacion);
+    setColI(it.colI_Candado);
+    setColL(it.colL_Comentario || '');
+    setColN(it.colN_Nave7 || 0);
+    if (resetPin) setIsUnlockedByPin(false);
+    if (resetDirty) hasLocalEditsRef.current = false;
+  }, []);
+
+  const refreshActiveUbisListFromMemory = useCallback((sourceList: InventoryItem[]) => {
+    const ubisActivas = selectedUbicacionesRef.current.map((u) => u.trim().toLowerCase());
+    if (ubisActivas.length > 0 && !savingRef.current && !archivingRef.current) {
+      const setActivas = new Set(ubisActivas);
+      const itemsRacks = sourceList.filter((it) =>
+        setActivas.has(it.colH_Ubicacion.trim().toLowerCase())
+      );
+      setItemsList(itemsRacks);
+    }
+  }, []);
+
   // Determina si una localidad específica está actualmente cerrada (bloqueada)
   const isUbicacionLocked = useCallback(
     (ubi: string) => {
@@ -278,67 +359,6 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     [closedUbicacionesSet, unlockedUbicaciones, forceClosedUbicaciones]
   );
 
-  // Abrir o volver a cerrar el candado de una localidad individual
-  const handleToggleLockUbicacion = (ubi: string) => {
-    const key = ubi.trim().toUpperCase();
-    const currentlyLocked = isUbicacionLocked(ubi);
-
-    if (currentlyLocked) {
-      // Abrir candado de la localidad para permitir seleccionarla
-      setUnlockedUbicaciones((prev) => (prev.includes(key) ? prev : [...prev, key]));
-      setForceClosedUbicaciones((prev) => prev.filter((u) => u !== key));
-      setNotification({
-        type: 'success',
-        text: `Candado de la localidad ${ubi} abierto. Ya puedes seleccionarla.`,
-      });
-    } else {
-      // Cerrar candado de la localidad
-      setUnlockedUbicaciones((prev) => prev.filter((u) => u !== key));
-      setForceClosedUbicaciones((prev) => (prev.includes(key) ? prev : [...prev, key]));
-
-      // Si estaba seleccionada, desmarcarla al cerrarla
-      const wasSelected = selectedUbicaciones.some((s) => s.trim().toUpperCase() === key);
-      if (wasSelected) {
-        const nextList = selectedUbicaciones.filter((s) => s.trim().toUpperCase() !== key);
-        setSelectedUbicaciones(nextList);
-        if (selectedItem && selectedItem.colH_Ubicacion.trim().toUpperCase() === key) {
-          setSelectedItem(null);
-        }
-        ejecutarBusqueda('', nextList);
-      }
-
-      setNotification({
-        type: 'success',
-        text: `Localidad ${ubi} cerrada con candado.`,
-      });
-    }
-  };
-
-  // Cerrar TODAS las localidades (restaura todos los candados)
-  const handleCloseAllUbicaciones = () => {
-    const allKeys = ubicacionesList.map((u) => u.trim().toUpperCase());
-    setUnlockedUbicaciones([]);
-    setForceClosedUbicaciones(allKeys);
-    setSelectedUbicaciones([]);
-    setSelectedItem(null);
-    setItemsList([]);
-    setNotification({
-      type: 'success',
-      text: `Todas las localidades (${allKeys.length}) han sido cerradas con candado.`,
-    });
-  };
-
-  // Abrir TODAS las localidades cerradas
-  const handleOpenAllUbicaciones = () => {
-    const allKeys = ubicacionesList.map((u) => u.trim().toUpperCase());
-    setUnlockedUbicaciones(allKeys);
-    setForceClosedUbicaciones([]);
-    setNotification({
-      type: 'success',
-      text: 'Todas las localidades han sido desbloqueadas. Ya puedes seleccionar cualquiera.',
-    });
-  };
-
   // Etiqueta resumida de las ubicaciones seleccionadas (para presencia, encabezado e impresión)
   const ubicacionesLabel =
     selectedUbicaciones.length === 0
@@ -347,99 +367,132 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       ? selectedUbicaciones.join(', ')
       : `${selectedUbicaciones.slice(0, 2).join(', ')} +${selectedUbicaciones.length - 2}`;
 
-  // --- PRESENCIA EN VIVO INSTANTÁNEA EN TOMA Y PASE DE INVENTARIO (FILA ÚNICA POR USUARIO SIN PARPADEO) ---
-  const publishPasePresence = useCallback(
-    async (isLeaving = false) => {
-      const now = Date.now();
-      const hora = new Date().toLocaleTimeString('es-DO', {
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-
-      const currentSession: PaseActiveSession = {
-        usuario: activeUserLabel,
-        modulo: 'PASE_INVENTARIO',
-        ubicacionActiva: ubicacionesLabel || ubicacionInput.trim().toUpperCase() || undefined,
-        codigoActivo: selectedItem?.colB_Codigo || undefined,
-        hora,
-        timestamp: now,
-      };
-
-      // 1. Actualizar caché local sin borrar sesiones vigentes de otros usuarios
-      let localMap: Record<string, PaseActiveSession> = {};
-      try {
-        const saved = localStorage.getItem(PASE_SESSIONS_CACHE_KEY);
-        if (saved) localMap = JSON.parse(saved);
-      } catch {
-        // Ignorar
-      }
-
-      if (isLeaving) {
-        delete localMap[activeUserLabel];
-      } else {
-        localMap[activeUserLabel] = currentSession;
-      }
-
-      Object.keys(localMap).forEach((k) => {
-        if (now - (localMap[k]?.timestamp || 0) > 35000) {
-          delete localMap[k];
-        }
-      });
-
-      const activeArray = Object.values(localMap).sort((a, b) =>
-        a.usuario.localeCompare(b.usuario)
-      );
-      setActivePaseSessions(activeArray);
-
-      try {
-        localStorage.setItem(PASE_SESSIONS_CACHE_KEY, JSON.stringify(localMap));
-      } catch {
-        // Ignorar
-      }
-
-      // Emitir al instante (0ms) al panel KPI por Usuario
-      broadcastSyncMessage({
-        type: 'PASE_PRESENCE_UPDATED',
-        sessions: activeArray,
-      });
-
-      // 2. Guardar en Supabase usando una fila INDEPENDIENTE por operador (evita colisiones y parpadeo)
-      try {
-        if (supabase) {
-          const sessionRowId = `pase_session_${activeUserLabel}`;
-          await supabase.from('boombah_announcements').upsert({
-            id: sessionRowId,
-            message: JSON.stringify(currentSession),
-            active: !isLeaving,
-            priority: 'AVISO',
-            updated_by: activeUserLabel,
-            updated_at: new Date().toISOString(),
-          });
-        }
-      } catch {
-        // Silencioso
-      }
-    },
-    [activeUserLabel, ubicacionesLabel, ubicacionInput, selectedItem]
-  );
+  // --- PRESENCIA EN VIVO SIN PARPADEO NI SOLAPAMIENTO DE PETICIONES ---
+  const presenceMetaRef = useRef({
+    usuario: activeUserLabel,
+    ubicacionActiva: undefined as string | undefined,
+    codigoActivo: undefined as string | undefined,
+  });
+  const isPresenceInFlightRef = useRef(false);
 
   useEffect(() => {
-    publishPasePresence(false);
-    const heartbeat = setInterval(() => {
-      if (!document.hidden) publishPasePresence(false);
-    }, 1500);
+    presenceMetaRef.current = {
+      usuario: activeUserLabel,
+      ubicacionActiva: ubicacionesLabel || ubicacionInput.trim().toUpperCase() || undefined,
+      codigoActivo: selectedItem?.colB_Codigo || undefined,
+    };
+  }, [activeUserLabel, ubicacionesLabel, ubicacionInput, selectedItem?.colB_Codigo]);
+
+  const sendPasePresence = useCallback(async (isLeaving = false) => {
+    const meta = presenceMetaRef.current;
+    const now = Date.now();
+    const hora = new Date().toLocaleTimeString('es-DO', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    const currentSession: PaseActiveSession = {
+      usuario: meta.usuario,
+      modulo: 'PASE_INVENTARIO',
+      ubicacionActiva: meta.ubicacionActiva,
+      codigoActivo: meta.codigoActivo,
+      hora,
+      timestamp: now,
+    };
+
+    // 1. Actualizar caché local al instante (0ms) sin borrar sesiones vigentes de otros operadores
+    let localMap: Record<string, PaseActiveSession> = {};
+    try {
+      const saved = localStorage.getItem(PASE_SESSIONS_CACHE_KEY);
+      if (saved) localMap = JSON.parse(saved);
+    } catch {
+      // Ignorar
+    }
+
+    if (isLeaving) {
+      delete localMap[meta.usuario];
+    } else {
+      localMap[meta.usuario] = currentSession;
+    }
+
+    Object.keys(localMap).forEach((k) => {
+      if (now - (localMap[k]?.timestamp || 0) > 35000) {
+        delete localMap[k];
+      }
+    });
+
+    const activeArray = Object.values(localMap).sort((a, b) =>
+      a.usuario.localeCompare(b.usuario)
+    );
+    setActivePaseSessions(activeArray);
+
+    try {
+      localStorage.setItem(PASE_SESSIONS_CACHE_KEY, JSON.stringify(localMap));
+    } catch {
+      // Ignorar
+    }
+
+    broadcastSyncMessage({
+      type: 'PASE_PRESENCE_UPDATED',
+      sessions: activeArray,
+    });
+
+    // 2. Guardar en Supabase evitando colas superpuestas
+    if (!isLeaving && isPresenceInFlightRef.current) return;
+    isPresenceInFlightRef.current = true;
+    try {
+      if (supabase) {
+        const sessionRowId = `pase_session_${meta.usuario}`;
+        await supabase.from('boombah_announcements').upsert({
+          id: sessionRowId,
+          message: JSON.stringify(currentSession),
+          active: !isLeaving,
+          priority: 'AVISO',
+          updated_by: meta.usuario,
+          updated_at: new Date().toISOString(),
+        });
+      }
+    } catch {
+      // Silencioso
+    } finally {
+      isPresenceInFlightRef.current = false;
+    }
+  }, []);
+
+  // Notificar cambio inmediato de rack o código sin disparar estado de desconexión
+  useEffect(() => {
+    sendPasePresence(false);
+  }, [activeUserLabel, ubicacionesLabel, selectedItem?.colB_Codigo, sendPasePresence]);
+
+  // Heartbeat limpio cada 4s (ventana de vigencia 35s) y desconexión real solo al salir de la vista
+  useEffect(() => {
+    let unmounted = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+
+    const loopHeartbeat = async () => {
+      if (unmounted) return;
+      if (!document.hidden) {
+        await sendPasePresence(false);
+      }
+      if (!unmounted) {
+        timerId = setTimeout(loopHeartbeat, 4000);
+      }
+    };
+
+    timerId = setTimeout(loopHeartbeat, 4000);
 
     const onBeforeUnload = () => {
-      publishPasePresence(true);
+      sendPasePresence(true);
     };
     window.addEventListener('beforeunload', onBeforeUnload);
 
     return () => {
-      clearInterval(heartbeat);
+      unmounted = true;
+      if (timerId) clearTimeout(timerId);
       window.removeEventListener('beforeunload', onBeforeUnload);
-      publishPasePresence(true);
+      sendPasePresence(true);
     };
-  }, [publishPasePresence]);
+  }, [sendPasePresence]);
 
   // Registrar acción del operador al instante (0ms) en la bitácora global de KPI por Usuario
   const recordOperatorActivity = useCallback(
@@ -480,7 +533,6 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         // Ignorar
       }
 
-      // Notificar al instante (0ms) a la vista de KPI por Usuario
       broadcastSyncMessage({ type: 'ACTIVITY_UPDATED', event: nuevoEvento });
 
       try {
@@ -514,95 +566,338 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     [activeUserLabel]
   );
 
-  // Sincronización global ultrarrápida en memoria vía CSV cada 2s
-  const syncInventarioEnMemoria = useCallback(async () => {
-    if (isSyncingRef.current || saving || archivingZeroRows || document.hidden) return;
-    isSyncingRef.current = true;
+  // Carga completa de las 36k+ filas en memoria (solo al arrancar o cuando cambia realmente la versión global)
+  const fetchFullCsvSnapshot = useCallback(
+    async (forceNow = false) => {
+      if (isCsvFetchingRef.current || savingRef.current || archivingRef.current) return;
+      const now = Date.now();
+      if (!forceNow && now - lastCsvFetchAtRef.current < 5000) return;
+
+      isCsvFetchingRef.current = true;
+      lastCsvFetchAtRef.current = now;
+
+      try {
+        const res = await fetch(`${CSV_URL}&t=${now}`, { cache: 'no-store' });
+        if (!res.ok) return;
+
+        const csvText = await res.text();
+        if (!csvText || csvText.trim().startsWith('<')) return;
+
+        const allRows = parseCSVExact(csvText);
+        const parsedAll: InventoryItem[] = [];
+        const currentTs = Date.now();
+
+        // Limpiar overrides temporales ya expirados
+        recentOverridesRef.current.forEach((val, key) => {
+          if (currentTs > val.expiresAt) recentOverridesRef.current.delete(key);
+        });
+        recentDeletedCodesRef.current.forEach((exp, key) => {
+          if (currentTs > exp) recentDeletedCodesRef.current.delete(key);
+        });
+
+        for (let i = 3; i < allRows.length; i++) {
+          const cols = allRows[i];
+          if (!cols || cols.length < 3) continue;
+
+          const codigo = String(cols[1] || '').trim();
+          const itemDesc = String(cols[2] || '').trim();
+          if (!codigo && !itemDesc) continue;
+          if (codigo.toUpperCase() === 'COMENTARIO' || itemDesc.toUpperCase() === 'COMENTARIO') continue;
+
+          const codeKey = codigo.toUpperCase();
+          if (codeKey && recentDeletedCodesRef.current.has(codeKey)) {
+            continue;
+          }
+
+          const rawA = (cols[0] || '').toUpperCase();
+          const rawI = (cols[8] || '').toUpperCase();
+          const rawO = (cols[14] || '').toUpperCase();
+          const isColA = rawA === 'TRUE' || rawA === 'VERDADERO' || rawA === 'OK' || rawA === '1';
+          const isColI = rawI === 'TRUE' || rawI === 'VERDADERO' || rawI === 'OK' || rawI === '1';
+          const isColO = rawO === 'TRUE' || rawO === 'VERDADERO' || rawO === 'OK' || rawO === '1';
+          const ubi = String(cols[7] || '').trim();
+
+          let builtItem: InventoryItem = {
+            rowNumber: i + 1,
+            colA_Validado: isColA,
+            colB_Codigo: codigo,
+            colC_Item: itemDesc,
+            colD_NetSuite: parseFloat(cols[3]?.replace(/[^0-9.-]+/g, '')) || 0,
+            colE_Newsoft: parseFloat(cols[4]?.replace(/[^0-9.-]+/g, '')) || 0,
+            colF_Diferencia: parseFloat(cols[5]?.replace(/[^0-9.-]+/g, '')) || 0,
+            colG_Salida: parseFloat(cols[6]?.replace(/[^0-9.-]+/g, '')) || 0,
+            colH_Ubicacion: ubi,
+            colI_Candado: isColI,
+            colL_Comentario: String(cols[11] || ''),
+            colN_Nave7: parseFloat(cols[13]?.replace(/[^0-9.-]+/g, '')) || 0,
+            colO_Digitado: isColO,
+            isLocked: isColA && isColI
+          };
+
+          // Si hubo un guardado o parcheo en FastCache RAM en los últimos segundos, preservarlo frente a posible caché de exportación CSV
+          const override = codeKey ? recentOverridesRef.current.get(codeKey) : undefined;
+          if (override && currentTs <= override.expiresAt) {
+            builtItem = {
+              ...override.item,
+              rowNumber: builtItem.rowNumber,
+            };
+          }
+
+          parsedAll.push(builtItem);
+        }
+
+        if (parsedAll.length > 0) {
+          allInventoryRef.current = parsedAll;
+          cachedGlobalPaseItems = parsedAll;
+          setBaseListaEnMemoria(true);
+          recomputeUbicacionesEstado(parsedAll);
+          refreshActiveUbisListFromMemory(parsedAll);
+        }
+      } catch {
+        // Silencioso en segundo plano
+      } finally {
+        isCsvFetchingRef.current = false;
+      }
+    },
+    [recomputeUbicacionesEstado, refreshActiveUbisListFromMemory]
+  );
+
+  // Sincronización instantánea desde FastCache RAM (<0.15s) para las ubicaciones activas y el ítem en pantalla
+  const syncActiveSelectionFromFastCache = useCallback(async () => {
+    const activeUbis = selectedUbicacionesRef.current;
+    const openItem = selectedItemRef.current;
+
+    if (activeUbis.length === 0 && !openItem) return;
+
+    const updatedByRow = new Map<number, InventoryItem>();
+    const updatedByCode = new Map<string, InventoryItem>();
+    const nowExp = Date.now() + 12000;
 
     try {
-      const res = await fetch(`${CSV_URL}&t=${Date.now()}`, { cache: 'no-store' });
-      if (!res.ok) return;
+      // 1. Traer cambios instantáneos desde RAM para las ubicaciones seleccionadas (hasta 3 racks directos; si son más, el CSV los cubre)
+      if (activeUbis.length > 0 && activeUbis.length <= 3) {
+        const responses = await Promise.all(
+          activeUbis.map((u) =>
+            queryGAS({
+              action: 'SEARCH_ITEM',
+              query: '',
+              ubicacion: u.trim(),
+            }).catch(() => null)
+          )
+        );
 
-      const csvText = await res.text();
-      if (!csvText || csvText.trim().startsWith('<')) return;
-
-      const allRows = parseCSVExact(csvText);
-
-      const parsedAll: InventoryItem[] = [];
-
-      for (let i = 3; i < allRows.length; i++) {
-        const cols = allRows[i];
-        if (!cols || cols.length < 3) continue;
-
-        const codigo = String(cols[1] || '').trim();
-        const itemDesc = String(cols[2] || '').trim();
-        if (!codigo && !itemDesc) continue;
-        if (codigo.toUpperCase() === 'COMENTARIO' || itemDesc.toUpperCase() === 'COMENTARIO') continue;
-
-        const rawA = (cols[0] || '').toUpperCase();
-        const rawI = (cols[8] || '').toUpperCase();
-        const isColA = rawA === 'TRUE' || rawA === 'VERDADERO' || rawA === 'OK' || rawA === '1';
-        const isColI = rawI === 'TRUE' || rawI === 'VERDADERO' || rawI === 'OK' || rawI === '1';
-        const ubi = String(cols[7] || '').trim();
-
-        parsedAll.push({
-          rowNumber: i + 1,
-          colA_Validado: isColA,
-          colB_Codigo: codigo,
-          colC_Item: itemDesc,
-          colD_NetSuite: parseFloat(cols[3]?.replace(/[^0-9.-]+/g, '')) || 0,
-          colE_Newsoft: parseFloat(cols[4]?.replace(/[^0-9.-]+/g, '')) || 0,
-          colF_Diferencia: parseFloat(cols[5]?.replace(/[^0-9.-]+/g, '')) || 0,
-          colG_Salida: parseFloat(cols[6]?.replace(/[^0-9.-]+/g, '')) || 0,
-          colH_Ubicacion: ubi,
-          colI_Candado: isColI,
-          colL_Comentario: String(cols[11] || ''),
-          colN_Nave7: parseFloat(cols[13]?.replace(/[^0-9.-]+/g, '')) || 0,
-          isLocked: isColA && isColI
-        });
+        for (const res of responses) {
+          if (res && res.success && Array.isArray(res.items)) {
+            for (const it of res.items as InventoryItem[]) {
+              updatedByRow.set(it.rowNumber, it);
+              if (it.colB_Codigo) {
+                const codeKey = it.colB_Codigo.trim().toUpperCase();
+                updatedByCode.set(codeKey, it);
+                recentOverridesRef.current.set(codeKey, { item: it, expiresAt: nowExp });
+              }
+            }
+          }
+        }
       }
 
-      if (parsedAll.length > 0) {
-        allInventoryRef.current = parsedAll;
-        setBaseListaEnMemoria(true);
-        recomputeUbicacionesEstado(parsedAll);
+      // 2. Asegurar también el artículo abierto en el formulario derecho si no vino ya en el rack
+      if (openItem && !updatedByRow.has(openItem.rowNumber)) {
+        const resItem = await queryGAS({
+          action: 'SEARCH_ITEM',
+          query: openItem.colB_Codigo,
+          ubicacion: openItem.colH_Ubicacion || '',
+        }).catch(() => null);
 
-        // Si hay ubicaciones seleccionadas, mantener su lista izquierda actualizada en vivo
-        const ubisActivas = selectedUbicacionesRef.current.map((u) => u.trim().toLowerCase());
-        if (ubisActivas.length > 0 && !saving && !archivingZeroRows) {
-          const setActivas = new Set(ubisActivas);
-          const itemsRacks = parsedAll.filter((it) =>
-            setActivas.has(it.colH_Ubicacion.trim().toLowerCase())
-          );
-          if (itemsRacks.length > 0) {
-            setItemsList(itemsRacks);
+        if (resItem && resItem.success) {
+          const list: InventoryItem[] = Array.isArray(resItem.items)
+            ? resItem.items
+            : resItem.item
+            ? [resItem.item]
+            : [];
+          const exact =
+            list.find((r) => r.rowNumber === openItem.rowNumber && r.colB_Codigo === openItem.colB_Codigo) ||
+            list.find((r) => r.colB_Codigo === openItem.colB_Codigo);
+
+          if (exact) {
+            updatedByRow.set(exact.rowNumber, exact);
+            if (exact.colB_Codigo) {
+              const codeKey = exact.colB_Codigo.trim().toUpperCase();
+              updatedByCode.set(codeKey, exact);
+              recentOverridesRef.current.set(codeKey, { item: exact, expiresAt: nowExp });
+            }
+          }
+        }
+      }
+
+      if (updatedByRow.size === 0 && updatedByCode.size === 0) return;
+
+      // 3. Parchear base local en memoria y recalcular candados de localidades al instante
+      if (allInventoryRef.current.length > 0) {
+        const nextAll = allInventoryRef.current.map((existing) => {
+          const byRow = updatedByRow.get(existing.rowNumber);
+          if (byRow && byRow.colB_Codigo === existing.colB_Codigo) return byRow;
+          const byCode = existing.colB_Codigo
+            ? updatedByCode.get(existing.colB_Codigo.trim().toUpperCase())
+            : undefined;
+          return byCode ? { ...byCode, rowNumber: existing.rowNumber } : existing;
+        });
+        allInventoryRef.current = nextAll;
+        cachedGlobalPaseItems = nextAll;
+        recomputeUbicacionesEstado(nextAll);
+        refreshActiveUbisListFromMemory(nextAll);
+      }
+
+      // 4. Sincronizar el formulario derecho si el ítem abierto cambió en otra computadora
+      const currentOpen = selectedItemRef.current;
+      if (currentOpen && !savingRef.current) {
+        const freshOpen =
+          updatedByRow.get(currentOpen.rowNumber) ||
+          (currentOpen.colB_Codigo
+            ? updatedByCode.get(currentOpen.colB_Codigo.trim().toUpperCase())
+            : undefined);
+
+        if (freshOpen) {
+          const remoteLocked = Boolean(freshOpen.colA_Validado && freshOpen.colI_Candado);
+          if (remoteLocked && !currentOpen.isLocked && !unlockedByPinRef.current) {
+            applyItemToForm({ ...freshOpen, isLocked: true }, false, true);
+            setNotification({
+              type: 'error',
+              text: `Aviso: Otro operador acaba de cerrar con candado el ítem ${currentOpen.colB_Codigo}.`,
+            });
+          } else if (!hasLocalEditsRef.current && !unlockedByPinRef.current) {
+            applyItemToForm(freshOpen, false, false);
           }
         }
       }
     } catch {
-      // Silencioso en segundo plano
-    } finally {
-      isSyncingRef.current = false;
+      // Silencioso
     }
-  }, [saving, archivingZeroRows, recomputeUbicacionesEstado]);
+  }, [applyItemToForm, recomputeUbicacionesEstado, refreshActiveUbisListFromMemory]);
 
+  // MOTOR DE PULSO LIGERO CADA 2 SEGUNDOS (&v=) SIN ENCOLAR PETICIONES
   useEffect(() => {
-    syncInventarioEnMemoria();
+    let cancelled = false;
+    let pulseTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const interval = setInterval(() => {
-      syncInventarioEnMemoria();
-    }, 2000);
+    // Si aún no tenemos la base en memoria de esta sesión, cargarla 1 sola vez al entrar
+    if (allInventoryRef.current.length === 0) {
+      fetchFullCsvSnapshot(true);
+    }
 
-    const onVisibilityChange = () => {
-      if (!document.hidden) syncInventarioEnMemoria();
+    const scheduleDeferredFullRefresh = (delayMs = 2500) => {
+      if (deferredCsvTimerRef.current) {
+        clearTimeout(deferredCsvTimerRef.current);
+      }
+      deferredCsvTimerRef.current = setTimeout(() => {
+        if (!cancelled && !document.hidden) {
+          fetchFullCsvSnapshot(true);
+        }
+      }, delayMs);
     };
-    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    const runSyncPulse = async () => {
+      if (cancelled) return;
+
+      if (
+        !isPulseInFlightRef.current &&
+        !savingRef.current &&
+        !archivingRef.current &&
+        !document.hidden
+      ) {
+        isPulseInFlightRef.current = true;
+        try {
+          const params: Record<string, string> = { action: 'GET_SYNC_PULSE' };
+          if (serverVersionRef.current) {
+            params.v = serverVersionRef.current;
+          }
+
+          const res = await queryGAS(params);
+
+          if (!cancelled && res && res.success) {
+            const hadPreviousVersion = Boolean(serverVersionRef.current);
+            const incomingVersion = String(res.version || '').trim();
+
+            if (incomingVersion) {
+              serverVersionRef.current = incomingVersion;
+              cachedGlobalPaseVersion = incomingVersion;
+            }
+
+            // Si res.notModified === true (~0.03s), nada cambió. Solo descargamos datos si hubo un cambio real:
+            if (!res.notModified && hadPreviousVersion) {
+              await syncActiveSelectionFromFastCache();
+              scheduleDeferredFullRefresh(2500);
+            } else if (allInventoryRef.current.length === 0) {
+              fetchFullCsvSnapshot(true);
+            }
+          }
+        } catch {
+          // En caso de intermitencia de red, mantener datos en memoria sin interrumpir al operador
+        } finally {
+          isPulseInFlightRef.current = false;
+        }
+      }
+
+      if (!cancelled) {
+        pulseTimer = setTimeout(runSyncPulse, 2000);
+      }
+    };
+
+    // Primer pulso inmediato para fijar la versión actual del servidor
+    runSyncPulse();
+
+    const onVisibilityOrFocus = () => {
+      if (!document.hidden && !cancelled) {
+        if (pulseTimer) clearTimeout(pulseTimer);
+        runSyncPulse();
+      }
+    };
+
+    window.addEventListener('focus', onVisibilityOrFocus);
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+
+    // Escuchar actualizaciones instantáneas (0ms) de otras pestañas/modales en el mismo navegador
+    let bc: BroadcastChannel | null = null;
+    try {
+      bc = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
+      bc.onmessage = (ev) => {
+        const msg = ev.data;
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'INVENTORY_ITEM_UPDATED' && msg.item) {
+          const updated = msg.item as InventoryItem;
+          if (msg.version) {
+            serverVersionRef.current = msg.version;
+            cachedGlobalPaseVersion = msg.version;
+          }
+          if (updated.colB_Codigo) {
+            recentOverridesRef.current.set(updated.colB_Codigo.trim().toUpperCase(), {
+              item: updated,
+              expiresAt: Date.now() + 12000,
+            });
+          }
+          if (allInventoryRef.current.length > 0) {
+            const nextAll = allInventoryRef.current.map((it) =>
+              it.rowNumber === updated.rowNumber ? updated : it
+            );
+            allInventoryRef.current = nextAll;
+            cachedGlobalPaseItems = nextAll;
+            recomputeUbicacionesEstado(nextAll);
+            refreshActiveUbisListFromMemory(nextAll);
+          }
+        }
+      };
+    } catch {
+      // Ignorar
+    }
 
     return () => {
-      clearInterval(interval);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
+      cancelled = true;
+      if (pulseTimer) clearTimeout(pulseTimer);
+      if (deferredCsvTimerRef.current) clearTimeout(deferredCsvTimerRef.current);
+      window.removeEventListener('focus', onVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+      if (bc) bc.close();
     };
-  }, [syncInventarioEnMemoria]);
+  }, [fetchFullCsvSnapshot, recomputeUbicacionesEstado, refreshActiveUbisListFromMemory, syncActiveSelectionFromFastCache]);
 
   // Cerrar dropdown de ubicaciones al hacer clic fuera
   useEffect(() => {
@@ -616,18 +911,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   }, []);
 
   const seleccionarItemParaEditar = (it: InventoryItem) => {
-    setSelectedItem(it);
-    setColA(it.colA_Validado);
-    setColB(it.colB_Codigo);
-    setColC(it.colC_Item);
-    setColD(it.colD_NetSuite);
-    setColE(it.colE_Newsoft);
-    setColG(it.colG_Salida);
-    setColH(it.colH_Ubicacion);
-    setColI(it.colI_Candado);
-    setColL(it.colL_Comentario || '');
-    setColN(it.colN_Nave7 || 0);
-    setIsUnlockedByPin(false);
+    applyItemToForm(it, true, true);
   };
 
   // Búsqueda instantánea en memoria (<1ms) soportando una o múltiples ubicaciones seleccionadas
@@ -707,7 +991,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       }
     }
 
-    // 2. RESPALDO POR APPS SCRIPT (solo si el usuario busca durante los primeros 1-2s antes de terminar la carga inicial)
+    // 2. RESPALDO POR APPS SCRIPT (solo si el usuario busca durante el primer segundo antes de terminar la carga inicial)
     const primeraUbi = ubisList[0] || '';
     setSearching(true);
     try {
@@ -716,6 +1000,11 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         query: queryTerm.trim(),
         ubicacion: tieneTerminoArticulo ? '' : primeraUbi.trim()
       });
+
+      if (data && data.version) {
+        serverVersionRef.current = data.version;
+        cachedGlobalPaseVersion = data.version;
+      }
 
       if (data && data.success) {
         const items: InventoryItem[] = Array.isArray(data.items) ? data.items : (data.item ? [data.item] : []);
@@ -761,6 +1050,64 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     }
   };
 
+  // Abrir o volver a cerrar el candado de una localidad individual
+  const handleToggleLockUbicacion = (ubi: string) => {
+    const key = ubi.trim().toUpperCase();
+    const currentlyLocked = isUbicacionLocked(ubi);
+
+    if (currentlyLocked) {
+      setUnlockedUbicaciones((prev) => (prev.includes(key) ? prev : [...prev, key]));
+      setForceClosedUbicaciones((prev) => prev.filter((u) => u !== key));
+      setNotification({
+        type: 'success',
+        text: `Candado de la localidad ${ubi} abierto. Ya puedes seleccionarla.`,
+      });
+    } else {
+      setUnlockedUbicaciones((prev) => prev.filter((u) => u !== key));
+      setForceClosedUbicaciones((prev) => (prev.includes(key) ? prev : [...prev, key]));
+
+      const wasSelected = selectedUbicaciones.some((s) => s.trim().toUpperCase() === key);
+      if (wasSelected) {
+        const nextList = selectedUbicaciones.filter((s) => s.trim().toUpperCase() !== key);
+        setSelectedUbicaciones(nextList);
+        if (selectedItem && selectedItem.colH_Ubicacion.trim().toUpperCase() === key) {
+          setSelectedItem(null);
+        }
+        ejecutarBusqueda('', nextList);
+      }
+
+      setNotification({
+        type: 'success',
+        text: `Localidad ${ubi} cerrada con candado.`,
+      });
+    }
+  };
+
+  // Cerrar TODAS las localidades (restaura todos los candados)
+  const handleCloseAllUbicaciones = () => {
+    const allKeys = ubicacionesList.map((u) => u.trim().toUpperCase());
+    setUnlockedUbicaciones([]);
+    setForceClosedUbicaciones(allKeys);
+    setSelectedUbicaciones([]);
+    setSelectedItem(null);
+    setItemsList([]);
+    setNotification({
+      type: 'success',
+      text: `Todas las localidades (${allKeys.length}) han sido cerradas con candado.`,
+    });
+  };
+
+  // Abrir TODAS las localidades cerradas
+  const handleOpenAllUbicaciones = () => {
+    const allKeys = ubicacionesList.map((u) => u.trim().toUpperCase());
+    setUnlockedUbicaciones(allKeys);
+    setForceClosedUbicaciones([]);
+    setNotification({
+      type: 'success',
+      text: 'Todas las localidades han sido desbloqueadas. Ya puedes seleccionar cualquiera.',
+    });
+  };
+
   // Marcar o desmarcar una ubicación individual con su casilla (requiere abrir el candado si está cerrada)
   const handleToggleUbicacion = (ubi: string) => {
     if (isUbicacionLocked(ubi)) {
@@ -793,6 +1140,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   const handleCerrarFormulario = () => {
     setSelectedItem(null);
     setIsUnlockedByPin(false);
+    hasLocalEditsRef.current = false;
     setNotification(null);
     setShowCalculator(false);
   };
@@ -823,20 +1171,29 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setNotification(null);
 
     try {
-      const res = await queryGAS({
-        action: 'ARCHIVE_ZERO_ITEMS',
-        payload: JSON.stringify({
-          usuario: activeUserLabel,
-          items: [
-            {
-              rowNumber: targetToMove.rowNumber,
-              codigo: targetToMove.colB_Codigo,
-            },
-          ],
-        }),
+      const res = await postGAS('ARCHIVE_ZERO_ITEMS', {
+        usuario: activeUserLabel,
+        items: [
+          {
+            rowNumber: targetToMove.rowNumber,
+            codigo: targetToMove.colB_Codigo,
+          },
+        ],
       });
 
       if (res && res.success) {
+        if (res.version) {
+          serverVersionRef.current = res.version;
+          cachedGlobalPaseVersion = res.version;
+        }
+
+        if (targetToMove.colB_Codigo) {
+          recentDeletedCodesRef.current.set(
+            targetToMove.colB_Codigo.trim().toUpperCase(),
+            Date.now() + 15000
+          );
+        }
+
         const movedRowSet = new Set<number>(
           Array.isArray(res.deletedRows) && res.deletedRows.length > 0
             ? res.deletedRows
@@ -845,14 +1202,17 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
         // Remover inmediatamente de la lista izquierda y de la caché en memoria
         setItemsList((prev) => prev.filter((it) => !movedRowSet.has(it.rowNumber)));
-        allInventoryRef.current = allInventoryRef.current.filter(
+        const nextAll = allInventoryRef.current.filter(
           (it) => !movedRowSet.has(it.rowNumber)
         );
-        recomputeUbicacionesEstado(allInventoryRef.current);
+        allInventoryRef.current = nextAll;
+        cachedGlobalPaseItems = nextAll;
+        recomputeUbicacionesEstado(nextAll);
 
         if (selectedItem && movedRowSet.has(selectedItem.rowNumber)) {
           setSelectedItem(null);
           setIsUnlockedByPin(false);
+          hasLocalEditsRef.current = false;
         }
 
         setNotification({
@@ -862,9 +1222,10 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
             `Artículo ${targetToMove.colB_Codigo} en 0 movido a la pestaña "ELIMINADOS EN 0".`,
         });
 
+        // Re-sincronizar índices de fila después de eliminar la fila en Google Sheets
         setTimeout(() => {
-          syncInventarioEnMemoria();
-        }, 1200);
+          fetchFullCsvSnapshot(true);
+        }, 1800);
       } else {
         setNotification({
           type: 'error',
@@ -1092,12 +1453,14 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     };
 
     try {
-      const res = await queryGAS({
-        action: 'SEND_SLACK_ALERT',
-        payload: JSON.stringify(payload)
-      });
+      const res = await postGAS('SEND_SLACK_ALERT', payload);
 
       if (res && res.success) {
+        if (res.version) {
+          serverVersionRef.current = res.version;
+          cachedGlobalPaseVersion = res.version;
+        }
+
         const comentarioActualizado =
           res.nuevoComentario ||
           (/\[REVISIÓN/i.test(colL) ? colL : `[REVISIÓN SLACK] ${colL}`.trim());
@@ -1105,6 +1468,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         setColA(true);
         setColI(false);
         setColL(comentarioActualizado);
+        hasLocalEditsRef.current = false;
 
         const updatedItem: InventoryItem = {
           ...selectedItem,
@@ -1113,14 +1477,30 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
           colL_Comentario: comentarioActualizado,
           isLocked: false
         };
+
+        if (colB) {
+          recentOverridesRef.current.set(colB.trim().toUpperCase(), {
+            item: updatedItem,
+            expiresAt: Date.now() + 12000,
+          });
+        }
+
         setSelectedItem(updatedItem);
         setItemsList((prev) =>
           prev.map((it) => (it.rowNumber === selectedItem.rowNumber ? updatedItem : it))
         );
-        allInventoryRef.current = allInventoryRef.current.map((it) =>
+        const nextAll = allInventoryRef.current.map((it) =>
           it.rowNumber === selectedItem.rowNumber ? updatedItem : it
         );
-        recomputeUbicacionesEstado(allInventoryRef.current);
+        allInventoryRef.current = nextAll;
+        cachedGlobalPaseItems = nextAll;
+        recomputeUbicacionesEstado(nextAll);
+
+        broadcastSyncMessage({
+          type: 'INVENTORY_ITEM_UPDATED',
+          item: updatedItem,
+          version: res.version,
+        });
 
         recordOperatorActivity('SLACK', {
           codigo: colB,
@@ -1183,13 +1563,16 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     };
 
     try {
-      const data = await queryGAS({
-        action: 'UPDATE_ITEM',
-        payload: JSON.stringify(payload)
-      });
+      const data = await postGAS('UPDATE_ITEM', payload);
 
       if (data && data.success) {
+        if (data.version) {
+          serverVersionRef.current = data.version;
+          cachedGlobalPaseVersion = data.version;
+        }
+
         setColL(comentarioFinal);
+        hasLocalEditsRef.current = false;
 
         const actividadMeta = {
           codigo: colB,
@@ -1208,24 +1591,42 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
         const updatedItem: InventoryItem = {
           ...selectedItem,
-          ...payload,
           colA_Validado: colA,
+          colB_Codigo: colB,
+          colC_Item: colC,
           colD_NetSuite: Number(colD) || 0,
           colE_Newsoft: Number(colE) || 0,
           colG_Salida: Number(colG) || 0,
+          colH_Ubicacion: colH.trim().toUpperCase(),
           colN_Nave7: Number(colN) || 0,
           colF_Diferencia: diferenciaCalculada,
           colI_Candado: colI,
           colL_Comentario: comentarioFinal,
+          ...(colI ? { colO_Digitado: true } : {}),
           isLocked: willBeLocked
         };
+
+        if (colB) {
+          recentOverridesRef.current.set(colB.trim().toUpperCase(), {
+            item: updatedItem,
+            expiresAt: Date.now() + 12000,
+          });
+        }
+
         setSelectedItem(updatedItem);
 
         const nextAll = allInventoryRef.current.map(it =>
           it.rowNumber === selectedItem.rowNumber ? updatedItem : it
         );
         allInventoryRef.current = nextAll;
+        cachedGlobalPaseItems = nextAll;
         recomputeUbicacionesEstado(nextAll);
+
+        broadcastSyncMessage({
+          type: 'INVENTORY_ITEM_UPDATED',
+          item: updatedItem,
+          version: data.version,
+        });
 
         const ubiKey = colH.trim().toUpperCase();
         const itemsEnEsaUbi = nextAll.filter((it) => it.colH_Ubicacion.trim().toUpperCase() === ubiKey);
@@ -1277,7 +1678,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   const handleRequestPinByEmail = async () => {
     setSendingPinEmail(true);
     try {
-      await queryGAS({ action: 'RECOVER_PIN' });
+      await postGAS('RECOVER_PIN');
       setNotification({ type: 'success', text: 'Clave enviada a juan.mercado@dr.boombah.com' });
     } catch (e: any) {
       setNotification({ type: 'error', text: 'Error enviando correo: ' + e.message });
@@ -1309,7 +1710,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
               <span>Toma y Pase de Inventario</span>
               <span className="flex items-center gap-1.5 text-[10px] font-mono font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-                {baseListaEnMemoria ? 'En Vivo (2s) • Caché Rápida' : 'Sincronizando base...'}
+                {baseListaEnMemoria ? 'En Vivo (2s) • FastCache RAM' : 'Sincronizando base...'}
               </span>
             </h1>
             <p className="text-[11px] text-gray-400">Captura en Vivo, Ubicaciones & Control de Candado (Nave 6)</p>
@@ -1452,7 +1853,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     Ubicaciones ({ubicacionesList.length})
                     {totalCerradasCount > 0 && (
                       <span className="ml-1 text-[10px] font-mono text-rose-400">
-                        • {totalCerradasCount} cerradas
+                        - {totalCerradasCount} cerradas
                       </span>
                     )}
                   </button>
@@ -1816,7 +2217,10 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     type="checkbox"
                     disabled={isLocked}
                     checked={colA}
-                    onChange={(e) => setColA(e.target.checked)}
+                    onChange={(e) => {
+                      hasLocalEditsRef.current = true;
+                      setColA(e.target.checked);
+                    }}
                     className="w-4 h-4 accent-[#00f2fe] rounded cursor-pointer"
                   />
                   <span>Col A: Validado</span>
@@ -1832,6 +2236,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                       checked={colI}
                       onChange={(e) => {
                         if (!cuadranCantidades && e.target.checked) return;
+                        hasLocalEditsRef.current = true;
                         setColI(e.target.checked);
                       }}
                       className="w-4 h-4 accent-amber-400 rounded cursor-pointer"
@@ -1855,7 +2260,10 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     type="text"
                     disabled={isLocked}
                     value={colB}
-                    onChange={(e) => setColB(e.target.value)}
+                    onChange={(e) => {
+                      hasLocalEditsRef.current = true;
+                      setColB(e.target.value);
+                    }}
                     className="w-full bg-[#0d1017] border border-white/10 rounded-xl p-2 text-xs text-white font-mono disabled:opacity-50"
                   />
                 </div>
@@ -1866,7 +2274,10 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     type="text"
                     disabled={isLocked}
                     value={colC}
-                    onChange={(e) => setColC(e.target.value)}
+                    onChange={(e) => {
+                      hasLocalEditsRef.current = true;
+                      setColC(e.target.value);
+                    }}
                     className="w-full bg-[#0d1017] border border-white/10 rounded-xl p-2 text-xs text-white disabled:opacity-50"
                   />
                 </div>
@@ -1881,7 +2292,10 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     type="number"
                     disabled={isLocked}
                     value={colD}
-                    onChange={(e) => setColD(e.target.value)}
+                    onChange={(e) => {
+                      hasLocalEditsRef.current = true;
+                      setColD(e.target.value);
+                    }}
                     className="w-full bg-[#0d1017] border border-indigo-500/40 rounded-xl p-2.5 text-xs text-center font-bold text-white outline-none focus:border-indigo-400 disabled:opacity-50"
                   />
                 </div>
@@ -1892,7 +2306,10 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     type="number"
                     disabled={isLocked}
                     value={colE}
-                    onChange={(e) => setColE(e.target.value)}
+                    onChange={(e) => {
+                      hasLocalEditsRef.current = true;
+                      setColE(e.target.value);
+                    }}
                     className="w-full bg-[#0d1017] border border-amber-500/40 rounded-xl p-2.5 text-xs text-center font-bold text-white outline-none focus:border-amber-400 disabled:opacity-50"
                   />
                 </div>
@@ -1903,7 +2320,10 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     type="number"
                     disabled={isLocked}
                     value={colG}
-                    onChange={(e) => setColG(e.target.value)}
+                    onChange={(e) => {
+                      hasLocalEditsRef.current = true;
+                      setColG(e.target.value);
+                    }}
                     className="w-full bg-[#0d1017] border border-rose-500/40 rounded-xl p-2.5 text-xs text-center font-bold text-white outline-none focus:border-rose-400 disabled:opacity-50"
                   />
                 </div>
@@ -1914,7 +2334,10 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     type="number"
                     disabled={isLocked}
                     value={colN}
-                    onChange={(e) => setColN(e.target.value)}
+                    onChange={(e) => {
+                      hasLocalEditsRef.current = true;
+                      setColN(e.target.value);
+                    }}
                     className="w-full bg-[#0d1017] border border-purple-500/40 rounded-xl p-2.5 text-xs text-center font-bold text-white outline-none focus:border-purple-400 disabled:opacity-50"
                   />
                 </div>
@@ -1952,7 +2375,10 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                   type="text"
                   disabled={isLocked}
                   value={colH}
-                  onChange={(e) => setColH(e.target.value)}
+                  onChange={(e) => {
+                    hasLocalEditsRef.current = true;
+                    setColH(e.target.value);
+                  }}
                   className="w-full bg-[#0d1017] border border-white/10 rounded-xl p-2 text-xs text-white font-mono uppercase disabled:opacity-50"
                 />
               </div>
@@ -1964,7 +2390,10 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                   rows={2}
                   disabled={isLocked}
                   value={colL}
-                  onChange={(e) => setColL(e.target.value)}
+                  onChange={(e) => {
+                    hasLocalEditsRef.current = true;
+                    setColL(e.target.value);
+                  }}
                   placeholder="Observaciones de conteo o discrepancias..."
                   className="w-full bg-[#0d1017] border border-white/10 rounded-xl p-2 text-xs text-white disabled:opacity-50 custom-scrollbar"
                 />
