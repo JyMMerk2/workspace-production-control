@@ -264,7 +264,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   const deferredCsvTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasLocalEditsRef = useRef<boolean>(false);
 
-  // Protección temporal para que una descarga CSV con 1-2s de retraso nunca pise cambios recién guardados en FastCache RAM
+  // Protección temporal para que una descarga con retraso nunca pise cambios recién guardados en FastCache RAM
   const recentOverridesRef = useRef>(new Map());
   const recentDeletedCodesRef = useRef>(new Map());
 
@@ -566,7 +566,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     [activeUserLabel]
   );
 
-  // Carga completa de las 36k+ filas en memoria (solo al arrancar o cuando cambia realmente la versión global)
+  // Carga completa de las 36k+ filas en memoria (CSV con respaldo infalible vía GET_ALL_ITEMS_COMPACT)
   const fetchFullCsvSnapshot = useCallback(
     async (forceNow = false) => {
       if (isCsvFetchingRef.current || savingRef.current || archivingRef.current) return;
@@ -577,15 +577,11 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       lastCsvFetchAtRef.current = now;
 
       try {
-        const res = await fetch(`${CSV_URL}&t=${now}`, { cache: 'no-store' });
-        if (!res.ok) return;
-
-        const csvText = await res.text();
-        if (!csvText || csvText.trim().startsWith('<')) return;
-
-        const allRows = parseCSVExact(csvText);
         const parsedAll: InventoryItem[] = [];
         const currentTs = Date.now();
+
+        if (!recentOverridesRef.current) recentOverridesRef.current = new Map();
+        if (!recentDeletedCodesRef.current) recentDeletedCodesRef.current = new Map();
 
         // Limpiar overrides temporales ya expirados
         recentOverridesRef.current.forEach((val, key) => {
@@ -595,55 +591,120 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
           if (currentTs > exp) recentDeletedCodesRef.current.delete(key);
         });
 
-        for (let i = 3; i < allRows.length; i++) {
-          const cols = allRows[i];
-          if (!cols || cols.length < 3) continue;
+        // Intento 1: CSV directo
+        try {
+          const res = await fetch(`${CSV_URL}&t=${now}`, { cache: 'no-store' });
+          if (res.ok) {
+            const csvText = await res.text();
+            if (csvText && !csvText.trim().startsWith('<')) {
+              const allRows = parseCSVExact(csvText);
+              for (let i = 3; i < allRows.length; i++) {
+                const cols = allRows[i];
+                if (!cols || cols.length < 3) continue;
 
-          const codigo = String(cols[1] || '').trim();
-          const itemDesc = String(cols[2] || '').trim();
-          if (!codigo && !itemDesc) continue;
-          if (codigo.toUpperCase() === 'COMENTARIO' || itemDesc.toUpperCase() === 'COMENTARIO') continue;
+                const codigo = String(cols[1] || '').trim();
+                const itemDesc = String(cols[2] || '').trim();
+                if (!codigo && !itemDesc) continue;
+                if (codigo.toUpperCase() === 'COMENTARIO' || itemDesc.toUpperCase() === 'COMENTARIO') continue;
 
-          const codeKey = codigo.toUpperCase();
-          if (codeKey && recentDeletedCodesRef.current.has(codeKey)) {
-            continue;
+                const codeKey = codigo.toUpperCase();
+                if (codeKey && recentDeletedCodesRef.current.has(codeKey)) continue;
+
+                const rawA = (cols[0] || '').toUpperCase();
+                const rawI = (cols[8] || '').toUpperCase();
+                const rawO = (cols[14] || '').toUpperCase();
+                const isColA = rawA === 'TRUE' || rawA === 'VERDADERO' || rawA === 'OK' || rawA === '1';
+                const isColI = rawI === 'TRUE' || rawI === 'VERDADERO' || rawI === 'OK' || rawI === '1';
+                const isColO = rawO === 'TRUE' || rawO === 'VERDADERO' || rawO === 'OK' || rawO === '1';
+                const ubi = String(cols[7] || '').trim();
+
+                let builtItem: InventoryItem = {
+                  rowNumber: i + 1,
+                  colA_Validado: isColA,
+                  colB_Codigo: codigo,
+                  colC_Item: itemDesc,
+                  colD_NetSuite: parseFloat(cols[3]?.replace(/[^0-9.-]+/g, '')) || 0,
+                  colE_Newsoft: parseFloat(cols[4]?.replace(/[^0-9.-]+/g, '')) || 0,
+                  colF_Diferencia: parseFloat(cols[5]?.replace(/[^0-9.-]+/g, '')) || 0,
+                  colG_Salida: parseFloat(cols[6]?.replace(/[^0-9.-]+/g, '')) || 0,
+                  colH_Ubicacion: ubi,
+                  colI_Candado: isColI,
+                  colL_Comentario: String(cols[11] || ''),
+                  colN_Nave7: parseFloat(cols[13]?.replace(/[^0-9.-]+/g, '')) || 0,
+                  colO_Digitado: isColO,
+                  isLocked: isColA && isColI
+                };
+
+                const override = codeKey ? recentOverridesRef.current.get(codeKey) : undefined;
+                if (override && currentTs <= override.expiresAt) {
+                  builtItem = {
+                    ...override.item,
+                    rowNumber: builtItem.rowNumber,
+                  };
+                }
+
+                parsedAll.push(builtItem);
+              }
+            }
           }
+        } catch {
+          // Respaldo automático a Apps Script si falla el CSV
+        }
 
-          const rawA = (cols[0] || '').toUpperCase();
-          const rawI = (cols[8] || '').toUpperCase();
-          const rawO = (cols[14] || '').toUpperCase();
-          const isColA = rawA === 'TRUE' || rawA === 'VERDADERO' || rawA === 'OK' || rawA === '1';
-          const isColI = rawI === 'TRUE' || rawI === 'VERDADERO' || rawI === 'OK' || rawI === '1';
-          const isColO = rawO === 'TRUE' || rawO === 'VERDADERO' || rawO === 'OK' || rawO === '1';
-          const ubi = String(cols[7] || '').trim();
+        // Intento 2: Respaldo desde Apps Script RAM (GET_ALL_ITEMS_COMPACT) si el CSV falla o viene vacío
+        if (parsedAll.length === 0) {
+          try {
+            const gasRes = await queryGAS({ action: 'GET_ALL_ITEMS_COMPACT' });
+            if (gasRes && gasRes.success && Array.isArray(gasRes.rows)) {
+              if (gasRes.version) {
+                serverVersionRef.current = gasRes.version;
+                cachedGlobalPaseVersion = gasRes.version;
+              }
+              for (let idx = 0; idx < gasRes.rows.length; idx++) {
+                const r = gasRes.rows[idx] || [];
+                const codigo = String(r[1] || '').trim();
+                const itemDesc = String(r[2] || '').trim();
+                if (!codigo && !itemDesc) continue;
+                if (codigo.toUpperCase() === 'COMENTARIO' || itemDesc.toUpperCase() === 'COMENTARIO') continue;
 
-          let builtItem: InventoryItem = {
-            rowNumber: i + 1,
-            colA_Validado: isColA,
-            colB_Codigo: codigo,
-            colC_Item: itemDesc,
-            colD_NetSuite: parseFloat(cols[3]?.replace(/[^0-9.-]+/g, '')) || 0,
-            colE_Newsoft: parseFloat(cols[4]?.replace(/[^0-9.-]+/g, '')) || 0,
-            colF_Diferencia: parseFloat(cols[5]?.replace(/[^0-9.-]+/g, '')) || 0,
-            colG_Salida: parseFloat(cols[6]?.replace(/[^0-9.-]+/g, '')) || 0,
-            colH_Ubicacion: ubi,
-            colI_Candado: isColI,
-            colL_Comentario: String(cols[11] || ''),
-            colN_Nave7: parseFloat(cols[13]?.replace(/[^0-9.-]+/g, '')) || 0,
-            colO_Digitado: isColO,
-            isLocked: isColA && isColI
-          };
+                const codeKey = codigo.toUpperCase();
+                if (codeKey && recentDeletedCodesRef.current.has(codeKey)) continue;
 
-          // Si hubo un guardado o parcheo en FastCache RAM en los últimos segundos, preservarlo frente a posible caché de exportación CSV
-          const override = codeKey ? recentOverridesRef.current.get(codeKey) : undefined;
-          if (override && currentTs <= override.expiresAt) {
-            builtItem = {
-              ...override.item,
-              rowNumber: builtItem.rowNumber,
-            };
+                const isColA = r[0] === 1 || r[0] === true;
+                const isColI = r[8] === 1 || r[8] === true;
+                const isColO = r[11] === 1 || r[11] === true;
+
+                let builtItem: InventoryItem = {
+                  rowNumber: idx + 4,
+                  colA_Validado: isColA,
+                  colB_Codigo: codigo,
+                  colC_Item: itemDesc,
+                  colD_NetSuite: Number(r[3]) || 0,
+                  colE_Newsoft: Number(r[4]) || 0,
+                  colF_Diferencia: Number(r[5]) || 0,
+                  colG_Salida: Number(r[6]) || 0,
+                  colH_Ubicacion: String(r[7] || '').trim(),
+                  colI_Candado: isColI,
+                  colL_Comentario: String(r[9] || ''),
+                  colN_Nave7: Number(r[10]) || 0,
+                  colO_Digitado: isColO,
+                  isLocked: isColA && isColI
+                };
+
+                const override = codeKey ? recentOverridesRef.current.get(codeKey) : undefined;
+                if (override && currentTs <= override.expiresAt) {
+                  builtItem = {
+                    ...override.item,
+                    rowNumber: builtItem.rowNumber,
+                  };
+                }
+
+                parsedAll.push(builtItem);
+              }
+            }
+          } catch {
+            // Silencioso
           }
-
-          parsedAll.push(builtItem);
         }
 
         if (parsedAll.length > 0) {
@@ -653,8 +714,6 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
           recomputeUbicacionesEstado(parsedAll);
           refreshActiveUbisListFromMemory(parsedAll);
         }
-      } catch {
-        // Silencioso en segundo plano
       } finally {
         isCsvFetchingRef.current = false;
       }
@@ -669,12 +728,14 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
     if (activeUbis.length === 0 && !openItem) return;
 
+    if (!recentOverridesRef.current) recentOverridesRef.current = new Map();
+
     const updatedByRow = new Map<number, InventoryItem>();
     const updatedByCode = new Map<string, InventoryItem>();
     const nowExp = Date.now() + 12000;
 
     try {
-      // 1. Traer cambios instantáneos desde RAM para las ubicaciones seleccionadas (hasta 3 racks directos; si son más, el CSV los cubre)
+      // 1. Traer cambios instantáneos desde RAM para las ubicaciones seleccionadas (hasta 3 racks directos; si son más, la recarga completa los cubre)
       if (activeUbis.length > 0 && activeUbis.length <= 3) {
         const responses = await Promise.all(
           activeUbis.map((u) =>
@@ -779,6 +840,9 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     let cancelled = false;
     let pulseTimer: ReturnType<typeof setTimeout> | null = null;
 
+    if (!recentOverridesRef.current) recentOverridesRef.current = new Map();
+    if (!recentDeletedCodesRef.current) recentDeletedCodesRef.current = new Map();
+
     // Si aún no tenemos la base en memoria de esta sesión, cargarla 1 sola vez al entrar
     if (allInventoryRef.current.length === 0) {
       fetchFullCsvSnapshot(true);
@@ -822,7 +886,6 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
               cachedGlobalPaseVersion = incomingVersion;
             }
 
-            // Si res.notModified === true (~0.03s), nada cambió. Solo descargamos datos si hubo un cambio real:
             if (!res.notModified && hadPreviousVersion) {
               await syncActiveSelectionFromFastCache();
               scheduleDeferredFullRefresh(2500);
@@ -842,7 +905,6 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       }
     };
 
-    // Primer pulso inmediato para fijar la versión actual del servidor
     runSyncPulse();
 
     const onVisibilityOrFocus = () => {
@@ -869,6 +931,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
             cachedGlobalPaseVersion = msg.version;
           }
           if (updated.colB_Codigo) {
+            if (!recentOverridesRef.current) recentOverridesRef.current = new Map();
             recentOverridesRef.current.set(updated.colB_Codigo.trim().toUpperCase(), {
               item: updated,
               expiresAt: Date.now() + 12000,
@@ -966,7 +1029,6 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         seleccionarItemParaEditar(primerItem);
         return;
       } else {
-        // Filtro por una o varias ubicaciones marcadas con casilla
         if (ubisNorm.length === 0) {
           setItemsList(base.slice(0, 200));
           return;
@@ -1188,6 +1250,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         }
 
         if (targetToMove.colB_Codigo) {
+          if (!recentDeletedCodesRef.current) recentDeletedCodesRef.current = new Map();
           recentDeletedCodesRef.current.set(
             targetToMove.colB_Codigo.trim().toUpperCase(),
             Date.now() + 15000
@@ -1222,7 +1285,6 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
             `Artículo ${targetToMove.colB_Codigo} en 0 movido a la pestaña "ELIMINADOS EN 0".`,
         });
 
-        // Re-sincronizar índices de fila después de eliminar la fila en Google Sheets
         setTimeout(() => {
           fetchFullCsvSnapshot(true);
         }, 1800);
@@ -1479,6 +1541,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         };
 
         if (colB) {
+          if (!recentOverridesRef.current) recentOverridesRef.current = new Map();
           recentOverridesRef.current.set(colB.trim().toUpperCase(), {
             item: updatedItem,
             expiresAt: Date.now() + 12000,
@@ -1607,6 +1670,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         };
 
         if (colB) {
+          if (!recentOverridesRef.current) recentOverridesRef.current = new Map();
           recentOverridesRef.current.set(colB.trim().toUpperCase(), {
             item: updatedItem,
             expiresAt: Date.now() + 12000,
@@ -1634,7 +1698,6 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
           itemsEnEsaUbi.length > 0 && itemsEnEsaUbi.every((it) => it.colA_Validado && it.colI_Candado);
 
         if (localidadCompletaCerrada) {
-          // Si todos los ítems de la localidad acaban de cerrarse, cerrar también la localidad automáticamente
           setUnlockedUbicaciones((prev) => prev.filter((u) => u !== ubiKey));
           setForceClosedUbicaciones((prev) => (prev.includes(ubiKey) ? prev : [...prev, ubiKey]));
           setSelectedUbicaciones((prev) => prev.filter((u) => u.trim().toUpperCase() !== ubiKey));
@@ -1853,7 +1916,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     Ubicaciones ({ubicacionesList.length})
                     {totalCerradasCount > 0 && (
                       <span className="ml-1 text-[10px] font-mono text-rose-400">
-                        - {totalCerradasCount} cerradas
+                        • {totalCerradasCount} cerradas
                       </span>
                     )}
                   </button>
