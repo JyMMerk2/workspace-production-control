@@ -22,7 +22,6 @@ import {
   Archive
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
-import { Nave6ActivityEvent } from './InventarioKpiUsuariosView';
 
 interface InventoryItem {
   rowNumber: number;
@@ -51,6 +50,18 @@ export interface PaseActiveSession {
   ubicacionActiva?: string;
   codigoActivo?: string;
   hora: string;
+  timestamp: number;
+}
+
+interface Nave6ActivityEvent {
+  id: string;
+  usuario: string;
+  accion: 'VALIDADO' | 'CERRADO' | 'DIGITADO' | 'EDICION' | 'SLACK';
+  codigo: string;
+  item: string;
+  ubicacion: string;
+  cantidad: number;
+  fecha: string;
   timestamp: number;
 }
 
@@ -205,10 +216,6 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   const [ubicacionesList, setUbicacionesList] = useState<string[]>([]);
   const [showUbiDropdown, setShowUbiDropdown] = useState(false);
 
-  // Control de candados de localidades:
-  // - closedUbicacionesSet: localidades donde el 100% de sus ítems tienen Col A y Col I cerrados
-  // - unlockedUbicaciones: localidades cerradas que el operador abrió manualmente con su candado
-  // - forceClosedUbicaciones: localidades cerradas manualmente por el operador
   const [closedUbicacionesSet, setClosedUbicacionesSet] = useState<Set<string>>(new Set());
   const [ubiStatsMap, setUbiStatsMap] = useState<Record<string, { total: number; closed: number }>>({});
   const [unlockedUbicaciones, setUnlockedUbicaciones] = useState<string[]>([]);
@@ -265,8 +272,22 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   const hasLocalEditsRef = useRef<boolean>(false);
 
   // Protección temporal para que una descarga con retraso nunca pise cambios recién guardados en FastCache RAM
-const recentOverridesRef = useRef>(new Map());
-const recentDeletedCodesRef = useRef>(new Map());
+  const recentOverridesRef = useRef>(new Map());
+  const recentDeletedCodesRef = useRef>(new Map());
+
+  const getOverridesMap = () => {
+    if (!recentOverridesRef.current || typeof recentOverridesRef.current.set !== 'function') {
+      recentOverridesRef.current = new Map();
+    }
+    return recentOverridesRef.current;
+  };
+
+  const getDeletedMap = () => {
+    if (!recentDeletedCodesRef.current || typeof recentDeletedCodesRef.current.set !== 'function') {
+      recentDeletedCodesRef.current = new Map();
+    }
+    return recentDeletedCodesRef.current;
+  };
 
   // Refs sincronizadas para el ciclo de 2s sin reiniciar timers
   const selectedUbicacionesRef = useRef<string[]>([]);
@@ -400,7 +421,6 @@ const recentDeletedCodesRef = useRef>(new Map());
       timestamp: now,
     };
 
-    // 1. Actualizar caché local al instante (0ms) sin borrar sesiones vigentes de otros operadores
     let localMap: Record<string, PaseActiveSession> = {};
     try {
       const saved = localStorage.getItem(PASE_SESSIONS_CACHE_KEY);
@@ -437,7 +457,6 @@ const recentDeletedCodesRef = useRef>(new Map());
       sessions: activeArray,
     });
 
-    // 2. Guardar en Supabase evitando colas superpuestas
     if (!isLeaving && isPresenceInFlightRef.current) return;
     isPresenceInFlightRef.current = true;
     try {
@@ -459,12 +478,10 @@ const recentDeletedCodesRef = useRef>(new Map());
     }
   }, []);
 
-  // Notificar cambio inmediato de rack o código sin disparar estado de desconexión
   useEffect(() => {
     sendPasePresence(false);
   }, [activeUserLabel, ubicacionesLabel, selectedItem?.colB_Codigo, sendPasePresence]);
 
-  // Heartbeat limpio cada 4s (ventana de vigencia 35s) y desconexión real solo al salir de la vista
   useEffect(() => {
     let unmounted = false;
     let timerId: ReturnType<typeof setTimeout> | null = null;
@@ -579,19 +596,16 @@ const recentDeletedCodesRef = useRef>(new Map());
       try {
         const parsedAll: InventoryItem[] = [];
         const currentTs = Date.now();
+        const overridesMap = getOverridesMap();
+        const deletedMap = getDeletedMap();
 
-        if (!recentOverridesRef.current) recentOverridesRef.current = new Map();
-        if (!recentDeletedCodesRef.current) recentDeletedCodesRef.current = new Map();
-
-        // Limpiar overrides temporales ya expirados
-        recentOverridesRef.current.forEach((val, key) => {
-          if (currentTs > val.expiresAt) recentOverridesRef.current.delete(key);
+        overridesMap.forEach((val, key) => {
+          if (currentTs > val.expiresAt) overridesMap.delete(key);
         });
-        recentDeletedCodesRef.current.forEach((exp, key) => {
-          if (currentTs > exp) recentDeletedCodesRef.current.delete(key);
+        deletedMap.forEach((exp, key) => {
+          if (currentTs > exp) deletedMap.delete(key);
         });
 
-        // Intento 1: CSV directo
         try {
           const res = await fetch(`${CSV_URL}&t=${now}`, { cache: 'no-store' });
           if (res.ok) {
@@ -608,7 +622,7 @@ const recentDeletedCodesRef = useRef>(new Map());
                 if (codigo.toUpperCase() === 'COMENTARIO' || itemDesc.toUpperCase() === 'COMENTARIO') continue;
 
                 const codeKey = codigo.toUpperCase();
-                if (codeKey && recentDeletedCodesRef.current.has(codeKey)) continue;
+                if (codeKey && deletedMap.has(codeKey)) continue;
 
                 const rawA = (cols[0] || '').toUpperCase();
                 const rawI = (cols[8] || '').toUpperCase();
@@ -635,7 +649,7 @@ const recentDeletedCodesRef = useRef>(new Map());
                   isLocked: isColA && isColI
                 };
 
-                const override = codeKey ? recentOverridesRef.current.get(codeKey) : undefined;
+                const override = codeKey ? overridesMap.get(codeKey) : undefined;
                 if (override && currentTs <= override.expiresAt) {
                   builtItem = {
                     ...override.item,
@@ -651,7 +665,6 @@ const recentDeletedCodesRef = useRef>(new Map());
           // Respaldo automático a Apps Script si falla el CSV
         }
 
-        // Intento 2: Respaldo desde Apps Script RAM (GET_ALL_ITEMS_COMPACT) si el CSV falla o viene vacío
         if (parsedAll.length === 0) {
           try {
             const gasRes = await queryGAS({ action: 'GET_ALL_ITEMS_COMPACT' });
@@ -668,7 +681,7 @@ const recentDeletedCodesRef = useRef>(new Map());
                 if (codigo.toUpperCase() === 'COMENTARIO' || itemDesc.toUpperCase() === 'COMENTARIO') continue;
 
                 const codeKey = codigo.toUpperCase();
-                if (codeKey && recentDeletedCodesRef.current.has(codeKey)) continue;
+                if (codeKey && deletedMap.has(codeKey)) continue;
 
                 const isColA = r[0] === 1 || r[0] === true;
                 const isColI = r[8] === 1 || r[8] === true;
@@ -691,7 +704,7 @@ const recentDeletedCodesRef = useRef>(new Map());
                   isLocked: isColA && isColI
                 };
 
-                const override = codeKey ? recentOverridesRef.current.get(codeKey) : undefined;
+                const override = codeKey ? overridesMap.get(codeKey) : undefined;
                 if (override && currentTs <= override.expiresAt) {
                   builtItem = {
                     ...override.item,
@@ -728,14 +741,12 @@ const recentDeletedCodesRef = useRef>(new Map());
 
     if (activeUbis.length === 0 && !openItem) return;
 
-    if (!recentOverridesRef.current) recentOverridesRef.current = new Map();
-
+    const overridesMap = getOverridesMap();
     const updatedByRow = new Map<number, InventoryItem>();
     const updatedByCode = new Map<string, InventoryItem>();
     const nowExp = Date.now() + 12000;
 
     try {
-      // 1. Traer cambios instantáneos desde RAM para las ubicaciones seleccionadas (hasta 3 racks directos; si son más, la recarga completa los cubre)
       if (activeUbis.length > 0 && activeUbis.length <= 3) {
         const responses = await Promise.all(
           activeUbis.map((u) =>
@@ -754,14 +765,13 @@ const recentDeletedCodesRef = useRef>(new Map());
               if (it.colB_Codigo) {
                 const codeKey = it.colB_Codigo.trim().toUpperCase();
                 updatedByCode.set(codeKey, it);
-                recentOverridesRef.current.set(codeKey, { item: it, expiresAt: nowExp });
+                overridesMap.set(codeKey, { item: it, expiresAt: nowExp });
               }
             }
           }
         }
       }
 
-      // 2. Asegurar también el artículo abierto en el formulario derecho si no vino ya en el rack
       if (openItem && !updatedByRow.has(openItem.rowNumber)) {
         const resItem = await queryGAS({
           action: 'SEARCH_ITEM',
@@ -784,7 +794,7 @@ const recentDeletedCodesRef = useRef>(new Map());
             if (exact.colB_Codigo) {
               const codeKey = exact.colB_Codigo.trim().toUpperCase();
               updatedByCode.set(codeKey, exact);
-              recentOverridesRef.current.set(codeKey, { item: exact, expiresAt: nowExp });
+              overridesMap.set(codeKey, { item: exact, expiresAt: nowExp });
             }
           }
         }
@@ -792,7 +802,6 @@ const recentDeletedCodesRef = useRef>(new Map());
 
       if (updatedByRow.size === 0 && updatedByCode.size === 0) return;
 
-      // 3. Parchear base local en memoria y recalcular candados de localidades al instante
       if (allInventoryRef.current.length > 0) {
         const nextAll = allInventoryRef.current.map((existing) => {
           const byRow = updatedByRow.get(existing.rowNumber);
@@ -808,7 +817,6 @@ const recentDeletedCodesRef = useRef>(new Map());
         refreshActiveUbisListFromMemory(nextAll);
       }
 
-      // 4. Sincronizar el formulario derecho si el ítem abierto cambió en otra computadora
       const currentOpen = selectedItemRef.current;
       if (currentOpen && !savingRef.current) {
         const freshOpen =
@@ -840,10 +848,6 @@ const recentDeletedCodesRef = useRef>(new Map());
     let cancelled = false;
     let pulseTimer: ReturnType<typeof setTimeout> | null = null;
 
-    if (!recentOverridesRef.current) recentOverridesRef.current = new Map();
-    if (!recentDeletedCodesRef.current) recentDeletedCodesRef.current = new Map();
-
-    // Si aún no tenemos la base en memoria de esta sesión, cargarla 1 sola vez al entrar
     if (allInventoryRef.current.length === 0) {
       fetchFullCsvSnapshot(true);
     }
@@ -894,7 +898,7 @@ const recentDeletedCodesRef = useRef>(new Map());
             }
           }
         } catch {
-          // En caso de intermitencia de red, mantener datos en memoria sin interrumpir al operador
+          // Mantener datos en memoria ante micro-cortes de red
         } finally {
           isPulseInFlightRef.current = false;
         }
@@ -917,7 +921,6 @@ const recentDeletedCodesRef = useRef>(new Map());
     window.addEventListener('focus', onVisibilityOrFocus);
     document.addEventListener('visibilitychange', onVisibilityOrFocus);
 
-    // Escuchar actualizaciones instantáneas (0ms) de otras pestañas/modales en el mismo navegador
     let bc: BroadcastChannel | null = null;
     try {
       bc = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
@@ -931,8 +934,7 @@ const recentDeletedCodesRef = useRef>(new Map());
             cachedGlobalPaseVersion = msg.version;
           }
           if (updated.colB_Codigo) {
-            if (!recentOverridesRef.current) recentOverridesRef.current = new Map();
-            recentOverridesRef.current.set(updated.colB_Codigo.trim().toUpperCase(), {
+            getOverridesMap().set(updated.colB_Codigo.trim().toUpperCase(), {
               item: updated,
               expiresAt: Date.now() + 12000,
             });
@@ -989,7 +991,6 @@ const recentDeletedCodesRef = useRef>(new Map());
     const ubisNorm = ubisList.map((u) => u.trim().toLowerCase()).filter(Boolean);
     const tieneTerminoArticulo = busqueda !== '';
 
-    // 1. VÍA RÁPIDA EN MEMORIA LOCAL (0ms de latencia de red)
     if (allInventoryRef.current.length > 0) {
       const base = allInventoryRef.current;
 
@@ -1053,7 +1054,6 @@ const recentDeletedCodesRef = useRef>(new Map());
       }
     }
 
-    // 2. RESPALDO POR APPS SCRIPT (solo si el usuario busca durante el primer segundo antes de terminar la carga inicial)
     const primeraUbi = ubisList[0] || '';
     setSearching(true);
     try {
@@ -1145,7 +1145,6 @@ const recentDeletedCodesRef = useRef>(new Map());
     }
   };
 
-  // Cerrar TODAS las localidades (restaura todos los candados)
   const handleCloseAllUbicaciones = () => {
     const allKeys = ubicacionesList.map((u) => u.trim().toUpperCase());
     setUnlockedUbicaciones([]);
@@ -1159,7 +1158,6 @@ const recentDeletedCodesRef = useRef>(new Map());
     });
   };
 
-  // Abrir TODAS las localidades cerradas
   const handleOpenAllUbicaciones = () => {
     const allKeys = ubicacionesList.map((u) => u.trim().toUpperCase());
     setUnlockedUbicaciones(allKeys);
@@ -1170,7 +1168,6 @@ const recentDeletedCodesRef = useRef>(new Map());
     });
   };
 
-  // Marcar o desmarcar una ubicación individual con su casilla (requiere abrir el candado si está cerrada)
   const handleToggleUbicacion = (ubi: string) => {
     if (isUbicacionLocked(ubi)) {
       setNotification({
@@ -1190,7 +1187,6 @@ const recentDeletedCodesRef = useRef>(new Map());
     ejecutarBusqueda('', nextList);
   };
 
-  // Limpiar todas las ubicaciones seleccionadas o mostrar todas
   const handleClearUbicaciones = () => {
     setSelectedUbicaciones([]);
     setUbicacionInput('');
@@ -1207,18 +1203,15 @@ const recentDeletedCodesRef = useRef>(new Map());
     setShowCalculator(false);
   };
 
-  // Subgrupos de las ubicaciones activas para el modal de impresión
   const faltanValidarList = itemsList.filter((it) => !it.colA_Validado);
   const faltanCerrarList = itemsList.filter((it) => !it.colI_Candado);
 
-  // Abrir modal de confirmación para mover el artículo seleccionado en 0 a la pestaña "ELIMINADOS EN 0"
   const handlePromptArchiveZero = (item: InventoryItem) => {
     setArchiveZeroTarget(item);
     setArchiveZeroPinInput('');
     setArchiveZeroPinError(false);
   };
 
-  // Ejecutar traslado a la pestaña "ELIMINADOS EN 0" y borrado de la hoja "PROGRESO"
   const handleConfirmArchiveZero = async () => {
     if (archiveZeroPinInput.trim() !== MASTER_PIN || !archiveZeroTarget) {
       setArchiveZeroPinError(true);
@@ -1250,8 +1243,7 @@ const recentDeletedCodesRef = useRef>(new Map());
         }
 
         if (targetToMove.colB_Codigo) {
-          if (!recentDeletedCodesRef.current) recentDeletedCodesRef.current = new Map();
-          recentDeletedCodesRef.current.set(
+          getDeletedMap().set(
             targetToMove.colB_Codigo.trim().toUpperCase(),
             Date.now() + 15000
           );
@@ -1263,7 +1255,6 @@ const recentDeletedCodesRef = useRef>(new Map());
             : [targetToMove.rowNumber]
         );
 
-        // Remover inmediatamente de la lista izquierda y de la caché en memoria
         setItemsList((prev) => prev.filter((it) => !movedRowSet.has(it.rowNumber)));
         const nextAll = allInventoryRef.current.filter(
           (it) => !movedRowSet.has(it.rowNumber)
@@ -1304,7 +1295,6 @@ const recentDeletedCodesRef = useRef>(new Map());
     }
   };
 
-  // Imprimir hoja de conteo/auditoría con todas las ubicaciones marcadas
   const handlePrintUbicacion = (mode: 'ALL' | 'PENDIENTE_VALIDAR' | 'PENDIENTE_CERRAR') => {
     setShowPrintModal(false);
 
@@ -1466,7 +1456,6 @@ const recentDeletedCodesRef = useRef>(new Map());
     printWindow.document.close();
   };
 
-  // Cálculos dinámicos en tiempo real: Tot. Bal. Newsoft = (Almacén - Salida) + Nave 7
   const numNetSuite = Number(colD) || 0;
   const numAlmacen = Number(colE) || 0;
   const numSalida = Number(colG) || 0;
@@ -1541,8 +1530,7 @@ const recentDeletedCodesRef = useRef>(new Map());
         };
 
         if (colB) {
-          if (!recentOverridesRef.current) recentOverridesRef.current = new Map();
-          recentOverridesRef.current.set(colB.trim().toUpperCase(), {
+          getOverridesMap().set(colB.trim().toUpperCase(), {
             item: updatedItem,
             expiresAt: Date.now() + 12000,
           });
@@ -1670,8 +1658,7 @@ const recentDeletedCodesRef = useRef>(new Map());
         };
 
         if (colB) {
-          if (!recentOverridesRef.current) recentOverridesRef.current = new Map();
-          recentOverridesRef.current.set(colB.trim().toUpperCase(), {
+          getOverridesMap().set(colB.trim().toUpperCase(), {
             item: updatedItem,
             expiresAt: Date.now() + 12000,
           });
@@ -1883,7 +1870,6 @@ const recentDeletedCodesRef = useRef>(new Map());
               )}
             </div>
 
-            {/* Chips rápidos de ubicaciones marcadas */}
             {selectedUbicaciones.length > 0 && (
               <div className="flex flex-wrap gap-1 mt-1.5">
                 {selectedUbicaciones.map((ubi) => (
@@ -1904,7 +1890,6 @@ const recentDeletedCodesRef = useRef>(new Map());
               </div>
             )}
 
-            {/* Dropdown Predictivo con Casillas + Candado por Localidad + Abrir/Cerrar Todo */}
             {showUbiDropdown && (
               <div className="absolute left-0 right-0 top-full mt-1 bg-[#0d1017] border border-amber-500/30 rounded-xl shadow-2xl max-h-72 overflow-y-auto z-40 custom-scrollbar">
                 <div className="px-3 py-2 text-xs text-gray-300 bg-[#12161f] border-b border-white/10 flex flex-wrap items-center justify-between gap-1.5 sticky top-0 z-10">
@@ -1999,7 +1984,6 @@ const recentDeletedCodesRef = useRef>(new Map());
                           )}
                         </label>
 
-                        {/* Candado de localidad: obligatorio abrirlo antes de poder seleccionar una localidad cerrada */}
                         <button
                           type="button"
                           onClick={(e) => {
