@@ -265,8 +265,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   const hasLocalEditsRef = useRef<boolean>(false);
 
   // Protección temporal para que una descarga con retraso nunca pise cambios recién guardados en FastCache RAM
-  const recentOverridesRef = useRef>(new Map());
-  const recentDeletedCodesRef = useRef>(new Map());
+const recentOverridesRef = useRef>(new Map());
+const recentDeletedCodesRef = useRef>(new Map());
 
   // Refs sincronizadas para el ciclo de 2s sin reiniciar timers
   const selectedUbicacionesRef = useRef<string[]>([]);
