@@ -1198,14 +1198,14 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   // Descarga completa en memoria desde CSV (solo al entrar o cuando se solicita refresco explícito)
   const fetchSheetData = useCallback(async (silent = false, forceNow = false) => {
     if (isFetchingCsvRef.current) return;
-    if (silent && (isBusyRef.current || document.hidden)) return;
+    if (silent && itemsRef.current.length > 0 && (isBusyRef.current || document.hidden)) return;
 
     const now = Date.now();
-    if (!forceNow && silent && now - lastCsvFetchAtRef.current < 6000) return;
+    if (!forceNow && silent && itemsRef.current.length > 0 && now - lastCsvFetchAtRef.current < 6000) return;
 
     isFetchingCsvRef.current = true;
     lastCsvFetchAtRef.current = now;
-    if (!silent) setLoading(true);
+    if (!silent || itemsRef.current.length === 0) setLoading(true);
 
     try {
       const res = await fetch(`${CSV_URL}&t=${now}`, { cache: 'no-store' });
@@ -1218,11 +1218,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
       const allRows = parseCSVExact(csvText);
       if (allRows.length < 4) return;
-
-      const headerLine = (allRows[2] || []).join(' ').toUpperCase();
-      if (!headerLine.includes('CODIGO') && !headerLine.includes('VALIDADO') && !headerLine.includes('NETSUITE')) {
-        return;
-      }
 
       const parsedItems: SheetRowItem[] = [];
       const currentTs = Date.now();
@@ -1299,7 +1294,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         parsedItems.push(builtItem);
       }
 
-      if (parsedItems.length > 0 && (!silent || !isBusyRef.current)) {
+      if (parsedItems.length > 0 && (!silent || itemsRef.current.length === 0 || !isBusyRef.current)) {
         const syncLabel = new Date().toLocaleTimeString();
         cachedDesgloseItems = parsedItems;
         cachedDesgloseSyncTime = syncLabel;
@@ -1310,7 +1305,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       // Conservar datos previos si hay micro-corte de red
     } finally {
       isFetchingCsvRef.current = false;
-      if (!silent) setLoading(false);
+      setLoading(false);
     }
   }, []);
 
@@ -1445,16 +1440,17 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               cachedDesgloseVersion = incomingVersion;
             }
 
-            // Si res.notModified === true (~0.03s), no se abre Google Sheets ni se descarga nada
-            if (!res.notModified && hadPreviousVersion) {
+            if (itemsRef.current.length === 0) {
+              await fetchSheetData(true, true);
+            } else if (!res.notModified && hadPreviousVersion) {
               await syncVisibleRowsFromFastCache();
               scheduleDeferredCsv(2800);
-            } else if (itemsRef.current.length === 0) {
-              fetchSheetData(true, true);
             }
           }
         } catch {
-          // Mantener datos en memoria ante micro-cortes de red
+          if (itemsRef.current.length === 0) {
+            fetchSheetData(true, true);
+          }
         } finally {
           isPulseInFlightRef.current = false;
         }
@@ -1470,6 +1466,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     const onVisibilityOrFocus = () => {
       if (!document.hidden && !cancelled) {
         if (pulseTimer) clearTimeout(pulseTimer);
+        if (itemsRef.current.length === 0) {
+          fetchSheetData(true, true);
+        }
         runPulse();
       }
     };
