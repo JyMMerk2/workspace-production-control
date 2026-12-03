@@ -29,6 +29,7 @@ interface InventoryItem {
   colI_Candado: boolean;
   colL_Comentario: string;
   colN_Nave7?: number;
+  colO_Digitado?: boolean;
   isLocked: boolean;
 }
 
@@ -38,66 +39,34 @@ interface InventoryPassModalProps {
 }
 
 const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwEDMJffjkXLYTPnYpQA3jC51KmyDb8TtNG3haEGv5lYvbzZAMjaAI3Xmy3BF5SQCkL/exec';
-const CSV_URL = 'https://docs.google.com/spreadsheets/d/1g5SoP8q1u7n05v0tABvwf2e6UPClSMM8b2ah_1-9A3M/export?format=csv&gid=1178501683';
 const MASTER_PIN = '030621';
 
-// Parser CSV exacto para verificar estado de candado en tiempo real sin consumir cuota de Apps Script
-function parseCSVExact(text: string): string[][] {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let current = '';
-  let inQuotes = false;
+// Caché en memoria de sesión para abrir ubicaciones al instante y compartir versión
+let cachedUbicacionesModal: string[] = [];
+let sharedModalVersion = '';
 
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    const nextChar = text[i + 1];
-
-    if (char === '"' && inQuotes && nextChar === '"') {
-      current += '"';
-      i++;
-    } else if (char === '"') {
-      inQuotes = !inQuotes;
-    } else if (char === ',' && !inQuotes) {
-      row.push(current.trim());
-      current = '';
-    } else if ((char === '\r' || char === '\n') && !inQuotes) {
-      if (char === '\r' && nextChar === '\n') i++;
-      row.push(current.trim());
-      rows.push(row);
-      row = [];
-      current = '';
-    } else {
-      current += char;
-    }
-  }
-  if (current !== '' || row.length > 0) {
-    row.push(current.trim());
-    rows.push(row);
-  }
-  return rows;
-}
-
-// Cliente híbrido para enviar alertas a Google Apps Script sin problemas de CORS
+// Cliente híbrido GET/JSONP para lecturas ultrarrápidas con soporte de versión (&v=)
 async function callGASAction(params: Record<string, string>): Promise<any> {
   const query = new URLSearchParams(params).toString();
   const url = `${APPS_SCRIPT_URL}?${query}`;
 
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { cache: 'no-store' });
     if (res.ok) return await res.json();
   } catch {
-    // Fallback a JSONP
+    // Fallback a JSONP si el navegador bloquea redirección CORS
   }
 
   return new Promise((resolve, reject) => {
     const cb = 'gas_modal_cb_' + Math.round(100000 * Math.random());
+    const script = document.createElement('script');
+
     (window as any)[cb] = (data: any) => {
       delete (window as any)[cb];
       if (document.body.contains(script)) document.body.removeChild(script);
       resolve(data);
     };
 
-    const script = document.createElement('script');
     script.src = `${url}&callback=${cb}`;
     script.onerror = () => {
       delete (window as any)[cb];
@@ -108,10 +77,32 @@ async function callGASAction(params: Record<string, string>): Promise<any> {
   });
 }
 
+// Cliente POST sin preflight CORS (text/plain) para escrituras seguras con caracteres especiales (%)
+async function postGASAction(bodyObj: Record<string, any>): Promise<any> {
+  try {
+    const res = await fetch(APPS_SCRIPT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(bodyObj),
+    });
+    if (res.ok) {
+      return await res.json();
+    }
+  } catch {
+    // Respaldo a GET/JSONP si falla POST
+  }
+
+  const fallbackParams: Record<string, string> = { action: String(bodyObj.action || '') };
+  if (bodyObj.payload !== undefined) {
+    fallbackParams.payload = JSON.stringify(bodyObj.payload);
+  }
+  return callGASAction(fallbackParams);
+}
+
 export const InventoryPassModal: React.FC<InventoryPassModalProps> = ({ isOpen, onClose }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedUbicacion, setSelectedUbicacion] = useState('');
-  const [ubicacionesList, setUbicacionesList] = useState<string[]>([]);
+  const [ubicacionesList, setUbicacionesList] = useState<string[]>(cachedUbicacionesModal);
   
   const [searching, setSearching] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -138,64 +129,152 @@ export const InventoryPassModal: React.FC<InventoryPassModalProps> = ({ isOpen, 
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const isCheckingLockRef = useRef(false);
+  const serverVersionRef = useRef<string>(sharedModalVersion);
+  const hasLocalEditsRef = useRef<boolean>(false);
 
-  // Cargar ubicaciones únicas al abrir
+  // Referencias sincronizadas para no reiniciar el ciclo de 2s en cada pulsación de tecla
+  const savingRef = useRef(saving);
+  const searchingRef = useRef(searching);
+  const unlockedByPinRef = useRef(isUnlockedByPin);
+
+  useEffect(() => { savingRef.current = saving; }, [saving]);
+  useEffect(() => { searchingRef.current = searching; }, [searching]);
+  useEffect(() => { unlockedByPinRef.current = isUnlockedByPin; }, [isUnlockedByPin]);
+
+  const applyItemToForm = (it: InventoryItem, resetDirty = true) => {
+    setItem(it);
+    setColA(it.colA_Validado);
+    setColB(it.colB_Codigo);
+    setColC(it.colC_Item);
+    setColD(it.colD_NetSuite);
+    setColE(it.colE_Newsoft);
+    setColG(it.colG_Salida);
+    setColH(it.colH_Ubicacion);
+    setColI(it.colI_Candado);
+    setColL(it.colL_Comentario);
+    if (resetDirty) {
+      hasLocalEditsRef.current = false;
+    }
+  };
+
+  // Cargar ubicaciones únicas al abrir usando caché RAM y control de versión
   useEffect(() => {
     if (!isOpen) return;
-    fetch(`${APPS_SCRIPT_URL}?action=GET_UBICACIONES`)
-      .then(r => r.json())
-      .then(data => {
-        if (data.success && Array.isArray(data.ubicaciones)) {
+
+    const params: Record<string, string> = { action: 'GET_UBICACIONES' };
+    if (cachedUbicacionesModal.length > 0 && serverVersionRef.current) {
+      params.v = serverVersionRef.current;
+    }
+
+    callGASAction(params)
+      .then((data) => {
+        if (data && data.version) {
+          serverVersionRef.current = data.version;
+          sharedModalVersion = data.version;
+        }
+        if (data && data.success && !data.notModified && Array.isArray(data.ubicaciones)) {
+          cachedUbicacionesModal = data.ubicaciones;
           setUbicacionesList(data.ubicaciones);
         }
       })
       .catch(() => {});
   }, [isOpen]);
 
-  // Verificación en tiempo real cada 2 segundos del estado de candado del ítem abierto
+  // Sincronización en vivo cada 2 segundos vía FastCache RAM (&v=) sin descargar CSV ni acumular colas
   useEffect(() => {
     if (!isOpen || !item) return;
 
-    const checkLockEnVivo = async () => {
-      if (isCheckingLockRef.current || saving || searching || document.hidden) return;
-      isCheckingLockRef.current = true;
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
 
-      try {
-        const res = await fetch(`${CSV_URL}&t=${Date.now()}`, { cache: 'no-store' });
-        const csvText = await res.text();
-        const allRows = parseCSVExact(csvText);
-        const rowIdx = item.rowNumber - 1;
+    const checkSyncEnVivo = async () => {
+      if (cancelled) return;
 
-        if (rowIdx >= 3 && rowIdx < allRows.length) {
-          const cols = allRows[rowIdx];
-          if (cols && cols.length > 8) {
-            const rawA = (cols[0] || '').toUpperCase();
-            const rawI = (cols[8] || '').toUpperCase();
-            const remoteA = rawA === 'TRUE' || rawA === 'VERDADERO' || rawA === 'OK' || rawA === '1';
-            const remoteI = rawI === 'TRUE' || rawI === 'VERDADERO' || rawI === 'OK' || rawI === '1';
+      if (
+        !isCheckingLockRef.current &&
+        !savingRef.current &&
+        !searchingRef.current &&
+        !document.hidden
+      ) {
+        isCheckingLockRef.current = true;
+        try {
+          const params: Record<string, string> = {
+            action: 'SEARCH_ITEM',
+            query: item.colB_Codigo,
+            ubicacion: item.colH_Ubicacion,
+          };
+          if (serverVersionRef.current) {
+            params.v = serverVersionRef.current;
+          }
 
-            // Si otro usuario activó el candado en Sheets mientras este modal estaba abierto
-            if (remoteA && remoteI && !item.isLocked && !isUnlockedByPin) {
-              setColA(true);
-              setColI(true);
-              setItem(prev => prev ? { ...prev, colA_Validado: true, colI_Candado: true, isLocked: true } : null);
-              setNotification({
-                type: 'error',
-                text: `Aviso: Otro usuario acaba de cerrar con candado el ítem ${item.colB_Codigo}.`
-              });
+          const data = await callGASAction(params);
+
+          if (!cancelled && data && data.success) {
+            if (data.version) {
+              serverVersionRef.current = data.version;
+              sharedModalVersion = data.version;
+            }
+
+            // Si data.notModified === true (~0.03s), nada cambió en el servidor; solo procesamos si hubo cambios
+            if (!data.notModified) {
+              const lista: InventoryItem[] = Array.isArray(data.items)
+                ? data.items
+                : data.item
+                ? [data.item]
+                : [];
+
+              const remoteItem =
+                lista.find((r) => r.rowNumber === item.rowNumber && r.colB_Codigo === item.colB_Codigo) ||
+                lista.find((r) => r.colB_Codigo === item.colB_Codigo);
+
+              if (remoteItem) {
+                const remoteLocked = Boolean(remoteItem.colA_Validado && remoteItem.colI_Candado);
+
+                // Si otro usuario acaba de cerrar el candado, bloquear de inmediato y avisar
+                if (remoteLocked && !item.isLocked && !unlockedByPinRef.current) {
+                  applyItemToForm({ ...remoteItem, isLocked: true }, true);
+                  setNotification({
+                    type: 'error',
+                    text: `Aviso: Otro usuario acaba de cerrar con candado el ítem ${item.colB_Codigo}.`
+                  });
+                } else if (!hasLocalEditsRef.current && !unlockedByPinRef.current) {
+                  // Si otro operador actualizó cantidades/comentarios y aquí no se está escribiendo, refrescar en vivo
+                  applyItemToForm(remoteItem, false);
+                }
+              }
             }
           }
+        } catch {
+          // Silencioso en segundo plano
+        } finally {
+          isCheckingLockRef.current = false;
         }
-      } catch {
-        // Silencioso en segundo plano
-      } finally {
-        isCheckingLockRef.current = false;
+      }
+
+      if (!cancelled) {
+        timerId = setTimeout(checkSyncEnVivo, 2000);
       }
     };
 
-    const interval = setInterval(checkLockEnVivo, 2000);
-    return () => clearInterval(interval);
-  }, [isOpen, item, saving, searching, isUnlockedByPin]);
+    timerId = setTimeout(checkSyncEnVivo, 2000);
+
+    const handleResumeSync = () => {
+      if (!document.hidden && !cancelled) {
+        if (timerId) clearTimeout(timerId);
+        checkSyncEnVivo();
+      }
+    };
+
+    window.addEventListener('focus', handleResumeSync);
+    document.addEventListener('visibilitychange', handleResumeSync);
+
+    return () => {
+      cancelled = true;
+      if (timerId) clearTimeout(timerId);
+      window.removeEventListener('focus', handleResumeSync);
+      document.removeEventListener('visibilitychange', handleResumeSync);
+    };
+  }, [isOpen, item]);
 
   // Regla del candado activa si Col A e I están marcadas y no se ha introducido el PIN
   const isLocked = (colA && colI) && !isUnlockedByPin;
@@ -213,26 +292,24 @@ export const InventoryPassModal: React.FC<InventoryPassModalProps> = ({ isOpen, 
     setNotification(null);
     setItem(null);
     setIsUnlockedByPin(false);
+    hasLocalEditsRef.current = false;
 
     try {
-      const url = `${APPS_SCRIPT_URL}?action=SEARCH_ITEM&query=${encodeURIComponent(searchTerm.trim())}&ubicacion=${encodeURIComponent(selectedUbicacion)}`;
-      const res = await fetch(url);
-      const data = await res.json();
+      const data = await callGASAction({
+        action: 'SEARCH_ITEM',
+        query: searchTerm.trim(),
+        ubicacion: selectedUbicacion,
+      });
 
-      if (data.success && data.item) {
-        const it: InventoryItem = data.item;
-        setItem(it);
-        setColA(it.colA_Validado);
-        setColB(it.colB_Codigo);
-        setColC(it.colC_Item);
-        setColD(it.colD_NetSuite);
-        setColE(it.colE_Newsoft);
-        setColG(it.colG_Salida);
-        setColH(it.colH_Ubicacion);
-        setColI(it.colI_Candado);
-        setColL(it.colL_Comentario);
+      if (data && data.version) {
+        serverVersionRef.current = data.version;
+        sharedModalVersion = data.version;
+      }
+
+      if (data && data.success && data.item) {
+        applyItemToForm(data.item as InventoryItem, true);
       } else {
-        setNotification({ type: 'error', text: data.error || 'Artículo no encontrado.' });
+        setNotification({ type: 'error', text: data?.error || 'Artículo no encontrado.' });
       }
     } catch (err: any) {
       setNotification({ type: 'error', text: 'Error al consultar: ' + err.message });
@@ -268,9 +345,25 @@ export const InventoryPassModal: React.FC<InventoryPassModalProps> = ({ isOpen, 
     };
 
     try {
-      const url = `${APPS_SCRIPT_URL}?action=UPDATE_ITEM&payload=${encodeURIComponent(JSON.stringify(payload))}`;
-      await fetch(url, { method: 'GET', mode: 'no-cors' });
+      const res = await postGASAction({
+        action: 'UPDATE_ITEM',
+        payload,
+      });
 
+      if (res && res.success === false) {
+        setNotification({
+          type: 'error',
+          text: res.error || 'No se pudo guardar el conteo.'
+        });
+        return;
+      }
+
+      if (res && res.version) {
+        serverVersionRef.current = res.version;
+        sharedModalVersion = res.version;
+      }
+
+      hasLocalEditsRef.current = false;
       setNotification({ type: 'success', text: `Ítem ${colB} guardado en la hoja correctamente.` });
       
       // Limpiar para el siguiente escaneo
@@ -309,12 +402,21 @@ export const InventoryPassModal: React.FC<InventoryPassModalProps> = ({ isOpen, 
     };
 
     try {
-      const res = await callGASAction({
+      const res = await postGASAction({
         action: 'SEND_SLACK_ALERT',
-        payload: JSON.stringify(payload)
+        payload,
       });
 
       if (res && res.success) {
+        if (res.version) {
+          serverVersionRef.current = res.version;
+          sharedModalVersion = res.version;
+        }
+        if (res.nuevoComentario !== undefined) {
+          setColA(true);
+          setColI(false);
+          setColL(res.nuevoComentario);
+        }
         setNotification({
           type: 'success',
           text: res.message || `Alerta del ítem ${colB} enviada a Slack (#alerta-inventario-nave-6).`
@@ -347,7 +449,7 @@ export const InventoryPassModal: React.FC<InventoryPassModalProps> = ({ isOpen, 
   const handleRequestPinByEmail = async () => {
     setSendingPinEmail(true);
     try {
-      await fetch(`${APPS_SCRIPT_URL}?action=RECOVER_PIN`, { method: 'GET', mode: 'no-cors' });
+      await callGASAction({ action: 'RECOVER_PIN' });
       setNotification({ type: 'success', text: 'La clave fue enviada a juan.mercado@dr.boombah.com' });
     } catch (e: any) {
       setNotification({ type: 'error', text: 'No se pudo enviar el correo: ' + e.message });
@@ -475,7 +577,10 @@ export const InventoryPassModal: React.FC<InventoryPassModalProps> = ({ isOpen, 
                     type="checkbox"
                     disabled={isLocked}
                     checked={colA}
-                    onChange={(e) => setColA(e.target.checked)}
+                    onChange={(e) => {
+                      hasLocalEditsRef.current = true;
+                      setColA(e.target.checked);
+                    }}
                     className="w-4 h-4 accent-[#00f2fe] rounded cursor-pointer"
                   />
                   <span>Col A: Validado</span>
@@ -486,7 +591,10 @@ export const InventoryPassModal: React.FC<InventoryPassModalProps> = ({ isOpen, 
                     type="checkbox"
                     disabled={isLocked}
                     checked={colI}
-                    onChange={(e) => setColI(e.target.checked)}
+                    onChange={(e) => {
+                      hasLocalEditsRef.current = true;
+                      setColI(e.target.checked);
+                    }}
                     className="w-4 h-4 accent-amber-400 rounded cursor-pointer"
                   />
                   <span>Col I: Candado Bloqueo</span>
@@ -501,7 +609,10 @@ export const InventoryPassModal: React.FC<InventoryPassModalProps> = ({ isOpen, 
                     type="text"
                     disabled={isLocked}
                     value={colB}
-                    onChange={(e) => setColB(e.target.value)}
+                    onChange={(e) => {
+                      hasLocalEditsRef.current = true;
+                      setColB(e.target.value);
+                    }}
                     className="w-full bg-[#0d1017] border border-white/10 rounded-xl p-2 text-xs text-white font-mono disabled:opacity-50"
                   />
                 </div>
@@ -512,7 +623,10 @@ export const InventoryPassModal: React.FC<InventoryPassModalProps> = ({ isOpen, 
                     type="text"
                     disabled={isLocked}
                     value={colC}
-                    onChange={(e) => setColC(e.target.value)}
+                    onChange={(e) => {
+                      hasLocalEditsRef.current = true;
+                      setColC(e.target.value);
+                    }}
                     className="w-full bg-[#0d1017] border border-white/10 rounded-xl p-2 text-xs text-white disabled:opacity-50"
                   />
                 </div>
@@ -526,7 +640,10 @@ export const InventoryPassModal: React.FC<InventoryPassModalProps> = ({ isOpen, 
                     type="number"
                     disabled={isLocked}
                     value={colD}
-                    onChange={(e) => setColD(e.target.value)}
+                    onChange={(e) => {
+                      hasLocalEditsRef.current = true;
+                      setColD(e.target.value);
+                    }}
                     className="w-full bg-[#0d1017] border border-indigo-500/40 rounded-xl p-2 text-xs text-center font-bold text-white outline-none focus:border-indigo-400 disabled:opacity-50"
                   />
                 </div>
@@ -537,7 +654,10 @@ export const InventoryPassModal: React.FC<InventoryPassModalProps> = ({ isOpen, 
                     type="number"
                     disabled={isLocked}
                     value={colE}
-                    onChange={(e) => setColE(e.target.value)}
+                    onChange={(e) => {
+                      hasLocalEditsRef.current = true;
+                      setColE(e.target.value);
+                    }}
                     className="w-full bg-[#0d1017] border border-amber-500/40 rounded-xl p-2 text-xs text-center font-bold text-white outline-none focus:border-amber-400 disabled:opacity-50"
                   />
                 </div>
@@ -548,7 +668,10 @@ export const InventoryPassModal: React.FC<InventoryPassModalProps> = ({ isOpen, 
                     type="number"
                     disabled={isLocked}
                     value={colG}
-                    onChange={(e) => setColG(e.target.value)}
+                    onChange={(e) => {
+                      hasLocalEditsRef.current = true;
+                      setColG(e.target.value);
+                    }}
                     className="w-full bg-[#0d1017] border border-rose-500/40 rounded-xl p-2 text-xs text-center font-bold text-white outline-none focus:border-rose-400 disabled:opacity-50"
                   />
                 </div>
@@ -577,7 +700,10 @@ export const InventoryPassModal: React.FC<InventoryPassModalProps> = ({ isOpen, 
                   type="text"
                   disabled={isLocked}
                   value={colH}
-                  onChange={(e) => setColH(e.target.value)}
+                  onChange={(e) => {
+                    hasLocalEditsRef.current = true;
+                    setColH(e.target.value);
+                  }}
                   className="w-full bg-[#0d1017] border border-white/10 rounded-xl p-2 text-xs text-white font-mono uppercase disabled:opacity-50"
                 />
               </div>
@@ -589,7 +715,10 @@ export const InventoryPassModal: React.FC<InventoryPassModalProps> = ({ isOpen, 
                   rows={2}
                   disabled={isLocked}
                   value={colL}
-                  onChange={(e) => setColL(e.target.value)}
+                  onChange={(e) => {
+                    hasLocalEditsRef.current = true;
+                    setColL(e.target.value);
+                  }}
                   placeholder="Detalles sobre faltantes, empaques dañados..."
                   className="w-full bg-[#0d1017] border border-white/10 rounded-xl p-2 text-xs text-white disabled:opacity-50"
                 />
