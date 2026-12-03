@@ -31,12 +31,30 @@ interface InventoryDashboardProps {
 
 const APPS_SCRIPT_URL =
   'https://script.google.com/macros/s/AKfycbwEDMJffjkXLYTPnYpQA3jC51KmyDb8TtNG3haEGv5lYvbzZAMjaAI3Xmy3BF5SQCkL/exec';
+const GOOGLE_SHEETS_URL =
+  'https://docs.google.com/spreadsheets/d/1g5SoP8q1u7n05v0tABvwf2e6UPClSMM8b2ah_1-9A3M/edit?gid=1446108023#gid=1446108023';
+const CSV_PROGRESO_URL =
+  'https://docs.google.com/spreadsheets/d/1g5SoP8q1u7n05v0tABvwf2e6UPClSMM8b2ah_1-9A3M/export?format=csv&gid=1178501683';
 
-// Cliente de conexión resiliente dual (Fetch con fallback a JSONP)
-async function fetchGASMetrics(): Promise<any> {
-  const url = `${APPS_SCRIPT_URL}?action=GET_METRICS&t=${Date.now()}`;
+// Caché compartida en memoria de sesión para no descargar las 36k+ filas en cada ciclo de 2s
+let cachedDashItems: SheetRowItem[] = [];
+let cachedDashVersion = '';
+let cachedDashSyncTime = '';
+
+// Cliente de conexión resiliente dual (Fetch con fallback a JSONP) con soporte de versión (&v=)
+async function fetchGASMetrics(version?: string, force = false): Promise<any> {
+  const params = new URLSearchParams({ action: 'GET_METRICS' });
+  if (version && !force) {
+    params.set('v', version);
+  }
+  if (force) {
+    params.set('force', '1');
+  }
+  params.set('t', String(Date.now()));
+
+  const url = `${APPS_SCRIPT_URL}?${params.toString()}`;
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { cache: 'no-store' });
     if (res.ok) {
       return await res.json();
     }
@@ -46,13 +64,14 @@ async function fetchGASMetrics(): Promise<any> {
 
   return new Promise((resolve, reject) => {
     const cb = 'gas_dash_cb_' + Math.round(100000 * Math.random());
+    const script = document.createElement('script');
+
     (window as any)[cb] = (data: any) => {
       delete (window as any)[cb];
       if (document.body.contains(script)) document.body.removeChild(script);
       resolve(data);
     };
 
-    const script = document.createElement('script');
     script.src = `${url}&callback=${cb}`;
     script.onerror = () => {
       delete (window as any)[cb];
@@ -70,13 +89,21 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ onNaviga
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
 
   // Estados de datos
-  const [allItems, setAllItems] = useState<SheetRowItem[]>([]);
+  const [allItems, setAllItems] = useState<SheetRowItem[]>(cachedDashItems);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [lastSync, setLastSync] = useState<string>('');
+  const [lastSync, setLastSync] = useState<string>(cachedDashSyncTime);
   const [quickSearch, setQuickSearch] = useState('');
 
-  // Control anti-solapamiento para 10-15 usuarios en tiempo real (2s)
+  // Control anti-solapamiento y versión en RAM (2s sin colas)
   const isSyncingRef = useRef(false);
+  const isFetchingCsvRef = useRef(false);
+  const lastCsvFetchAtRef = useRef<number>(0);
+  const serverVersionRef = useRef<string>(cachedDashVersion);
+  const allItemsRef = useRef<SheetRowItem[]>(cachedDashItems);
+
+  useEffect(() => {
+    allItemsRef.current = allItems;
+  }, [allItems]);
 
   // Historial de búsquedas recientes persistente
   const [searchHistory, setSearchHistory] = useState<SheetRowItem[]>(() => {
@@ -131,55 +158,27 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ onNaviga
     });
   }, []);
 
-  const GOOGLE_SHEETS_URL =
-    'https://docs.google.com/spreadsheets/d/1g5SoP8q1u7n05v0tABvwf2e6UPClSMM8b2ah_1-9A3M/edit?gid=1446108023#gid=1446108023';
+  // Carga de artículos desde CSV para Consulta Rápida (solo cuando no hay caché en sesión o cambia la versión)
+  const fetchQuickSearchCsv = useCallback(
+    async (allowFallbackMetrics: boolean, forceNow = false) => {
+      if (isFetchingCsvRef.current) return;
+      const now = Date.now();
+      if (!forceNow && now - lastCsvFetchAtRef.current < 8000) return;
 
-  // Única fuente de verdad: Hoja PROGRESO (gid=1178501683)
-  const CSV_PROGRESO_URL =
-    'https://docs.google.com/spreadsheets/d/1g5SoP8q1u7n05v0tABvwf2e6UPClSMM8b2ah_1-9A3M/export?format=csv&gid=1178501683';
+      isFetchingCsvRef.current = true;
+      lastCsvFetchAtRef.current = now;
 
-  // Sincronización oficial en tiempo real (2s) conservando siempre los últimos números reales sin parpadeos
-  const syncInventoryData = useCallback(async (silent = false) => {
-    if (isSyncingRef.current) return;
-    if (silent && document.hidden) return;
-
-    isSyncingRef.current = true;
-    if (!silent) setIsRefreshing(true);
-    let metricsLoaded = false;
-
-    try {
-      // 1. Siempre consultar Apps Script (API v4 en tiempo real) para las 4 tarjetas KPI (evita caché atrasada del CSV)
       try {
-        const gasData = await fetchGASMetrics();
-        if (gasData && gasData.success && typeof gasData.totalItems === 'number' && gasData.totalItems > 0) {
-          const total = gasData.totalItems;
-          const validados = gasData.validados;
-          const restantes = gasData.restantes;
-          const unidades = gasData.unidades;
-          const pct = Number(((validados / total) * 100).toFixed(2));
+        const progRes = await fetch(`${CSV_PROGRESO_URL}&t=${now}`, { cache: 'no-store' });
+        if (!progRes.ok) return;
 
-          applyValidKpis({
-            totalItems: total,
-            validados: validados,
-            restantes: restantes,
-            totalUnidades: unidades,
-            pctAvance: pct,
-            pctFalta: Number(Math.max(0, 100 - pct).toFixed(2)),
-          });
-          metricsLoaded = true;
-        }
-      } catch (gasErr) {
-        console.warn('Endpoint Apps Script no disponible, usando lectura directa de PROGRESO:', gasErr);
-      }
-
-      // 2. Leer la base de artículos desde PROGRESO únicamente para la Consulta Rápida (y KPIs solo si falló Apps Script)
-      const progRes = await fetch(`${CSV_PROGRESO_URL}&t=${Date.now()}`, { cache: 'no-store' });
-      if (progRes.ok) {
         const progText = await progRes.text();
+        if (!progText || progText.trim().startsWith('<')) return;
+
         const lines = progText.split('\n');
 
         // Respaldo de métricas desde fila 2 solo si GET_METRICS falló
-        if (!metricsLoaded && lines.length > 1) {
+        if (allowFallbackMetrics && lines.length > 1) {
           const row2Cols = lines[1]
             .split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/)
             .map(c => c.replace(/^"|"$/g, '').trim());
@@ -202,7 +201,6 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ onNaviga
               pctAvance: pct,
               pctFalta: Number(Math.max(0, 100 - pct).toFixed(2)),
             });
-            metricsLoaded = true;
           }
         }
 
@@ -243,9 +241,11 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ onNaviga
         }
 
         if (parsed.length > 0) {
+          cachedDashItems = parsed;
+          allItemsRef.current = parsed;
           setAllItems(parsed);
 
-          if (!metricsLoaded) {
+          if (allowFallbackMetrics) {
             const total = parsed.length;
             const diff = Math.max(0, total - validCount);
             const pct = total > 0 ? Number(((validCount / total) * 100).toFixed(2)) : 0;
@@ -260,32 +260,122 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ onNaviga
             });
           }
         }
+      } catch {
+        // Silencioso
+      } finally {
+        isFetchingCsvRef.current = false;
       }
+    },
+    [applyValidKpis]
+  );
 
-      setLastSync(new Date().toLocaleTimeString());
-    } catch (err) {
-      console.warn('Error en la sincronización de inventario:', err);
-    } finally {
-      isSyncingRef.current = false;
-      if (!silent) setIsRefreshing(false);
-    }
-  }, [CSV_PROGRESO_URL, applyValidKpis]);
+  // Sincronización en tiempo real (2s) con control de versión (&v=) sin descargar el CSV completo en cada pulso
+  const syncInventoryData = useCallback(
+    async (silent = false, force = false) => {
+      if (isSyncingRef.current) return;
+      if (silent && document.hidden) return;
 
-  // Polling automático cada 2 segundos y al recuperar visibilidad de la pestaña
+      isSyncingRef.current = true;
+      if (!silent) setIsRefreshing(true);
+
+      try {
+        const hadPreviousVersion = Boolean(serverVersionRef.current);
+        const gasData = await fetchGASMetrics(
+          !force ? serverVersionRef.current : undefined,
+          force
+        );
+
+        if (gasData && gasData.success) {
+          const incomingVersion = String(gasData.version || '').trim();
+          const versionChanged = Boolean(
+            incomingVersion && hadPreviousVersion && incomingVersion !== serverVersionRef.current
+          );
+
+          if (incomingVersion) {
+            serverVersionRef.current = incomingVersion;
+            cachedDashVersion = incomingVersion;
+          }
+
+          if (gasData.notModified) {
+            // Sin cambios en el servidor (~0.03s): asegurar que el buscador tenga base cargada al menos 1 vez
+            if (allItemsRef.current.length === 0) {
+              fetchQuickSearchCsv(false, false);
+            }
+          } else if (typeof gasData.totalItems === 'number' && gasData.totalItems > 0) {
+            const total = gasData.totalItems;
+            const validados = gasData.validados;
+            const restantes = gasData.restantes;
+            const unidades = gasData.unidades;
+            const pct = Number(((validados / total) * 100).toFixed(2));
+
+            applyValidKpis({
+              totalItems: total,
+              validados: validados,
+              restantes: restantes,
+              totalUnidades: unidades,
+              pctAvance: pct,
+              pctFalta: Number(Math.max(0, 100 - pct).toFixed(2)),
+            });
+
+            if (allItemsRef.current.length === 0 || versionChanged || force) {
+              fetchQuickSearchCsv(false, force);
+            }
+          }
+        } else if (allItemsRef.current.length === 0 || force) {
+          await fetchQuickSearchCsv(true, force);
+        }
+
+        const syncTimeStr = new Date().toLocaleTimeString();
+        cachedDashSyncTime = syncTimeStr;
+        setLastSync(syncTimeStr);
+      } catch (err) {
+        console.warn('Error en la sincronización de inventario:', err);
+        if (allItemsRef.current.length === 0) {
+          fetchQuickSearchCsv(true, false);
+        }
+      } finally {
+        isSyncingRef.current = false;
+        if (!silent) setIsRefreshing(false);
+      }
+    },
+    [applyValidKpis, fetchQuickSearchCsv]
+  );
+
+  // Refresco secuencial cada 2 segundos sin encimar peticiones
   useEffect(() => {
-    syncInventoryData(false);
-    const interval = setInterval(() => {
-      syncInventoryData(true);
-    }, 2000);
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
 
-    const onVisibilityChange = () => {
-      if (!document.hidden) syncInventoryData(true);
+    syncInventoryData(false, false);
+
+    const loopPulse = async () => {
+      if (cancelled) return;
+      if (!document.hidden) {
+        await syncInventoryData(true, false);
+      }
+      if (!cancelled) {
+        timerId = setTimeout(loopPulse, 2000);
+      }
     };
-    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    timerId = setTimeout(loopPulse, 2000);
+
+    const onVisibilityOrFocus = () => {
+      if (!document.hidden && !cancelled) {
+        if (timerId) clearTimeout(timerId);
+        syncInventoryData(true, false);
+        timerId = setTimeout(loopPulse, 2000);
+      }
+    };
+
+    window.addEventListener('focus', onVisibilityOrFocus);
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
 
     return () => {
-      clearInterval(interval);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
+      cancelled = true;
+      if (timerId) clearTimeout(timerId);
+      window.removeEventListener('focus', onVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
     };
   }, [syncInventoryData]);
 
@@ -360,7 +450,7 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({ onNaviga
         <div className="flex items-center gap-2">
           {/* Botón Refrescar Manual */}
           <button
-            onClick={() => syncInventoryData(false)}
+            onClick={() => syncInventoryData(false, true)}
             disabled={isRefreshing}
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 font-bold text-xs border border-white/10 transition-all cursor-pointer"
           >
