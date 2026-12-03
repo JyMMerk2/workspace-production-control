@@ -237,6 +237,10 @@ const APPS_SCRIPT_URL =
   'https://script.google.com/macros/s/AKfycbwEDMJffjkXLYTPnYpQA3jC51KmyDb8TtNG3haEGv5lYvbzZAMjaAI3Xmy3BF5SQCkL/exec';
 const PAPELERA_SHEET_URL =
   'https://docs.google.com/spreadsheets/d/1O50UJ3-W1JZmY0jPSOjAnC5SXpBxcvqISgJbtDQ-52c/edit?usp=sharing';
+const GOOGLE_SHEETS_URL =
+  'https://docs.google.com/spreadsheets/d/1g5SoP8q1u7n05v0tABvwf2e6UPClSMM8b2ah_1-9A3M/edit?gid=1178501683#gid=1178501683';
+const CSV_URL =
+  'https://docs.google.com/spreadsheets/d/1g5SoP8q1u7n05v0tABvwf2e6UPClSMM8b2ah_1-9A3M/export?format=csv&gid=1178501683';
 const MASTER_PIN = '030621';
 const MAX_ARCHIVE_BATCH = 50; // Seguro estricto: máximo 50 filas por operación
 const DIGITADO_META_CACHE_KEY = 'nave6_digitado_meta_v1';
@@ -244,6 +248,11 @@ const ACTIVITY_LOG_CACHE_KEY = 'nave6_season_activity_v1';
 const LOTES_CACHE_KEY = 'nave6_lotes_activos_cache_v1';
 const LOTES_BAR_POS_KEY = 'nave6_lotes_bar_position_v1';
 const BROADCAST_CHANNEL_NAME = 'nave6_realtime_sync_channel';
+
+// Caché compartida de sesión para evitar recargas CSV innecesarias al cambiar de pestaña
+let cachedDesgloseItems: SheetRowItem[] = [];
+let cachedDesgloseVersion = '';
+let cachedDesgloseSyncTime = '';
 
 function broadcastSyncMessage(payload: Record<string, any>) {
   try {
@@ -302,7 +311,7 @@ async function updateSheetRowGAS(params: Record<string, string>): Promise<any> {
   const url = `${APPS_SCRIPT_URL}?${query}`;
 
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { cache: 'no-store' });
     if (res.ok) return await res.json();
   } catch {
     // Fallback a JSONP
@@ -310,13 +319,14 @@ async function updateSheetRowGAS(params: Record<string, string>): Promise<any> {
 
   return new Promise((resolve, reject) => {
     const cb = 'gas_desg_cb_' + Math.round(100000 * Math.random());
+    const script = document.createElement('script');
+
     (window as any)[cb] = (data: any) => {
       delete (window as any)[cb];
       if (document.body.contains(script)) document.body.removeChild(script);
       resolve(data);
     };
 
-    const script = document.createElement('script');
     script.src = `${url}&callback=${cb}`;
     script.onerror = () => {
       delete (window as any)[cb];
@@ -327,12 +337,34 @@ async function updateSheetRowGAS(params: Record<string, string>): Promise<any> {
   });
 }
 
+// Cliente POST sin preflight CORS (text/plain) con respaldo automático a GET/JSONP
+async function postSheetRowGAS(action: string, payload?: any): Promise<any> {
+  try {
+    const res = await fetch(APPS_SCRIPT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload !== undefined ? { action, payload } : { action }),
+    });
+    if (res.ok) {
+      return await res.json();
+    }
+  } catch {
+    // Fallback a GET/JSONP
+  }
+
+  const fallbackParams: Record<string, string> = { action };
+  if (payload !== undefined) {
+    fallbackParams.payload = JSON.stringify(payload);
+  }
+  return updateSheetRowGAS(fallbackParams);
+}
+
 export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   authenticatedUser,
 }) => {
-  const [items, setItems] = useState<SheetRowItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [lastSync, setLastSync] = useState<string>('');
+  const [items, setItems] = useState<SheetRowItem[]>(cachedDesgloseItems);
+  const [loading, setLoading] = useState(cachedDesgloseItems.length === 0);
+  const [lastSync, setLastSync] = useState<string>(cachedDesgloseSyncTime);
   const [updatingRow, setUpdatingRow] = useState<number | null>(null);
   const [updatingDigitadoRow, setUpdatingDigitadoRow] = useState<number | null>(null);
   const [sendingSlackRow, setSendingSlackRow] = useState<number | null>(null);
@@ -496,10 +528,28 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const [savingNewItem, setSavingNewItem] = useState(false);
   const [newItemServerError, setNewItemServerError] = useState<string | null>(null);
 
-  // Controles de concurrencia para evitar solapamiento de red o interrumpir ediciones activas
-  const isFetchingRef = useRef(false);
-  const isFetchingLotesRef = useRef(false);
+  // Controles de concurrencia y versión RAM (2s sin colas)
+  const isFetchingCsvRef = useRef(false);
+  const isPulseInFlightRef = useRef(false);
   const isBusyRef = useRef(false);
+  const serverVersionRef = useRef<string>(cachedDesgloseVersion);
+  const lastCsvFetchAtRef = useRef<number>(0);
+  const deferredCsvTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const recentOverridesRef = useRef>(new Map());
+  const recentDeletedCodesRef = useRef>(new Map());
+
+  const itemsRef = useRef<SheetRowItem[]>(items);
+  useEffect(() => { itemsRef.current = items; }, [items]);
+
+  const setAndCacheItems = useCallback((updater: SheetRowItem[] | ((prev: SheetRowItem[]) => SheetRowItem[])) => {
+    setItems((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      if (next.length > 0) {
+        cachedDesgloseItems = next;
+      }
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
@@ -532,7 +582,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       archiveZeroTargets !== null ||
       restoringInProgress ||
       isNewItemModalOpen ||
-      isTabPrintModalOpen
+      isTabPrintModalOpen ||
+      claimingLote ||
+      releasingLoteId !== null
     );
   }, [
     editingNsRow,
@@ -549,13 +601,10 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     archiveZeroTargets,
     restoringInProgress,
     isNewItemModalOpen,
-    isTabPrintModalOpen
+    isTabPrintModalOpen,
+    claimingLote,
+    releasingLoteId
   ]);
-
-  const GOOGLE_SHEETS_URL =
-    'https://docs.google.com/spreadsheets/d/1g5SoP8q1u7n05v0tABvwf2e6UPClSMM8b2ah_1-9A3M/edit?gid=1178501683#gid=1178501683';
-  const CSV_URL =
-    'https://docs.google.com/spreadsheets/d/1g5SoP8q1u7n05v0tABvwf2e6UPClSMM8b2ah_1-9A3M/export?format=csv&gid=1178501683';
 
   // Registrar evento de actividad del operador para los KPI de temporada (desde 13 nov 2026) con merge seguro
   const recordOperatorActivity = useCallback(
@@ -591,7 +640,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         }
         return Array.from(map.values())
           .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
-          .slice(0, 300); // Optimizado: conserva últimos 300 eventos para evitar payloads gigantes
+          .slice(0, 300);
       };
 
       let listaLocal: Nave6ActivityEvent[] = [];
@@ -609,7 +658,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         // Ignorar
       }
 
-      // Notificar al instante (0ms) a la ventana de KPI por Usuario
       broadcastSyncMessage({ type: 'ACTIVITY_UPDATED', event: nuevoEvento });
 
       try {
@@ -713,23 +761,25 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     setNewItemServerError(null);
 
     try {
-      const res = await updateSheetRowGAS({
-        action: 'CREATE_ITEM',
-        payload: JSON.stringify({
-          codigo: codigoClean,
-          item: descClean,
-          ns: nsNum,
-          almacen: almNum,
-          salida: salNum,
-          nave7: nav7Num,
-          ubicacion: ubiClean,
-          comentario: comClean,
-          validado: newValidado,
-          usuario: activeUserLabel
-        })
+      const res = await postSheetRowGAS('CREATE_ITEM', {
+        codigo: codigoClean,
+        item: descClean,
+        ns: nsNum,
+        almacen: almNum,
+        salida: salNum,
+        nave7: nav7Num,
+        ubicacion: ubiClean,
+        comentario: comClean,
+        validado: newValidado,
+        usuario: activeUserLabel
       });
 
       if (res && res.success) {
+        if (res.version) {
+          serverVersionRef.current = res.version;
+          cachedDesgloseVersion = res.version;
+        }
+
         const balNewsoft = Number(res.newsoft ?? ((almNum - salNum) + nav7Num));
         const difVal = Number(res.dif ?? (balNewsoft - nsNum));
         const newRowNum = Number(res.rowNumber) || (items.length + 4);
@@ -752,7 +802,12 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           comentario: comClean
         };
 
-        setItems((prev) => [createdItem, ...prev]);
+        recentOverridesRef.current.set(codigoClean.toUpperCase(), {
+          item: createdItem,
+          expiresAt: Date.now() + 12000,
+        });
+
+        setAndCacheItems((prev) => [createdItem, ...prev]);
         setIsNewItemModalOpen(false);
         setHighlightedRowNum(newRowNum);
         setFilterStatus('ALL');
@@ -767,8 +822,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         });
 
         setTimeout(() => {
-          fetchSheetData(true);
-        }, 1200);
+          fetchSheetData(true, true);
+        }, 1800);
       } else {
         setNewItemServerError(res?.error || 'No se pudo guardar el artículo nuevo.');
       }
@@ -779,12 +834,16 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     }
   };
 
-  // Cargar registros de la Papelera Externa
+  // Cargar registros de la Papelera Externa (con soporte de versión en caché)
   const fetchTrashItems = useCallback(async (silent = false) => {
     if (!silent) setLoadingTrash(true);
     try {
-      const res = await updateSheetRowGAS({ action: 'GET_ARCHIVED_ZERO' });
-      if (res && res.success && Array.isArray(res.items)) {
+      const params: Record<string, string> = { action: 'GET_ARCHIVED_ZERO' };
+      if (!silent && serverVersionRef.current) {
+        params.v = serverVersionRef.current;
+      }
+      const res = await updateSheetRowGAS(params);
+      if (res && res.success && !res.notModified && Array.isArray(res.items)) {
         setTrashItems(res.items);
       }
     } catch {
@@ -803,7 +862,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     fetchTrashItems(false);
   };
 
-  // Cargar y sincronizar metadatos de Digitado (1 carga inicial + Realtime en lugar de polling cada 10s)
+  // Cargar y sincronizar metadatos de Digitado (1 carga inicial + Realtime en lugar de polling corto)
   const loadDigitadoMeta = useCallback(async () => {
     try {
       if (!supabase) return;
@@ -913,7 +972,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     setUpdatingDigitadoRow(row.rowNumber);
     setNotification(null);
 
-    setItems((prev) =>
+    setAndCacheItems((prev) =>
       prev.map((it) =>
         it.rowNumber === row.rowNumber ? { ...it, digitado: nuevoEstado } : it
       )
@@ -933,22 +992,29 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     persistDigitadoMeta(nextMetaMap);
 
     try {
-      const res = await updateSheetRowGAS({
-        action: 'TOGGLE_DIGITADO',
-        payload: JSON.stringify({
-          rowNumber: row.rowNumber,
-          codigo: row.codigo,
-          digitado: nuevoEstado,
-          usuario: activeUserLabel,
-        }),
+      const res = await postSheetRowGAS('TOGGLE_DIGITADO', {
+        rowNumber: row.rowNumber,
+        codigo: row.codigo,
+        digitado: nuevoEstado,
+        usuario: activeUserLabel,
       });
 
       if (res && res.success) {
+        if (res.version) {
+          serverVersionRef.current = res.version;
+          cachedDesgloseVersion = res.version;
+        }
+        if (row.codigo) {
+          recentOverridesRef.current.set(row.codigo.trim().toUpperCase(), {
+            item: { ...row, digitado: nuevoEstado },
+            expiresAt: Date.now() + 12000,
+          });
+        }
         if (nuevoEstado) {
           recordOperatorActivity('DIGITADO', row);
         }
       } else {
-        setItems((prev) =>
+        setAndCacheItems((prev) =>
           prev.map((it) =>
             it.rowNumber === row.rowNumber ? { ...it, digitado: !nuevoEstado } : it
           )
@@ -959,7 +1025,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         });
       }
     } catch (err: any) {
-      setItems((prev) =>
+      setAndCacheItems((prev) =>
         prev.map((it) =>
           it.rowNumber === row.rowNumber ? { ...it, digitado: !nuevoEstado } : it
         )
@@ -1058,22 +1124,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     broadcastSyncMessage({ type: 'LOTES_UPDATED', lotes: nextLotes });
   }, []);
 
-  // Consultar lotes activos de los compañeros en tiempo real
-  const fetchLotesActivos = useCallback(async () => {
-    if (isFetchingLotesRef.current || claimingLote || releasingLoteId !== null) return;
-    isFetchingLotesRef.current = true;
-    try {
-      const res = await updateSheetRowGAS({ action: 'GET_LOTES' });
-      if (res && res.success && Array.isArray(res.lotes)) {
-        syncLotesToLocalAndBroadcast(res.lotes);
-      }
-    } catch {
-      // Silencioso en segundo plano
-    } finally {
-      isFetchingLotesRef.current = false;
-    }
-  }, [claimingLote, releasingLoteId, syncLotesToLocalAndBroadcast]);
-
   // Registrar un nuevo lote/grupo tomado por el operador
   const handleClaimLote = async () => {
     const user = operadorNombre.trim();
@@ -1104,6 +1154,10 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       });
 
       if (res && res.success && Array.isArray(res.lotes)) {
+        if (res.version) {
+          serverVersionRef.current = res.version;
+          cachedDesgloseVersion = res.version;
+        }
         syncLotesToLocalAndBroadcast(res.lotes);
         setLoteInput('');
       } else {
@@ -1128,6 +1182,10 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         id
       });
       if (res && res.success && Array.isArray(res.lotes)) {
+        if (res.version) {
+          serverVersionRef.current = res.version;
+          cachedDesgloseVersion = res.version;
+        }
         syncLotesToLocalAndBroadcast(res.lotes);
       }
     } catch {
@@ -1137,15 +1195,20 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     }
   };
 
-  const fetchSheetData = useCallback(async (silent = false) => {
-    if (isFetchingRef.current) return;
+  // Descarga completa en memoria desde CSV (solo al entrar o cuando se solicita refresco explícito)
+  const fetchSheetData = useCallback(async (silent = false, forceNow = false) => {
+    if (isFetchingCsvRef.current) return;
     if (silent && (isBusyRef.current || document.hidden)) return;
 
-    isFetchingRef.current = true;
+    const now = Date.now();
+    if (!forceNow && silent && now - lastCsvFetchAtRef.current < 6000) return;
+
+    isFetchingCsvRef.current = true;
+    lastCsvFetchAtRef.current = now;
     if (!silent) setLoading(true);
 
     try {
-      const res = await fetch(`${CSV_URL}&t=${Date.now()}`, { cache: 'no-store' });
+      const res = await fetch(`${CSV_URL}&t=${now}`, { cache: 'no-store' });
       if (!res.ok) return;
 
       const csvText = await res.text();
@@ -1162,6 +1225,14 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       }
 
       const parsedItems: SheetRowItem[] = [];
+      const currentTs = Date.now();
+
+      recentOverridesRef.current.forEach((val, key) => {
+        if (currentTs > val.expiresAt) recentOverridesRef.current.delete(key);
+      });
+      recentDeletedCodesRef.current.forEach((exp, key) => {
+        if (currentTs > exp) recentDeletedCodesRef.current.delete(key);
+      });
 
       for (let i = 3; i < allRows.length; i++) {
         const cols = allRows[i];
@@ -1182,6 +1253,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
         if (codigo.toUpperCase() === 'COMENTARIO' || itemName.toUpperCase() === 'COMENTARIO') continue;
 
+        const codeKey = codigo.trim().toUpperCase();
+        if (codeKey && recentDeletedCodesRef.current.has(codeKey)) continue;
+
         const nsVal = parseFloat(cols[3]?.replace(/[^0-9.-]+/g, '')) || 0;
         const almacenEVal = parseFloat(cols[4]?.replace(/[^0-9.-]+/g, '')) || 0;
         const salidaGVal = parseFloat(cols[6]?.replace(/[^0-9.-]+/g, '')) || 0;
@@ -1196,7 +1270,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
         const enRevision = isValid && !isLocked && /\[REVISIÓN/i.test(comentario);
 
-        parsedItems.push({
+        let builtItem: SheetRowItem = {
           rowNumber: i + 1,
           validado: isValid,
           candado: isLocked,
@@ -1212,45 +1286,220 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           dif: difVal,
           ubicacion,
           comentario
-        });
+        };
+
+        const override = codeKey ? recentOverridesRef.current.get(codeKey) : undefined;
+        if (override && currentTs <= override.expiresAt) {
+          builtItem = {
+            ...override.item,
+            rowNumber: builtItem.rowNumber,
+          };
+        }
+
+        parsedItems.push(builtItem);
       }
 
       if (parsedItems.length > 0 && (!silent || !isBusyRef.current)) {
+        const syncLabel = new Date().toLocaleTimeString();
+        cachedDesgloseItems = parsedItems;
+        cachedDesgloseSyncTime = syncLabel;
         setItems(parsedItems);
-        setLastSync(new Date().toLocaleTimeString());
+        setLastSync(syncLabel);
       }
     } catch {
       // Conservar datos previos si hay micro-corte de red
     } finally {
-      isFetchingRef.current = false;
+      isFetchingCsvRef.current = false;
       if (!silent) setLoading(false);
     }
-  }, [CSV_URL]);
+  }, []);
 
-  // Carga inicial + Sincronización cada 6s
+  // Parcheo instantáneo desde FastCache RAM para los códigos visibles cuando cambia la versión
+  const syncVisibleRowsFromFastCache = useCallback(async () => {
+    if (isBusyRef.current || itemsRef.current.length === 0) return;
+
+    const startIdx = (currentPage - 1) * pageSize;
+    const sampleRows = itemsRef.current.slice(startIdx, startIdx + Math.min(pageSize, 15));
+    const codesToCheck = Array.from(
+      new Set(sampleRows.map((r) => r.codigo.trim()).filter(Boolean))
+    ).slice(0, 8);
+
+    if (codesToCheck.length === 0) return;
+
+    const patchMap = new Map<string, any>();
+    const nowExp = Date.now() + 12000;
+
+    await Promise.all(
+      codesToCheck.map(async (code) => {
+        try {
+          const res = await updateSheetRowGAS({
+            action: 'SEARCH_ITEM',
+            query: code,
+          });
+          if (res && res.success) {
+            const list: any[] = Array.isArray(res.items) ? res.items : res.item ? [res.item] : [];
+            const match = list.find(
+              (m) => String(m.colB_Codigo || '').trim().toLowerCase() === code.toLowerCase()
+            );
+            if (match) {
+              patchMap.set(code.toUpperCase(), match);
+            }
+          }
+        } catch {
+          // Ignorar
+        }
+      })
+    );
+
+    if (patchMap.size === 0) return;
+
+    setAndCacheItems((prev) =>
+      prev.map((row) => {
+        const m = patchMap.get(row.codigo.trim().toUpperCase());
+        if (!m) return row;
+
+        const isColA = Boolean(m.colA_Validado);
+        const isColI = Boolean(m.colI_Candado);
+        const isColO = m.colO_Digitado !== undefined ? Boolean(m.colO_Digitado) : row.digitado;
+        const alm = Number(m.colE_Newsoft) || 0;
+        const sal = Number(m.colG_Salida) || 0;
+        const nav7 = Number(m.colN_Nave7) || 0;
+        const ns = Number(m.colD_NetSuite) || 0;
+        const bal = (alm - sal) + nav7;
+        const difNum = bal - ns;
+        const com = m.colL_Comentario !== undefined ? String(m.colL_Comentario) : row.comentario;
+        const enRev = isColA && !isColI && /\[REVISIÓN/i.test(com);
+
+        const patched: SheetRowItem = {
+          ...row,
+          validado: isColA,
+          candado: isColI,
+          digitado: isColO,
+          enRevision: enRev,
+          codigo: String(m.colB_Codigo || row.codigo),
+          item: String(m.colC_Item || row.item),
+          ns,
+          almacen: alm,
+          salida: sal,
+          nave7: nav7,
+          newsoft: bal,
+          dif: difNum === 0 ? 0 : m.colF_Diferencia !== undefined ? m.colF_Diferencia : difNum,
+          ubicacion: m.colH_Ubicacion !== undefined ? String(m.colH_Ubicacion) : row.ubicacion,
+          comentario: com,
+        };
+
+        recentOverridesRef.current.set(patched.codigo.trim().toUpperCase(), {
+          item: patched,
+          expiresAt: nowExp,
+        });
+
+        return patched;
+      })
+    );
+    setLastSync(new Date().toLocaleTimeString());
+  }, [currentPage, pageSize, setAndCacheItems]);
+
+  // Motor de sincronización de 2 segundos basado en versión (&v=) sin acumulación de peticiones
   useEffect(() => {
-    fetchSheetData(false);
-    fetchLotesActivos();
-    fetchTrashItems(true);
+    let cancelled = false;
+    let pulseTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const interval = setInterval(() => {
-      fetchSheetData(true);
-      if (!document.hidden) fetchLotesActivos();
-    }, 6000);
+    if (itemsRef.current.length === 0) {
+      fetchSheetData(false, true);
+    } else {
+      fetchSheetData(true, false);
+    }
 
-    const onVisibilityChange = () => {
-      if (!document.hidden) {
-        fetchSheetData(true);
-        fetchLotesActivos();
+    const scheduleDeferredCsv = (delayMs = 2800) => {
+      if (deferredCsvTimerRef.current) clearTimeout(deferredCsvTimerRef.current);
+      deferredCsvTimerRef.current = setTimeout(() => {
+        if (!cancelled && !document.hidden && !isBusyRef.current) {
+          fetchSheetData(true, true);
+        }
+      }, delayMs);
+    };
+
+    const runPulse = async () => {
+      if (cancelled) return;
+
+      if (!isPulseInFlightRef.current && !isBusyRef.current && !document.hidden) {
+        isPulseInFlightRef.current = true;
+        try {
+          const params: Record<string, string> = { action: 'GET_SYNC_PULSE' };
+          if (serverVersionRef.current) {
+            params.v = serverVersionRef.current;
+          }
+
+          const res = await updateSheetRowGAS(params);
+
+          if (!cancelled && res && res.success) {
+            const hadPreviousVersion = Boolean(serverVersionRef.current);
+            const incomingVersion = String(res.version || '').trim();
+
+            if (Array.isArray(res.lotes)) {
+              syncLotesToLocalAndBroadcast(res.lotes);
+            }
+
+            if (incomingVersion) {
+              serverVersionRef.current = incomingVersion;
+              cachedDesgloseVersion = incomingVersion;
+            }
+
+            // Si res.notModified === true (~0.03s), no se abre Google Sheets ni se descarga nada
+            if (!res.notModified && hadPreviousVersion) {
+              await syncVisibleRowsFromFastCache();
+              scheduleDeferredCsv(2800);
+            } else if (itemsRef.current.length === 0) {
+              fetchSheetData(true, true);
+            }
+          }
+        } catch {
+          // Mantener datos en memoria ante micro-cortes de red
+        } finally {
+          isPulseInFlightRef.current = false;
+        }
+      }
+
+      if (!cancelled) {
+        pulseTimer = setTimeout(runPulse, 2000);
       }
     };
-    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    runPulse();
+
+    const onVisibilityOrFocus = () => {
+      if (!document.hidden && !cancelled) {
+        if (pulseTimer) clearTimeout(pulseTimer);
+        runPulse();
+      }
+    };
+
+    window.addEventListener('focus', onVisibilityOrFocus);
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+
+    let bc: BroadcastChannel | null = null;
+    try {
+      bc = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
+      bc.onmessage = (ev) => {
+        const msg = ev.data;
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'LOTES_UPDATED' && Array.isArray(msg.lotes)) {
+          setLotesActivos(msg.lotes);
+        }
+      };
+    } catch {
+      // Ignorar
+    }
 
     return () => {
-      clearInterval(interval);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
+      cancelled = true;
+      if (pulseTimer) clearTimeout(pulseTimer);
+      if (deferredCsvTimerRef.current) clearTimeout(deferredCsvTimerRef.current);
+      window.removeEventListener('focus', onVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+      if (bc) bc.close();
     };
-  }, [fetchSheetData, fetchLotesActivos, fetchTrashItems]);
+  }, [fetchSheetData, syncLotesToLocalAndBroadcast, syncVisibleRowsFromFastCache]);
 
   // Enviar alerta de descuadre directamente al canal #alerta-inventario-nave-6 en Slack y mover a Revisión
   const handleSendSlackAlert = async (row: SheetRowItem) => {
@@ -1272,30 +1521,37 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     };
 
     try {
-      const res = await updateSheetRowGAS({
-        action: 'SEND_SLACK_ALERT',
-        payload: JSON.stringify(payload)
-      });
+      const res = await postSheetRowGAS('SEND_SLACK_ALERT', payload);
 
       if (res && res.success) {
+        if (res.version) {
+          serverVersionRef.current = res.version;
+          cachedDesgloseVersion = res.version;
+        }
+
         const comentarioActualizado =
           res.nuevoComentario ||
           (/\[REVISIÓN/i.test(row.comentario)
             ? row.comentario
             : `[REVISIÓN SLACK] ${row.comentario}`.trim());
 
-        setItems((prev) =>
-          prev.map((it) =>
-            it.rowNumber === row.rowNumber
-              ? {
-                  ...it,
-                  validado: true,
-                  candado: false,
-                  enRevision: true,
-                  comentario: comentarioActualizado
-                }
-              : it
-          )
+        const patched: SheetRowItem = {
+          ...row,
+          validado: true,
+          candado: false,
+          enRevision: true,
+          comentario: comentarioActualizado
+        };
+
+        if (row.codigo) {
+          recentOverridesRef.current.set(row.codigo.trim().toUpperCase(), {
+            item: patched,
+            expiresAt: Date.now() + 12000,
+          });
+        }
+
+        setAndCacheItems((prev) =>
+          prev.map((it) => (it.rowNumber === row.rowNumber ? patched : it))
         );
 
         recordOperatorActivity('SLACK', row);
@@ -1564,19 +1820,23 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     };
 
     try {
-      const res = await updateSheetRowGAS({
-        action: 'UPDATE_ITEM',
-        payload: JSON.stringify(payload)
-      });
+      const res = await postSheetRowGAS('UPDATE_ITEM', payload);
 
       if (res && res.success) {
+        if (res.version) {
+          serverVersionRef.current = res.version;
+          cachedDesgloseVersion = res.version;
+        }
         const nuevaDif = row.newsoft - nuevoNs;
-        setItems(prev =>
-          prev.map(it =>
-            it.rowNumber === row.rowNumber
-              ? { ...it, ns: nuevoNs, dif: nuevaDif }
-              : it
-          )
+        const patched: SheetRowItem = { ...row, ns: nuevoNs, dif: nuevaDif };
+        if (row.codigo) {
+          recentOverridesRef.current.set(row.codigo.trim().toUpperCase(), {
+            item: patched,
+            expiresAt: Date.now() + 12000,
+          });
+        }
+        setAndCacheItems(prev =>
+          prev.map(it => (it.rowNumber === row.rowNumber ? patched : it))
         );
         recordOperatorActivity('EDICION', row, nuevoNs);
         setNotification({
@@ -1611,20 +1871,24 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     };
 
     try {
-      const res = await updateSheetRowGAS({
-        action: 'UPDATE_ITEM',
-        payload: JSON.stringify(payload)
-      });
+      const res = await postSheetRowGAS('UPDATE_ITEM', payload);
 
       if (res && res.success) {
+        if (res.version) {
+          serverVersionRef.current = res.version;
+          cachedDesgloseVersion = res.version;
+        }
         const nuevoBalance = (nuevoAlmacen - row.salida) + row.nave7;
         const nuevaDif = nuevoBalance - row.ns;
-        setItems(prev =>
-          prev.map(it =>
-            it.rowNumber === row.rowNumber
-              ? { ...it, almacen: nuevoAlmacen, newsoft: nuevoBalance, dif: nuevaDif }
-              : it
-          )
+        const patched: SheetRowItem = { ...row, almacen: nuevoAlmacen, newsoft: nuevoBalance, dif: nuevaDif };
+        if (row.codigo) {
+          recentOverridesRef.current.set(row.codigo.trim().toUpperCase(), {
+            item: patched,
+            expiresAt: Date.now() + 12000,
+          });
+        }
+        setAndCacheItems(prev =>
+          prev.map(it => (it.rowNumber === row.rowNumber ? patched : it))
         );
         recordOperatorActivity('EDICION', row, nuevoAlmacen);
         setNotification({
@@ -1659,20 +1923,24 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     };
 
     try {
-      const res = await updateSheetRowGAS({
-        action: 'UPDATE_ITEM',
-        payload: JSON.stringify(payload)
-      });
+      const res = await postSheetRowGAS('UPDATE_ITEM', payload);
 
       if (res && res.success) {
+        if (res.version) {
+          serverVersionRef.current = res.version;
+          cachedDesgloseVersion = res.version;
+        }
         const nuevoBalance = (row.almacen - nuevaSalida) + row.nave7;
         const nuevaDif = nuevoBalance - row.ns;
-        setItems(prev =>
-          prev.map(it =>
-            it.rowNumber === row.rowNumber
-              ? { ...it, salida: nuevaSalida, newsoft: nuevoBalance, dif: nuevaDif }
-              : it
-          )
+        const patched: SheetRowItem = { ...row, salida: nuevaSalida, newsoft: nuevoBalance, dif: nuevaDif };
+        if (row.codigo) {
+          recentOverridesRef.current.set(row.codigo.trim().toUpperCase(), {
+            item: patched,
+            expiresAt: Date.now() + 12000,
+          });
+        }
+        setAndCacheItems(prev =>
+          prev.map(it => (it.rowNumber === row.rowNumber ? patched : it))
         );
         recordOperatorActivity('EDICION', row, nuevaSalida);
         setNotification({
@@ -1707,20 +1975,24 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     };
 
     try {
-      const res = await updateSheetRowGAS({
-        action: 'UPDATE_ITEM',
-        payload: JSON.stringify(payload)
-      });
+      const res = await postSheetRowGAS('UPDATE_ITEM', payload);
 
       if (res && res.success) {
+        if (res.version) {
+          serverVersionRef.current = res.version;
+          cachedDesgloseVersion = res.version;
+        }
         const nuevoBalance = (row.almacen - row.salida) + nuevaNave7;
         const nuevaDif = nuevoBalance - row.ns;
-        setItems(prev =>
-          prev.map(it =>
-            it.rowNumber === row.rowNumber
-              ? { ...it, nave7: nuevaNave7, newsoft: nuevoBalance, dif: nuevaDif }
-              : it
-          )
+        const patched: SheetRowItem = { ...row, nave7: nuevaNave7, newsoft: nuevoBalance, dif: nuevaDif };
+        if (row.codigo) {
+          recentOverridesRef.current.set(row.codigo.trim().toUpperCase(), {
+            item: patched,
+            expiresAt: Date.now() + 12000,
+          });
+        }
+        setAndCacheItems(prev =>
+          prev.map(it => (it.rowNumber === row.rowNumber ? patched : it))
         );
         recordOperatorActivity('EDICION', row, nuevaNave7);
         setNotification({
@@ -1755,18 +2027,22 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     };
 
     try {
-      const res = await updateSheetRowGAS({
-        action: 'UPDATE_ITEM',
-        payload: JSON.stringify(payload)
-      });
+      const res = await postSheetRowGAS('UPDATE_ITEM', payload);
 
       if (res && res.success) {
-        setItems(prev =>
-          prev.map(it =>
-            it.rowNumber === row.rowNumber
-              ? { ...it, ubicacion: nuevaUbicacion }
-              : it
-          )
+        if (res.version) {
+          serverVersionRef.current = res.version;
+          cachedDesgloseVersion = res.version;
+        }
+        const patched: SheetRowItem = { ...row, ubicacion: nuevaUbicacion };
+        if (row.codigo) {
+          recentOverridesRef.current.set(row.codigo.trim().toUpperCase(), {
+            item: patched,
+            expiresAt: Date.now() + 12000,
+          });
+        }
+        setAndCacheItems(prev =>
+          prev.map(it => (it.rowNumber === row.rowNumber ? patched : it))
         );
         recordOperatorActivity('EDICION', { ...row, ubicacion: nuevaUbicacion });
         setNotification({
@@ -1801,21 +2077,26 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     };
 
     try {
-      const res = await updateSheetRowGAS({
-        action: 'UPDATE_ITEM',
-        payload: JSON.stringify(payload)
-      });
+      const res = await postSheetRowGAS('UPDATE_ITEM', payload);
 
       if (res && res.success) {
+        if (res.version) {
+          serverVersionRef.current = res.version;
+          cachedDesgloseVersion = res.version;
+        }
         const sigueEnRevision = row.validado && !row.candado && /\[REVISIÓN/i.test(nuevoComentario);
         const salioDeRevision = row.enRevision && !sigueEnRevision;
 
-        setItems(prev =>
-          prev.map(it =>
-            it.rowNumber === row.rowNumber
-              ? { ...it, comentario: nuevoComentario, enRevision: sigueEnRevision }
-              : it
-          )
+        const patched: SheetRowItem = { ...row, comentario: nuevoComentario, enRevision: sigueEnRevision };
+        if (row.codigo) {
+          recentOverridesRef.current.set(row.codigo.trim().toUpperCase(), {
+            item: patched,
+            expiresAt: Date.now() + 12000,
+          });
+        }
+
+        setAndCacheItems(prev =>
+          prev.map(it => (it.rowNumber === row.rowNumber ? patched : it))
         );
 
         recordOperatorActivity('EDICION', { ...row, comentario: nuevoComentario });
@@ -1871,8 +2152,13 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     const targetsToMove = archiveZeroTargets.slice(0, MAX_ARCHIVE_BATCH);
     const targetRowSet = new Set<number>(targetsToMove.map((t) => t.rowNumber));
 
-    // Desaparición instantánea en pantalla (0ms)
-    setItems((prev) => prev.filter((it) => !targetRowSet.has(it.rowNumber)));
+    for (const t of targetsToMove) {
+      if (t.codigo) {
+        recentDeletedCodesRef.current.set(t.codigo.trim().toUpperCase(), Date.now() + 15000);
+      }
+    }
+
+    setAndCacheItems((prev) => prev.filter((it) => !targetRowSet.has(it.rowNumber)));
     setArchiveZeroTargets(null);
     setArchiveZeroPinInput('');
     setArchiveZeroPinError(false);
@@ -1883,18 +2169,19 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     });
 
     try {
-      const res = await updateSheetRowGAS({
-        action: 'ARCHIVE_ZERO_ITEMS',
-        payload: JSON.stringify({
-          usuario: activeUserLabel,
-          items: targetsToMove.map((it) => ({
-            rowNumber: it.rowNumber,
-            codigo: it.codigo,
-          })),
-        }),
+      const res = await postSheetRowGAS('ARCHIVE_ZERO_ITEMS', {
+        usuario: activeUserLabel,
+        items: targetsToMove.map((it) => ({
+          rowNumber: it.rowNumber,
+          codigo: it.codigo,
+        })),
       });
 
       if (res && res.success) {
+        if (res.version) {
+          serverVersionRef.current = res.version;
+          cachedDesgloseVersion = res.version;
+        }
         const movedCount = Number(res.deletedCount) || targetsToMove.length;
         for (const movedItem of targetsToMove.slice(0, 10)) {
           recordOperatorActivity('EDICION', movedItem, 0);
@@ -1906,22 +2193,22 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         });
 
         setTimeout(() => {
-          fetchSheetData(true);
+          fetchSheetData(true, true);
           fetchTrashItems(true);
-        }, 800);
+        }, 1500);
       } else {
         setNotification({
           type: 'error',
           text: res?.error || 'No se pudieron mover los artículos a la papelera.',
         });
-        await fetchSheetData(true);
+        await fetchSheetData(true, true);
       }
     } catch (err: any) {
       setNotification({
         type: 'error',
         text: 'Error al mover artículos a la papelera: ' + err.message,
       });
-      await fetchSheetData(true);
+      await fetchSheetData(true, true);
     } finally {
       setArchivingZeroRows(false);
     }
@@ -1939,15 +2226,19 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     setRestorePinError(false);
 
     try {
-      const res = await updateSheetRowGAS({
-        action: 'RESTORE_ARCHIVED_ZERO',
-        payload: JSON.stringify({
-          trashRowNumber: target.trashRowNumber,
-          usuario: activeUserLabel
-        })
+      const res = await postSheetRowGAS('RESTORE_ARCHIVED_ZERO', {
+        trashRowNumber: target.trashRowNumber,
+        usuario: activeUserLabel
       });
 
       if (res && res.success) {
+        if (res.version) {
+          serverVersionRef.current = res.version;
+          cachedDesgloseVersion = res.version;
+        }
+        if (target.codigo) {
+          recentDeletedCodesRef.current.delete(target.codigo.trim().toUpperCase());
+        }
         recordOperatorActivity(
           'EDICION',
           {
@@ -1978,8 +2269,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         });
         await fetchTrashItems(true);
         setTimeout(() => {
-          fetchSheetData(true);
-        }, 1000);
+          fetchSheetData(true, true);
+        }, 1500);
       } else {
         setNotification({
           type: 'error',
@@ -2037,12 +2328,13 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     }
 
     try {
-      const res = await updateSheetRowGAS({
-        action: 'UPDATE_ITEM',
-        payload: JSON.stringify(payload)
-      });
+      const res = await postSheetRowGAS('UPDATE_ITEM', payload);
 
       if (res && res.success) {
+        if (res.version) {
+          serverVersionRef.current = res.version;
+          cachedDesgloseVersion = res.version;
+        }
         const fechaHora = new Date().toLocaleString('es-DO', {
           day: '2-digit',
           month: 'short',
@@ -2050,18 +2342,23 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           minute: '2-digit',
         });
 
-        setItems(prev =>
-          prev.map(it =>
-            it.rowNumber === row.rowNumber
-              ? {
-                  ...it,
-                  candado: nuevoEstadoCandado,
-                  digitado: nuevoEstadoCandado ? true : it.digitado,
-                  comentario: comentarioFinal,
-                  enRevision: nuevoEstadoCandado ? false : it.enRevision
-                }
-              : it
-          )
+        const patched: SheetRowItem = {
+          ...row,
+          candado: nuevoEstadoCandado,
+          digitado: nuevoEstadoCandado ? true : row.digitado,
+          comentario: comentarioFinal,
+          enRevision: nuevoEstadoCandado ? false : row.enRevision
+        };
+
+        if (row.codigo) {
+          recentOverridesRef.current.set(row.codigo.trim().toUpperCase(), {
+            item: patched,
+            expiresAt: Date.now() + 12000,
+          });
+        }
+
+        setAndCacheItems(prev =>
+          prev.map(it => (it.rowNumber === row.rowNumber ? patched : it))
         );
 
         if (nuevoEstadoCandado) {
@@ -2538,7 +2835,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               <span>DESGLOSE OPERATIVO COMPLETO (NAVE 6)</span>
               <span className="flex items-center gap-1.5 text-[10px] font-mono font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-                En Vivo
+                En Vivo (2s)
               </span>
             </h2>
             <span className="text-xs text-gray-400">
@@ -2581,7 +2878,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           </button>
 
           <button
-            onClick={() => fetchSheetData(false)}
+            onClick={() => fetchSheetData(false, true)}
             disabled={loading}
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 font-bold text-xs border border-white/10 transition-all cursor-pointer"
           >
