@@ -214,7 +214,6 @@ function escapeHtml(text: string | number): string {
     .replace(/"/g, '&quot;');
 }
 
-// Extraer cantidad numérica y ubicación opcional (ej. "14", "Cant. 12 A-11", "12 B-7-2")
 function parseLoteTarget(loteText: string): { qty: number | null; locationFilter: string | null } {
   const clean = loteText.trim().toUpperCase();
   if (!clean) return { qty: null, locationFilter: null };
@@ -242,14 +241,13 @@ const GOOGLE_SHEETS_URL =
 const CSV_URL =
   'https://docs.google.com/spreadsheets/d/1g5SoP8q1u7n05v0tABvwf2e6UPClSMM8b2ah_1-9A3M/export?format=csv&gid=1178501683';
 const MASTER_PIN = '030621';
-const MAX_ARCHIVE_BATCH = 50; // Seguro estricto: máximo 50 filas por operación
+const MAX_ARCHIVE_BATCH = 50;
 const DIGITADO_META_CACHE_KEY = 'nave6_digitado_meta_v1';
 const ACTIVITY_LOG_CACHE_KEY = 'nave6_season_activity_v1';
 const LOTES_CACHE_KEY = 'nave6_lotes_activos_cache_v1';
 const LOTES_BAR_POS_KEY = 'nave6_lotes_bar_position_v1';
 const BROADCAST_CHANNEL_NAME = 'nave6_realtime_sync_channel';
 
-// Caché compartida de sesión para evitar recargas CSV innecesarias al cambiar de pestaña
 let cachedDesgloseItems: SheetRowItem[] = [];
 let cachedDesgloseVersion = '';
 let cachedDesgloseSyncTime = '';
@@ -259,17 +257,13 @@ function broadcastSyncMessage(payload: Record<string, any>) {
     const bc = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
     bc.postMessage(payload);
     bc.close();
-  } catch {
-    // Ignorar si el navegador no soporta BroadcastChannel
-  }
+  } catch {}
 }
 
-// Helper para limpiar la marca automática [REVISIÓN ...] al volver a cerrar el candado
 function limpiarEtiquetaRevision(comentario: string): string {
   return comentario.replace(/\[REVISIÓN[^\]]*\]\s*/gi, '').trim();
 }
 
-// Parser CSV que respeta saltos de línea dentro de comillas (mantiene el rowNumber 100% exacto)
 function parseCSVExact(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
@@ -305,7 +299,6 @@ function parseCSVExact(text: string): string[][] {
   return rows;
 }
 
-// Cliente híbrido para actualizar celdas, crear ítems, mover ítems a papelera o enviar alertas en Google Apps Script sin problemas de CORS
 async function updateSheetRowGAS(params: Record<string, string>): Promise<any> {
   const query = new URLSearchParams(params).toString();
   const url = `${APPS_SCRIPT_URL}?${query}`;
@@ -313,9 +306,7 @@ async function updateSheetRowGAS(params: Record<string, string>): Promise<any> {
   try {
     const res = await fetch(url, { cache: 'no-store' });
     if (res.ok) return await res.json();
-  } catch {
-    // Fallback a JSONP
-  }
+  } catch {}
 
   return new Promise((resolve, reject) => {
     const cb = 'gas_desg_cb_' + Math.round(100000 * Math.random());
@@ -337,7 +328,6 @@ async function updateSheetRowGAS(params: Record<string, string>): Promise<any> {
   });
 }
 
-// Cliente POST sin preflight CORS (text/plain) con respaldo automático a GET/JSONP
 async function postSheetRowGAS(action: string, payload?: any): Promise<any> {
   try {
     const res = await fetch(APPS_SCRIPT_URL, {
@@ -348,9 +338,7 @@ async function postSheetRowGAS(action: string, payload?: any): Promise<any> {
     if (res.ok) {
       return await res.json();
     }
-  } catch {
-    // Fallback a GET/JSONP
-  }
+  } catch {}
 
   const fallbackParams: Record<string, string> = { action };
   if (payload !== undefined) {
@@ -371,18 +359,14 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const [archivingZeroRows, setArchivingZeroRows] = useState<boolean>(false);
   const [notification, setNotification] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Metadatos en vivo de quién y a qué hora marcó cada fila como Digitado (Col O)
   const [digitadoMetaMap, setDigitadoMetaMap] = useState<Record<string, DigitadoMeta>>(() => {
     try {
       const saved = localStorage.getItem(DIGITADO_META_CACHE_KEY);
       if (saved) return JSON.parse(saved);
-    } catch {
-      // Ignorar
-    }
+    } catch {}
     return {};
   });
 
-  // Control Colaborativo de Lotes Activos en Tiempo Real
   const [lotesActivos, setLotesActivos] = useState<LoteActivo[]>(() => {
     try {
       const saved = localStorage.getItem(LOTES_CACHE_KEY);
@@ -390,9 +374,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) return parsed;
       }
-    } catch {
-      // Ignorar
-    }
+    } catch {}
     return [];
   });
   const [operadorNombre, setOperadorNombre] = useState<string>(() => {
@@ -406,14 +388,11 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const [claimingLote, setClaimingLote] = useState<boolean>(false);
   const [releasingLoteId, setReleasingLoteId] = useState<string | null>(null);
 
-  // Preferencia del usuario para ubicar la barra flotante de píldoras arriba o abajo
   const [lotesBarPosition, setLotesBarPosition] = useState<'top' | 'bottom'>(() => {
     try {
       const saved = localStorage.getItem(LOTES_BAR_POS_KEY);
       if (saved === 'bottom' || saved === 'top') return saved;
-    } catch {
-      // Ignorar
-    }
+    } catch {}
     return 'top';
   });
 
@@ -422,9 +401,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       const next = prev === 'top' ? 'bottom' : 'top';
       try {
         localStorage.setItem(LOTES_BAR_POS_KEY, next);
-      } catch {
-        // Ignorar
-      }
+      } catch {}
       return next;
     });
   };
@@ -445,43 +422,29 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     .trim()
     .toUpperCase();
 
-  // Navegación rápida entre coincidencias de lotes activos (flechas ▲ / ▼)
   const [activeMatchIndices, setActiveMatchIndices] = useState<Record<string, number>>({});
   const [highlightedRowNum, setHighlightedRowNum] = useState<number | null>(null);
   const rowRefs = useRef<Record<number, HTMLTableRowElement | null>>({});
 
-  // Estados para edición en línea de Cantidad NetSuite (Col D)
   const [editingNsRow, setEditingNsRow] = useState<number | null>(null);
   const [editingNsValue, setEditingNsValue] = useState<string>('');
-
-  // Estados para edición en línea de Cantidad Inventario / Almacén (Col E)
   const [editingAlmacenRow, setEditingAlmacenRow] = useState<number | null>(null);
   const [editingAlmacenValue, setEditingAlmacenValue] = useState<string>('');
-
-  // Estados para edición en línea de Salidas (Col G)
   const [editingSalidaRow, setEditingSalidaRow] = useState<number | null>(null);
   const [editingSalidaValue, setEditingSalidaValue] = useState<string>('');
-
-  // Estados para edición en línea de Nave 7 (Col N)
   const [editingNave7Row, setEditingNave7Row] = useState<number | null>(null);
   const [editingNave7Value, setEditingNave7Value] = useState<string>('');
-
-  // Estados para edición en línea de Ubicación (Col H)
   const [editingUbicacionRow, setEditingUbicacionRow] = useState<number | null>(null);
   const [editingUbicacionValue, setEditingUbicacionValue] = useState<string>('');
-
-  // Estados para edición en línea de Comentarios (Col L)
   const [editingCommentRow, setEditingCommentRow] = useState<number | null>(null);
   const [editingCommentValue, setEditingCommentValue] = useState<string>('');
 
   const [searchTerm, setSearchTerm] = useState('');
   const [filterStatus, setFilterStatus] = useState<DesgloseFilterTab>('ALL');
-  // Selección múltiple de ubicaciones en la pestaña Revisión
   const [revisionUbicacionesSelected, setRevisionUbicacionesSelected] = useState<string[]>([]);
   const [revisionUbiDropdownOpen, setRevisionUbiDropdownOpen] = useState<boolean>(false);
   const [revisionUbiSearch, setRevisionUbiSearch] = useState<string>('');
   const revisionUbiDropdownRef = useRef<HTMLDivElement | null>(null);
-  // Controla la visibilidad del botón contextual de Imprimir debajo de la pestaña activa
   const [showTabPrintPrompt, setShowTabPrintPrompt] = useState<boolean>(false);
   const [isTabPrintModalOpen, setIsTabPrintModalOpen] = useState<boolean>(false);
 
@@ -489,22 +452,18 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const [pageSize, setPageSize] = useState(50);
   const [inputPage, setInputPage] = useState('1');
 
-  // Modal PIN 1501 para abrir Google Sheets
   const [isPinModalOpen, setIsPinModalOpen] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState(false);
 
-  // Modal PIN 030621 para desbloquear un registro Cerrado
   const [unlockTargetRow, setUnlockTargetRow] = useState<SheetRowItem | null>(null);
   const [unlockPinInput, setUnlockPinInput] = useState('');
   const [unlockPinError, setUnlockPinError] = useState(false);
 
-  // Modal de confirmación + PIN 030621 para mover artículos a Papelera Externa
   const [archiveZeroTargets, setArchiveZeroTargets] = useState<SheetRowItem[] | null>(null);
   const [archiveZeroPinInput, setArchiveZeroPinInput] = useState('');
   const [archiveZeroPinError, setArchiveZeroPinError] = useState(false);
 
-  // Estados de la Papelera Externa
   const [isTrashModalOpen, setIsTrashModalOpen] = useState(false);
   const [trashItems, setTrashItems] = useState<ArchivedZeroItem[]>([]);
   const [loadingTrash, setLoadingTrash] = useState(false);
@@ -514,7 +473,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const [restorePinError, setRestorePinError] = useState(false);
   const [restoringInProgress, setRestoringInProgress] = useState(false);
 
-  // Estados del Modal "Nuevo Ítem" con detección anti-duplicados
   const [isNewItemModalOpen, setIsNewItemModalOpen] = useState(false);
   const [newCodigo, setNewCodigo] = useState('');
   const [newItemDesc, setNewItemDesc] = useState('');
@@ -528,10 +486,10 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const [savingNewItem, setSavingNewItem] = useState(false);
   const [newItemServerError, setNewItemServerError] = useState<string | null>(null);
 
-  // Controles de concurrencia y versión RAM (2s sin colas)
   const isFetchingCsvRef = useRef(false);
   const isPulseInFlightRef = useRef(false);
   const isBusyRef = useRef(false);
+  const initialLoadDoneRef = useRef(cachedDesgloseItems.length > 0);
   const serverVersionRef = useRef<string>(cachedDesgloseVersion);
   const lastCsvFetchAtRef = useRef<number>(0);
   const deferredCsvTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -606,7 +564,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     releasingLoteId
   ]);
 
-  // Registrar evento de actividad del operador para los KPI de temporada (desde 13 nov 2026) con merge seguro
   const recordOperatorActivity = useCallback(
     async (
       accion: Nave6ActivityEvent['accion'],
@@ -647,16 +604,12 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       try {
         const saved = localStorage.getItem(ACTIVITY_LOG_CACHE_KEY);
         if (saved) listaLocal = JSON.parse(saved);
-      } catch {
-        // Ignorar
-      }
+      } catch {}
 
       const actualizadaLocal = mergeById([[nuevoEvento], listaLocal]);
       try {
         localStorage.setItem(ACTIVITY_LOG_CACHE_KEY, JSON.stringify(actualizadaLocal));
-      } catch {
-        // Ignorar
-      }
+      } catch {}
 
       broadcastSyncMessage({ type: 'ACTIVITY_UPDATED', event: nuevoEvento });
 
@@ -677,9 +630,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           const merged = mergeById([[nuevoEvento], remota, listaLocal]);
           try {
             localStorage.setItem(ACTIVITY_LOG_CACHE_KEY, JSON.stringify(merged));
-          } catch {
-            // Ignorar
-          }
+          } catch {}
 
           await supabase.from('boombah_announcements').upsert({
             id: 'global_nave6_season_activity',
@@ -690,14 +641,11 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             updated_at: new Date().toISOString(),
           });
         }
-      } catch {
-        // Continuar silenciosamente
-      }
+      } catch {}
     },
     [activeUserLabel]
   );
 
-  // Detección instantánea de duplicados en el formulario "Nuevo Ítem"
   const newItemDuplicateMatch = useMemo(() => {
     const codeNorm = newCodigo.trim().toLowerCase();
     const descNorm = newItemDesc.trim().toLowerCase();
@@ -839,6 +787,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         const syncLabel = new Date().toLocaleTimeString();
         cachedDesgloseItems = parsedItems;
         cachedDesgloseSyncTime = syncLabel;
+        itemsRef.current = parsedItems;
         setItems(parsedItems);
         setLastSync(syncLabel);
       }
@@ -846,6 +795,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       // Conservar datos previos si hay micro-corte de red
     } finally {
       isFetchingCsvRef.current = false;
+      initialLoadDoneRef.current = true;
       setLoading(false);
     }
   }, []);
@@ -1023,19 +973,14 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                     setDigitadoMetaMap(parsed);
                     localStorage.setItem(DIGITADO_META_CACHE_KEY, JSON.stringify(parsed));
                   }
-                } catch {
-                  // Ignorar error de parseo
-                }
+                } catch {}
               }
             }
           )
           .subscribe();
       }
-    } catch {
-      // Silencioso
-    }
+    } catch {}
 
-    // Respaldo ligero cada 5 minutos (300,000 ms) solo si la pestaña está activa
     const backupInterval = setInterval(() => {
       if (!document.hidden) {
         loadDigitadoMeta();
@@ -1054,9 +999,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     setDigitadoMetaMap(nextMap);
     try {
       localStorage.setItem(DIGITADO_META_CACHE_KEY, JSON.stringify(nextMap));
-    } catch {
-      // Ignorar
-    }
+    } catch {}
     try {
       if (supabase) {
         await supabase.from('boombah_announcements').upsert({
@@ -1068,9 +1011,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           updated_at: new Date().toISOString(),
         });
       }
-    } catch {
-      // Silencioso
-    }
+    } catch {}
   };
 
   // Marcar / Desmarcar Columna O (DIGITADO NEWSOFT) sin afectar ninguna lógica actual
@@ -1232,9 +1173,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     setLotesActivos(nextLotes);
     try {
       localStorage.setItem(LOTES_CACHE_KEY, JSON.stringify(nextLotes));
-    } catch {
-      // Ignorar
-    }
+    } catch {}
     broadcastSyncMessage({ type: 'LOTES_UPDATED', lotes: nextLotes });
   }, []);
 
@@ -1253,9 +1192,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
     try {
       localStorage.setItem('nave6_operador_lote', user);
-    } catch {
-      // Ignorar si localStorage no está disponible
-    }
+    } catch {}
 
     setClaimingLote(true);
     setNotification(null);
@@ -1340,9 +1277,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               patchMap.set(code.toUpperCase(), match);
             }
           }
-        } catch {
-          // Ignorar
-        }
+        } catch {}
       })
     );
 
@@ -1394,18 +1329,12 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     setLastSync(new Date().toLocaleTimeString());
   }, [currentPage, pageSize, setAndCacheItems]);
 
-  // Motor de sincronización de 2 segundos basado en versión (&v=) sin acumulación de peticiones
+  // Motor de sincronización secuencial de 2 segundos sin solapamiento
   useEffect(() => {
     let cancelled = false;
     let pulseTimer: ReturnType<typeof setTimeout> | null = null;
 
-    if (itemsRef.current.length === 0) {
-      fetchSheetData(false, true);
-    } else {
-      fetchSheetData(true, false);
-    }
-
-    const scheduleDeferredCsv = (delayMs = 2800) => {
+    const scheduleDeferredCsv = (delayMs = 3000) => {
       if (deferredCsvTimerRef.current) clearTimeout(deferredCsvTimerRef.current);
       deferredCsvTimerRef.current = setTimeout(() => {
         if (!cancelled && !document.hidden && !isBusyRef.current) {
@@ -1417,7 +1346,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     const runPulse = async () => {
       if (cancelled) return;
 
-      if (!isPulseInFlightRef.current && !isBusyRef.current && !document.hidden) {
+      if (!isPulseInFlightRef.current && !isBusyRef.current && !document.hidden && initialLoadDoneRef.current) {
         isPulseInFlightRef.current = true;
         try {
           const params: Record<string, string> = { action: 'GET_SYNC_PULSE' };
@@ -1440,17 +1369,15 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               cachedDesgloseVersion = incomingVersion;
             }
 
-            if (itemsRef.current.length === 0) {
+            if (itemsRef.current.length === 0 && !isFetchingCsvRef.current) {
               await fetchSheetData(true, true);
             } else if (!res.notModified && hadPreviousVersion) {
               await syncVisibleRowsFromFastCache();
-              scheduleDeferredCsv(2800);
+              scheduleDeferredCsv(3000);
             }
           }
         } catch {
-          if (itemsRef.current.length === 0) {
-            fetchSheetData(true, true);
-          }
+          // Mantener datos en memoria ante micro-cortes de red
         } finally {
           isPulseInFlightRef.current = false;
         }
@@ -1461,12 +1388,24 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       }
     };
 
-    runPulse();
+    // Secuencia limpia: primero terminar la carga inicial, luego iniciar el pulso cada 2s
+    const startSequence = async () => {
+      if (itemsRef.current.length === 0) {
+        await fetchSheetData(false, true);
+      } else {
+        initialLoadDoneRef.current = true;
+      }
+      if (!cancelled) {
+        runPulse();
+      }
+    };
+
+    startSequence();
 
     const onVisibilityOrFocus = () => {
       if (!document.hidden && !cancelled) {
         if (pulseTimer) clearTimeout(pulseTimer);
-        if (itemsRef.current.length === 0) {
+        if (itemsRef.current.length === 0 && !isFetchingCsvRef.current) {
           fetchSheetData(true, true);
         }
         runPulse();
@@ -1486,9 +1425,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           setLotesActivos(msg.lotes);
         }
       };
-    } catch {
-      // Ignorar
-    }
+    } catch {}
 
     return () => {
       cancelled = true;
