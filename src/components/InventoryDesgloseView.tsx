@@ -265,7 +265,7 @@ const CSV_URL =
   'https://docs.google.com/spreadsheets/d/1g5SoP8q1u7n05v0tABvwf2e6UPClSMM8b2ah_1-9A3M/export?format=csv&gid=1178501683';
 const MASTER_PIN = '030621';
 const MAX_ARCHIVE_BATCH = 50;
-const MAX_NEWSOFT_CSV_BATCH = 75;
+const MAX_NEWSOFT_CSV_BATCH = 100;
 const DIGITADO_META_CACHE_KEY = 'nave6_digitado_meta_v1';
 const ACTIVITY_LOG_CACHE_KEY = 'nave6_season_activity_v1';
 const LOTES_CACHE_KEY = 'nave6_lotes_activos_cache_v1';
