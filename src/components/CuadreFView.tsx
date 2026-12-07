@@ -27,6 +27,7 @@ import {
   CheckSquare,
   GitCompare,
   Filter,
+  Sparkles,
 } from 'lucide-react';
 
 // URL /exec de la implementación de Apps Script de 6.1 CUADRE F
@@ -61,6 +62,7 @@ const VISTAS_RESUMEN_F = [
 
 type VistaCuadreF =
   | 'DIAS_LINEAS'
+  | 'MODO_CUADRE'
   | 'VALIDACIÓN DE REPORTE SUPERVISOR'
   | 'RG/DIA'
   | 'RG'
@@ -253,6 +255,59 @@ interface ScreenshotItem {
   dataUrl: string;
 }
 
+interface ModoCuadreOccurrenceF {
+  day: DiaSemana;
+  line: LineaCuadreF;
+  rowNumber: number;
+  rowRef: CuadreFLineRow;
+  reportado: number;
+  capturado: number;
+  pide: number;
+  capturadoEn: string;
+  comentario: string;
+  estilo: string;
+  color: string;
+}
+
+interface ModoCuadreConsolidatedOrderF {
+  key: string;
+  module: LineaCuadreF;
+  orden: string;
+  estilo: string;
+  color: string;
+  primaryDay: DiaSemana | 'HOJA_SUPERVISOR';
+  reportedDays: DiaSemana[];
+  occurrences: ModoCuadreOccurrenceF[];
+  reportCount: number;
+  totalReportado: number;
+  totalCapturado: number;
+  maxPide: number;
+  supervisorPc: number;
+  supervisorEd: number;
+  faltaPorCapturar: number;
+  sourceType: 'CAPTURA' | 'SUPERVISOR' | 'AMBAS';
+  capturadoEnList: string[];
+  combinedComentarios: string;
+}
+
+interface ModoCuadreDayGroupF {
+  dayKey: DiaSemana | 'HOJA_SUPERVISOR';
+  dayLabel: string;
+  orders: ModoCuadreConsolidatedOrderF[];
+  totalReportado: number;
+  totalCapturado: number;
+  totalFalta: number;
+}
+
+interface ModoCuadreModuleGroupF {
+  module: LineaCuadreF;
+  dayGroups: ModoCuadreDayGroupF[];
+  totalOrders: number;
+  totalReportado: number;
+  totalCapturado: number;
+  totalFalta: number;
+}
+
 interface CuadreFViewProps {
   authenticatedUser?: string | null;
 }
@@ -426,6 +481,12 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   const [selectedDay, setSelectedDay] = useState<DiaSemana>('LUNES');
   const [selectedLine, setSelectedLine] = useState<LineaCuadreF>('CELDA 1');
   const [moduleSubMode, setModuleSubMode] = useState<SubModoModuloF>('CAPTURA');
+
+  // Filtros y estado del Modo Cuadre (Vista Clara tipo Google Sheets + Borde LED)
+  const [modoCuadreModuleFilter, setModoCuadreModuleFilter] = useState<'ALL' | LineaCuadreF>('ALL');
+  const [modoCuadreSearchTerm, setModoCuadreSearchTerm] = useState<string>('');
+  const [loadingAllSupervisors, setLoadingAllSupervisors] = useState<boolean>(false);
+  const [supervisorCacheVersion, setSupervisorCacheVersion] = useState<number>(0);
 
   // Filtros de Auditoría / Match
   const [matchFilter, setMatchFilter] = useState<MatchFilterState>('ALL');
@@ -761,6 +822,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             merged: res.merged || [],
           };
           supervisorCacheRef.current[cacheKey] = parsedData;
+          setSupervisorCacheVersion((v) => v + 1);
           setSupervisorSheet(parsedData);
 
           setFaltaAlmacenByLine((prev) => {
@@ -788,6 +850,50 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         if (!silent && !cached) setSupervisorSheet(null);
       } finally {
         setLoadingSupervisor(false);
+      }
+    },
+    []
+  );
+
+  // Carga todas las hojas de supervisor de todos los módulos para consolidar el Modo Cuadre
+  const loadAllSupervisorSheetsForCuadre = useCallback(
+    async (fileId: string, forceRefresh = false) => {
+      const representativeLines: LineaCuadreF[] = ['CELDA 1', 'C3', 'C4', 'P1', 'P2', 'H'];
+      setLoadingAllSupervisors(true);
+      try {
+        await Promise.all(
+          representativeLines.map(async (lineKey) => {
+            const tabName = SUPERVISOR_TAB_BY_LINE_F[lineKey];
+            const cacheKey = `${fileId || 'active'}_${tabName}`;
+            if (!forceRefresh && supervisorCacheRef.current[cacheKey]) return;
+
+            try {
+              const res = await callCuadreFGAS({
+                action: 'GET_SUPERVISOR_SHEET',
+                line: lineKey,
+                fileId,
+              });
+              if (res && res.success) {
+                supervisorCacheRef.current[cacheKey] = {
+                  sheetName: res.sheetName || tabName,
+                  faltaAlmacen: Number(res.faltaAlmacen) || 0,
+                  faltaAlmacenC1: Number(res.faltaAlmacenC1) || 0,
+                  faltaAlmacenC2: Number(res.faltaAlmacenC2) || 0,
+                  values: res.values || [],
+                  backgrounds: res.backgrounds || [],
+                  fontColors: res.fontColors || [],
+                  fontWeights: res.fontWeights || [],
+                  merged: res.merged || [],
+                };
+              }
+            } catch {
+              // Ignorar fallo individual de pestaña
+            }
+          })
+        );
+        setSupervisorCacheVersion((v) => v + 1);
+      } finally {
+        setLoadingAllSupervisors(false);
       }
     },
     []
@@ -825,10 +931,22 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     setConfirmClearAllArmed(false);
     if (activeView === 'DIAS_LINEAS') {
       loadWeekData(selectedFileId, false);
+    } else if (activeView === 'MODO_CUADRE') {
+      if (Object.keys(weekData).length === 0) {
+        loadWeekData(selectedFileId, false);
+      }
+      loadAllSupervisorSheetsForCuadre(selectedFileId, false);
     } else {
       loadSummaryTab(activeView, selectedFileId);
     }
-  }, [activeView, selectedFileId, loadWeekData, loadSummaryTab]);
+  }, [
+    activeView,
+    selectedFileId,
+    loadWeekData,
+    loadSummaryTab,
+    loadAllSupervisorSheetsForCuadre,
+    weekData,
+  ]);
 
   useEffect(() => {
     if (activeView === 'DIAS_LINEAS') {
@@ -846,6 +964,9 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       if (activeView === 'DIAS_LINEAS') {
         loadWeekData(selectedFileId, true);
         loadSupervisorSheet(selectedLine, selectedFileId, true);
+      } else if (activeView === 'MODO_CUADRE') {
+        loadWeekData(selectedFileId, true);
+        loadAllSupervisorSheetsForCuadre(selectedFileId, true);
       }
     }, 15000);
 
@@ -859,6 +980,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     draftCells,
     loadWeekData,
     loadSupervisorSheet,
+    loadAllSupervisorSheetsForCuadre,
   ]);
 
   useEffect(() => {
@@ -961,7 +1083,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       row: CuadreFLineRow,
       field: 'orden' | 'reportado' | 'rev' | 'fbRev' | 'falditas' | 'comentario',
       rawInputValue: string,
-      targetLine: LineaCuadreF = selectedLine
+      targetLine: LineaCuadreF = selectedLine,
+      targetDay: DiaSemana = selectedDay
     ) => {
       if (isReadOnlyBackup) return;
 
@@ -982,7 +1105,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       }
 
       setWeekData((prev) => {
-        const dayBlocks = prev[selectedDay] || {};
+        const dayBlocks = prev[targetDay] || {};
         const currentBlock = dayBlocks[targetLine];
         if (!currentBlock) return prev;
         const nextRows = currentBlock.rows.map((r) => {
@@ -1058,7 +1181,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
         return {
           ...prev,
-          [selectedDay]: {
+          [targetDay]: {
             ...dayBlocks,
             [targetLine]: {
               ...currentBlock,
@@ -1077,7 +1200,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       mutationQueueRef.current = mutationQueueRef.current.filter(
         (m) =>
           !(
-            m.day === selectedDay &&
+            m.day === targetDay &&
             m.line === targetLine &&
             m.rowNumber === row.rowNumber &&
             m.field === field
@@ -1085,7 +1208,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       );
       mutationQueueRef.current.push({
         fileId: selectedFileId,
-        day: selectedDay,
+        day: targetDay,
         line: targetLine,
         rowNumber: row.rowNumber,
         field,
@@ -1801,6 +1924,462 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       c2Orders: c2OrdersList,
     };
   }, [supervisorSheet, selectedLine, weekData, draftCells, faltaAlmacenByLine, getAlmacenKeyForLine]);
+
+  // =========================================================================
+  // CONSOLIDACIÓN SEMANAL PARA "MODO CUADRE" (UNIÓN DE CAPTURA + SUPERVISOR)
+  // =========================================================================
+  const modoCuadreData = useMemo(() => {
+    const orderMap = new Map<string, ModoCuadreConsolidatedOrderF>();
+
+    // 1. Recorrer los 6 días de la semana (LUNES a SABADO) en todos los módulos
+    for (const dayKey of DIAS_SEMANA) {
+      const dayBlocks = weekData[dayKey];
+      if (!dayBlocks) continue;
+
+      for (const lineKey of LINEAS_CUADRE_F) {
+        const blk = dayBlocks[lineKey];
+        if (!blk) continue;
+
+        for (const r of blk.rows) {
+          const ordenKey = `${dayKey}_${lineKey}_${r.rowNumber}_orden`;
+          const repKey = `${dayKey}_${lineKey}_${r.rowNumber}_reportado`;
+          const comKey = `${dayKey}_${lineKey}_${r.rowNumber}_comentario`;
+
+          const effOrden = (
+            draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
+          )
+            .trim()
+            .toUpperCase();
+          if (!effOrden) continue;
+
+          const effRep =
+            draftCells[repKey] !== undefined
+              ? parseFloat(draftCells[repKey]) || 0
+              : Number(r.reportado) || 0;
+          const effCap = Number(r.capturado) || 0;
+          const effPide = Number(r.pide) || 0;
+          const effCom =
+            draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
+
+          if (parsePriorWeekCaptureF(effCom).isPrior) continue;
+
+          const mapKey = `${lineKey}::${effOrden}`;
+          if (!orderMap.has(mapKey)) {
+            orderMap.set(mapKey, {
+              key: mapKey,
+              module: lineKey,
+              orden: effOrden,
+              estilo: (r.estilo || '').trim(),
+              color: (r.color || '').trim(),
+              primaryDay: dayKey,
+              reportedDays: [],
+              occurrences: [],
+              reportCount: 0,
+              totalReportado: 0,
+              totalCapturado: 0,
+              maxPide: 0,
+              supervisorPc: 0,
+              supervisorEd: 0,
+              faltaPorCapturar: 0,
+              sourceType: 'CAPTURA',
+              capturadoEnList: [],
+              combinedComentarios: '',
+            });
+          }
+
+          const entry = orderMap.get(mapKey)!;
+          if (!entry.estilo && r.estilo) entry.estilo = r.estilo.trim();
+          if (!entry.color && r.color) entry.color = r.color.trim();
+          if (!entry.reportedDays.includes(dayKey)) {
+            entry.reportedDays.push(dayKey);
+          }
+          if (effRep > 0 || entry.occurrences.length === 0) {
+            entry.reportCount += 1;
+          }
+          entry.totalReportado = roundCleanF(entry.totalReportado + effRep);
+          entry.totalCapturado = roundCleanF(entry.totalCapturado + effCap);
+          if (effPide > entry.maxPide) entry.maxPide = effPide;
+
+          const capEnClean = (r.capturadoEn || '').trim();
+          if (capEnClean && !entry.capturadoEnList.includes(capEnClean)) {
+            entry.capturadoEnList.push(capEnClean);
+          }
+
+          if (effCom.trim()) {
+            const parts = entry.combinedComentarios
+              ? entry.combinedComentarios.split(' | ')
+              : [];
+            if (!parts.includes(effCom.trim())) {
+              parts.push(effCom.trim());
+              entry.combinedComentarios = parts.join(' | ');
+            }
+          }
+
+          entry.occurrences.push({
+            day: dayKey,
+            line: lineKey,
+            rowNumber: r.rowNumber,
+            rowRef: r,
+            reportado: effRep,
+            capturado: effCap,
+            pide: effPide,
+            capturadoEn: capEnClean,
+            comentario: effCom,
+            estilo: (r.estilo || '').trim(),
+            color: (r.color || '').trim(),
+          });
+        }
+      }
+    }
+
+    // 2. Unir con las órdenes pendientes de la Hoja del Supervisor (tablas inferiores)
+    const mergeSupervisorOrder = (
+      targetLine: LineaCuadreF,
+      contratoRaw: string,
+      repSheetRaw: string,
+      edSheetRaw: string,
+      pcSheetRaw: string,
+      estiloRaw = '',
+      colorRaw = ''
+    ) => {
+      const ordenUp = contratoRaw.trim().toUpperCase();
+      if (!ordenUp || ordenUp === 'CONTRATO.') return;
+
+      const pcNum = parseFloat(String(pcSheetRaw || '').replace(/,/g, ''));
+      const edNum = parseFloat(String(edSheetRaw || '').replace(/,/g, '')) || 0;
+      const repSheetNum = parseFloat(String(repSheetRaw || '').replace(/,/g, '')) || 0;
+      const hasPendingPc = !Number.isNaN(pcNum) && pcNum > 0;
+
+      const mapKey = `${targetLine}::${ordenUp}`;
+      const existing = orderMap.get(mapKey);
+
+      if (existing) {
+        existing.sourceType = 'AMBAS';
+        if (!existing.estilo && estiloRaw) existing.estilo = estiloRaw.trim();
+        if (!existing.color && colorRaw) existing.color = colorRaw.trim();
+        if (hasPendingPc) existing.supervisorPc = roundCleanF(pcNum);
+        if (edNum > 0) existing.supervisorEd = roundCleanF(edNum);
+        if (existing.totalReportado === 0 && repSheetNum > 0) {
+          existing.totalReportado = roundCleanF(repSheetNum);
+        }
+      } else if (hasPendingPc) {
+        orderMap.set(mapKey, {
+          key: mapKey,
+          module: targetLine,
+          orden: ordenUp,
+          estilo: estiloRaw.trim(),
+          color: colorRaw.trim(),
+          primaryDay: 'HOJA_SUPERVISOR',
+          reportedDays: [],
+          occurrences: [],
+          reportCount: repSheetNum > 0 ? 1 : 0,
+          totalReportado: roundCleanF(repSheetNum),
+          totalCapturado: 0,
+          maxPide: roundCleanF(repSheetNum + pcNum + edNum),
+          supervisorPc: roundCleanF(pcNum),
+          supervisorEd: roundCleanF(edNum),
+          faltaPorCapturar: roundCleanF(pcNum),
+          sourceType: 'SUPERVISOR',
+          capturadoEnList: [],
+          combinedComentarios: '',
+        });
+      }
+    };
+
+    const prefix = `${selectedFileId || 'active'}_`;
+    const c1c2Sheet = supervisorCacheRef.current[`${prefix}C1 y C2`];
+    if (c1c2Sheet && Array.isArray(c1c2Sheet.values)) {
+      const vals = c1c2Sheet.values;
+      for (let r = 19; r < vals.length; r++) {
+        const row = vals[r] || [];
+        if (row[1]) {
+          mergeSupervisorOrder('CELDA 1', row[1], row[2] || '', row[3] || '', row[4] || '');
+        }
+        if (row[7]) {
+          mergeSupervisorOrder('CELDA 2', row[7], row[8] || '', row[9] || '', row[10] || '');
+        }
+      }
+    }
+
+    (['C3', 'C4', 'P1', 'P2', 'H'] as LineaCuadreF[]).forEach((lineKey) => {
+      const supData = supervisorCacheRef.current[`${prefix}${lineKey}`];
+      if (!supData || !Array.isArray(supData.values)) return;
+      const vals = supData.values;
+      for (let r = 16; r < vals.length; r++) {
+        const row = vals[r] || [];
+        const contrato = (row[6] || row[1] || '').trim();
+        if (!contrato) continue;
+        mergeSupervisorOrder(
+          lineKey,
+          contrato,
+          row[7] || '',
+          row[8] || '',
+          row[9] || '',
+          row[3] || '',
+          row[4] || ''
+        );
+      }
+    });
+
+    // 3. Filtrar exclusivamente las órdenes que aún faltan por capturar
+    const pendingOrders: ModoCuadreConsolidatedOrderF[] = [];
+    orderMap.forEach((entry) => {
+      const gapFromCapture = roundCleanF(entry.totalReportado - entry.totalCapturado);
+      const hasUnmatchedCapture =
+        entry.occurrences.length > 0 &&
+        entry.totalCapturado === 0 &&
+        entry.capturadoEnList.length === 0;
+      const hasPendingSupervisor = entry.supervisorPc > 0;
+
+      if (gapFromCapture > 0 || hasUnmatchedCapture || hasPendingSupervisor) {
+        entry.faltaPorCapturar =
+          gapFromCapture > 0
+            ? gapFromCapture
+            : entry.supervisorPc > 0
+            ? entry.supervisorPc
+            : entry.totalReportado;
+        pendingOrders.push(entry);
+      }
+    });
+
+    // 4. Agrupar por Módulo (Nivel 1) y dividir por Día Reportado (Nivel 2)
+    const moduleGroups: ModoCuadreModuleGroupF[] = [];
+    let grandTotalOrders = 0;
+    let grandTotalReportado = 0;
+    let grandTotalCapturado = 0;
+    let grandTotalFalta = 0;
+
+    for (const lineKey of LINEAS_CUADRE_F) {
+      const modOrders = pendingOrders.filter((o) => o.module === lineKey);
+      if (modOrders.length === 0) continue;
+
+      const dayOrderKeys: (DiaSemana | 'HOJA_SUPERVISOR')[] = [
+        ...DIAS_SEMANA,
+        'HOJA_SUPERVISOR',
+      ];
+      const dayGroups: ModoCuadreDayGroupF[] = [];
+
+      for (const dKey of dayOrderKeys) {
+        const dOrders = modOrders
+          .filter((o) => o.primaryDay === dKey)
+          .sort((a, b) => a.orden.localeCompare(b.orden));
+        if (dOrders.length === 0) continue;
+
+        const dRep = roundCleanF(dOrders.reduce((acc, o) => acc + o.totalReportado, 0));
+        const dCap = roundCleanF(dOrders.reduce((acc, o) => acc + o.totalCapturado, 0));
+        const dFalta = roundCleanF(dOrders.reduce((acc, o) => acc + o.faltaPorCapturar, 0));
+
+        dayGroups.push({
+          dayKey: dKey,
+          dayLabel:
+            dKey === 'HOJA_SUPERVISOR'
+              ? 'PENDIENTES EN HOJA DEL SUPERVISOR (SIN DÍA EN CAPTURA)'
+              : `REPORTADO EL ${dKey}`,
+          orders: dOrders,
+          totalReportado: dRep,
+          totalCapturado: dCap,
+          totalFalta: dFalta,
+        });
+      }
+
+      const modRep = roundCleanF(modOrders.reduce((acc, o) => acc + o.totalReportado, 0));
+      const modCap = roundCleanF(modOrders.reduce((acc, o) => acc + o.totalCapturado, 0));
+      const modFalta = roundCleanF(modOrders.reduce((acc, o) => acc + o.faltaPorCapturar, 0));
+
+      grandTotalOrders += modOrders.length;
+      grandTotalReportado = roundCleanF(grandTotalReportado + modRep);
+      grandTotalCapturado = roundCleanF(grandTotalCapturado + modCap);
+      grandTotalFalta = roundCleanF(grandTotalFalta + modFalta);
+
+      moduleGroups.push({
+        module: lineKey,
+        dayGroups,
+        totalOrders: modOrders.length,
+        totalReportado: modRep,
+        totalCapturado: modCap,
+        totalFalta: modFalta,
+      });
+    }
+
+    return {
+      moduleGroups,
+      grandTotalOrders,
+      grandTotalReportado,
+      grandTotalCapturado,
+      grandTotalFalta,
+    };
+  }, [weekData, draftCells, selectedFileId, supervisorCacheVersion]);
+
+  const filteredModoCuadreModules = useMemo(() => {
+    const q = modoCuadreSearchTerm.trim().toLowerCase();
+    return modoCuadreData.moduleGroups
+      .filter((mg) => modoCuadreModuleFilter === 'ALL' || mg.module === modoCuadreModuleFilter)
+      .map((mg) => {
+        if (!q) return mg;
+        const filteredDays = mg.dayGroups
+          .map((dg) => ({
+            ...dg,
+            orders: dg.orders.filter(
+              (o) =>
+                o.orden.toLowerCase().includes(q) ||
+                o.estilo.toLowerCase().includes(q) ||
+                o.color.toLowerCase().includes(q) ||
+                o.combinedComentarios.toLowerCase().includes(q) ||
+                o.reportedDays.some((d) => d.toLowerCase().includes(q))
+            ),
+          }))
+          .filter((dg) => dg.orders.length > 0);
+
+        return {
+          ...mg,
+          dayGroups: filteredDays,
+          totalOrders: filteredDays.reduce((acc, d) => acc + d.orders.length, 0),
+          totalReportado: roundCleanF(
+            filteredDays.reduce(
+              (acc, d) => acc + d.orders.reduce((s, o) => s + o.totalReportado, 0),
+              0
+            )
+          ),
+          totalCapturado: roundCleanF(
+            filteredDays.reduce(
+              (acc, d) => acc + d.orders.reduce((s, o) => s + o.totalCapturado, 0),
+              0
+            )
+          ),
+          totalFalta: roundCleanF(
+            filteredDays.reduce(
+              (acc, d) => acc + d.orders.reduce((s, o) => s + o.faltaPorCapturar, 0),
+              0
+            )
+          ),
+        };
+      })
+      .filter((mg) => mg.dayGroups.length > 0);
+  }, [modoCuadreData, modoCuadreModuleFilter, modoCuadreSearchTerm]);
+
+  const executeNativePrintModoCuadre = () => {
+    if (filteredModoCuadreModules.length === 0) return;
+
+    const nowFormatted = new Date().toLocaleString('es-DO', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    const modulesHtml = filteredModoCuadreModules
+      .map((mg) => {
+        const daySectionsHtml = mg.dayGroups
+          .map((dg) => {
+            const rowsHtml = dg.orders
+              .map(
+                (o, idx) => `<tr>
+                  <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:700;">${idx + 1}</td>
+                  <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:900;">${escapeHtmlF(
+                    o.orden
+                  )}${o.reportCount > 1 ? ` (x${o.reportCount})` : ''}</td>
+                  <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;">${escapeHtmlF(
+                    o.estilo || '—'
+                  )}</td>
+                  <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;">${escapeHtmlF(
+                    o.color || '—'
+                  )}</td>
+                  <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:right;font-weight:800;">${
+                    o.totalReportado
+                  }</td>
+                  <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:right;">${
+                    o.totalCapturado
+                  }</td>
+                  <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:right;font-weight:900;background:#fee2e2;color:#991b1b;">${
+                    o.faltaPorCapturar
+                  }</td>
+                  <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-size:9px;">${escapeHtmlF(
+                    o.reportedDays.join(', ') || 'HOJA SUP.'
+                  )}</td>
+                  <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:left;font-size:9.5px;">${escapeHtmlF(
+                    o.combinedComentarios
+                  )}</td>
+                </tr>`
+              )
+              .join('');
+
+            return `<tr>
+              <td colspan="9" style="background:#e2e8f0;color:#0f172a;font-weight:900;padding:5px 8px;border:1px solid #64748b;text-align:left;font-size:10px;">
+                📅 ${escapeHtmlF(dg.dayLabel)} — ${dg.orders.length} orden(es) | Reportado: ${
+              dg.totalReportado
+            } | Falta: ${dg.totalFalta}
+              </td>
+            </tr>${rowsHtml}`;
+          })
+          .join('');
+
+        return `<div style="margin-bottom:14px;page-break-inside:avoid;">
+          <div style="background:#0f172a;color:#fff;padding:5px 8px;font-weight:900;font-size:11px;display:flex;justify-content:space-between;">
+            <span>MÓDULO: ${escapeHtmlF(mg.module)}</span>
+            <span>Órdenes: ${mg.totalOrders} | Total Reportado: ${mg.totalReportado} | Capturado: ${
+          mg.totalCapturado
+        } | Falta: ${mg.totalFalta}</span>
+          </div>
+          <table style="width:100%;border-collapse:collapse;font-size:10px;">
+            <thead>
+              <tr style="background:#f1f5f9;">
+                <th style="border:1px solid #94a3b8;padding:4px;">#</th>
+                <th style="border:1px solid #94a3b8;padding:4px;">ORDEN / CONTRATO</th>
+                <th style="border:1px solid #94a3b8;padding:4px;">ESTILO</th>
+                <th style="border:1px solid #94a3b8;padding:4px;">COLOR</th>
+                <th style="border:1px solid #94a3b8;padding:4px;">TOTAL REPORTADO</th>
+                <th style="border:1px solid #94a3b8;padding:4px;">CAPTURADO</th>
+                <th style="border:1px solid #94a3b8;padding:4px;">FALTA</th>
+                <th style="border:1px solid #94a3b8;padding:4px;">DÍAS REPORTADOS</th>
+                <th style="border:1px solid #94a3b8;padding:4px;">COMENTARIO / SEGUIMIENTO</th>
+              </tr>
+            </thead>
+            <tbody>${daySectionsHtml}</tbody>
+          </table>
+        </div>`;
+      })
+      .join('');
+
+    const printWin = window.open('', '_blank', 'width=1200,height=850');
+    if (!printWin) return;
+
+    printWin.document.open();
+    printWin.document.write(`<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <title>Modo Cuadre Semanal - Cuadre F (6.1)</title>
+  <style>
+    @page { size: landscape; margin: 9mm; }
+    body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; padding: 10px; background: #fff; }
+  </style>
+</head>
+<body>
+  <div style="display:flex;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:6px;margin-bottom:10px;">
+    <div>
+      <div style="font-size:15px;font-weight:900;">BOOMBAH WORKSPACE • MODO CUADRE SEMANAL (CUADRE F 6.1)</div>
+      <div style="font-size:10px;color:#475569;">Impreso por: ${escapeHtmlF(
+        authenticatedUser || 'OPERADOR'
+      )} • ${escapeHtmlF(nowFormatted)} • Órdenes faltantes por capturar (Lunes a Sábado)</div>
+    </div>
+    <div style="font-size:10px;font-weight:800;text-align:right;">
+      <div>Archivo: ${escapeHtmlF(activeFileName)}</div>
+      <div>Total Órdenes: ${modoCuadreData.grandTotalOrders} • Total Falta: ${
+      modoCuadreData.grandTotalFalta
+    }</div>
+    </div>
+  </div>
+  ${modulesHtml}
+  <script>
+    window.onload = function() {
+      setTimeout(function() { window.focus(); window.print(); }, 250);
+    };
+  </script>
+</body>
+</html>`);
+    printWin.document.close();
+  };
 
   // =========================================================================
   // PARSEO DINÁMICO DE AUDITORÍA / MATCH (CAPTURADO EN NEWSOFT VS REPORTADO)
@@ -2998,6 +3577,32 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
   return (
     <div className="space-y-4 pb-12">
+      <style>{`
+        @keyframes cuadreLedFrameCycle {
+          0%, 100% {
+            border-color: #ef4444;
+            box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.35), 0 0 28px rgba(239, 68, 68, 0.55);
+          }
+          25% {
+            border-color: #22c55e;
+            box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.35), 0 0 28px rgba(34, 197, 94, 0.55);
+          }
+          50% {
+            border-color: #eab308;
+            box-shadow: 0 0 0 3px rgba(234, 179, 8, 0.35), 0 0 28px rgba(234, 179, 8, 0.55);
+          }
+          75% {
+            border-color: #f97316;
+            box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.35), 0 0 28px rgba(249, 115, 22, 0.55);
+          }
+        }
+        .cuadre-led-frame {
+          border-width: 4px;
+          border-style: solid;
+          animation: cuadreLedFrameCycle 4.8s linear infinite;
+        }
+      `}</style>
+
       {/* Encabezado Principal + Herramientas de Control de Producción */}
       <div className="bg-[#12161f] border border-white/10 rounded-2xl p-4 shadow-lg space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -3059,6 +3664,9 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                 if (activeView === 'DIAS_LINEAS') {
                   loadWeekData(selectedFileId, false);
                   loadSupervisorSheet(selectedLine, selectedFileId, false);
+                } else if (activeView === 'MODO_CUADRE') {
+                  loadWeekData(selectedFileId, false);
+                  loadAllSupervisorSheetsForCuadre(selectedFileId, true);
                 } else {
                   loadSummaryTab(activeView, selectedFileId);
                 }
@@ -3067,7 +3675,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${
-                  loadingDay || loadingSummary || loadingSupervisor
+                  loadingDay || loadingSummary || loadingSupervisor || loadingAllSupervisors
                     ? 'animate-spin text-[#00f2fe]'
                     : ''
                 }`}
@@ -3147,7 +3755,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         </div>
       )}
 
-      {/* Selector de Módulo / Pestaña Principal del Libro */}
+      {/* Selector de Módulo / Pestaña Principal del Libro + Botón Modo Cuadre */}
       <div className="flex flex-wrap items-center gap-1.5 bg-[#12161f] p-2 rounded-2xl border border-white/10">
         <button
           type="button"
@@ -3160,6 +3768,32 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         >
           <Calendar className="w-3.5 h-3.5" />
           <span>Captura Diaria (7 Módulos)</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            setActiveView((prev) => (prev === 'MODO_CUADRE' ? 'DIAS_LINEAS' : 'MODO_CUADRE'))
+          }
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wide transition-all cursor-pointer ${
+            activeView === 'MODO_CUADRE'
+              ? 'bg-white text-slate-950 border-2 border-emerald-500 shadow-[0_0_18px_rgba(34,197,94,0.45)]'
+              : 'bg-gradient-to-r from-rose-500/20 via-amber-500/20 to-emerald-500/20 text-white border border-amber-400/50 hover:border-white'
+          }`}
+        >
+          <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+          <span>Modo Cuadre</span>
+          {modoCuadreData.grandTotalOrders > 0 && (
+            <span
+              className={`px-2 py-0.5 rounded-full font-mono text-[10px] font-black ${
+                activeView === 'MODO_CUADRE'
+                  ? 'bg-rose-600 text-white'
+                  : 'bg-rose-500 text-white'
+              }`}
+            >
+              {modoCuadreData.grandTotalOrders}
+            </span>
+          )}
         </button>
 
         {VISTAS_RESUMEN_F.map((vista) => (
@@ -3178,6 +3812,561 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           </button>
         ))}
       </div>
+
+      {/* VISTA ESPECIAL: MODO CUADRE (MODO CLARO GOOGLE SHEETS + BORDE LED ANIMADO) */}
+      {activeView === 'MODO_CUADRE' && (
+        <div className="cuadre-led-frame rounded-2xl bg-white text-slate-950 p-4 md:p-6 space-y-5 transition-all">
+          {/* Encabezado Modo Cuadre estilo Google Sheets */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-slate-300 pb-4">
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 rounded-xl bg-emerald-600 text-white shadow-sm">
+                <FileSpreadsheet className="w-6 h-6" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-lg font-black uppercase tracking-tight text-slate-950">
+                    MODO CUADRE SEMANAL • SEGUIMIENTO DE ÓRDENES FALTANTES
+                  </h2>
+                  <span className="px-2.5 py-0.5 rounded-full bg-slate-900 text-white font-mono text-[11px] font-black">
+                    LUNES A SÁBADO
+                  </span>
+                  {(loadingDay || loadingAllSupervisors) && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-400 text-[11px] font-bold">
+                      <RefreshCw className="w-3 h-3 animate-spin" />
+                      Sincronizando módulos...
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-700 font-medium mt-0.5">
+                  Unión automática de Captura Diaria y Hoja del Supervisor • Agrupado por{' '}
+                  <strong className="text-slate-950">Módulo</strong> y dividido por{' '}
+                  <strong className="text-slate-950">Día Reportado</strong> • Edición sincronizada en
+                  vivo
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  loadWeekData(selectedFileId, false);
+                  loadAllSupervisorSheetsForCuadre(selectedFileId, true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 border border-slate-300 font-black text-xs transition-all cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${
+                    loadingDay || loadingAllSupervisors ? 'animate-spin text-emerald-700' : ''
+                  }`}
+                />
+                <span>Sincronizar Todo</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={executeNativePrintModoCuadre}
+                disabled={filteredModoCuadreModules.length === 0}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-xs transition-all cursor-pointer disabled:opacity-40"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Imprimir Modo Cuadre</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveView('DIAS_LINEAS')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-black text-xs transition-all cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Salir de Modo Cuadre</span>
+              </button>
+            </div>
+          </div>
+
+          {/* KPIs Resumen Semanal en Alto Contraste */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="rounded-xl border border-slate-300 bg-slate-50 p-3.5">
+              <div className="text-[11px] font-black uppercase text-slate-600">
+                Órdenes Faltantes (Semana)
+              </div>
+              <div className="text-2xl font-black font-mono text-slate-950 mt-1">
+                {modoCuadreData.grandTotalOrders.toLocaleString()}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-300 bg-slate-50 p-3.5">
+              <div className="text-[11px] font-black uppercase text-slate-600">
+                Total Reportado Acumulado
+              </div>
+              <div className="text-2xl font-black font-mono text-blue-800 mt-1">
+                {modoCuadreData.grandTotalReportado.toLocaleString()}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-300 bg-slate-50 p-3.5">
+              <div className="text-[11px] font-black uppercase text-slate-600">
+                Ya Capturado en estas Órdenes
+              </div>
+              <div className="text-2xl font-black font-mono text-emerald-800 mt-1">
+                {modoCuadreData.grandTotalCapturado.toLocaleString()}
+              </div>
+            </div>
+            <div className="rounded-xl border border-rose-300 bg-rose-50 p-3.5">
+              <div className="text-[11px] font-black uppercase text-rose-800">
+                Total Piezas Faltantes por Capturar
+              </div>
+              <div className="text-2xl font-black font-mono text-rose-700 mt-1">
+                {modoCuadreData.grandTotalFalta.toLocaleString()}
+              </div>
+            </div>
+          </div>
+
+          {/* Filtros por Módulo + Buscador Rápido */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-100 p-3 rounded-xl border border-slate-300">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-black uppercase text-slate-700 mr-1">
+                Módulo:
+              </span>
+              <button
+                type="button"
+                onClick={() => setModoCuadreModuleFilter('ALL')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-black border transition-all cursor-pointer ${
+                  modoCuadreModuleFilter === 'ALL'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-200'
+                }`}
+              >
+                Todos ({modoCuadreData.grandTotalOrders})
+              </button>
+              {LINEAS_CUADRE_F.map((modKey) => {
+                const mg = modoCuadreData.moduleGroups.find((m) => m.module === modKey);
+                const count = mg ? mg.totalOrders : 0;
+                return (
+                  <button
+                    key={modKey}
+                    type="button"
+                    onClick={() => setModoCuadreModuleFilter(modKey)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-black border transition-all cursor-pointer flex items-center gap-1.5 ${
+                      modoCuadreModuleFilter === modKey
+                        ? 'bg-emerald-700 text-white border-emerald-800'
+                        : 'bg-white text-slate-900 border-slate-300 hover:bg-slate-200'
+                    }`}
+                  >
+                    <span>{modKey}</span>
+                    <span
+                      className={`px-1.5 py-0.2 rounded font-mono text-[10px] ${
+                        modoCuadreModuleFilter === modKey
+                          ? 'bg-white text-emerald-900'
+                          : count > 0
+                          ? 'bg-rose-100 text-rose-800'
+                          : 'bg-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Buscar orden, estilo, día o nota..."
+                value={modoCuadreSearchTerm}
+                onChange={(e) => setModoCuadreSearchTerm(e.target.value)}
+                className="pl-8 pr-7 py-1.5 rounded-lg bg-white border border-slate-400 focus:border-emerald-700 text-xs font-bold text-slate-950 placeholder-slate-500 outline-none w-64"
+              />
+              {modoCuadreSearchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setModoCuadreSearchTerm('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-950 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Tablas tipo Google Sheets Organizadas por Módulo y Divididas por Día Reportado */}
+          {filteredModoCuadreModules.length === 0 ? (
+            <div className="py-16 text-center rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 space-y-1">
+              <CheckCircle2 className="w-9 h-9 text-emerald-600 mx-auto" />
+              <div className="text-sm font-black text-slate-900">
+                ¡Todo cuadrado o sin órdenes pendientes con el filtro actual!
+              </div>
+              <p className="text-xs text-slate-600">
+                No hay órdenes faltantes por capturar en este criterio.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-6">
+              {filteredModoCuadreModules.map((mg) => (
+                <div
+                  key={mg.module}
+                  className="rounded-xl border-2 border-slate-400 overflow-hidden shadow-sm bg-white"
+                >
+                  {/* Barra de Encabezado del Módulo */}
+                  <div className="bg-slate-900 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <span className="px-3 py-1 rounded-md bg-emerald-500 text-slate-950 font-black text-xs uppercase tracking-wider">
+                        MÓDULO: {mg.module}
+                      </span>
+                      <span className="text-xs font-bold text-slate-200">
+                        {mg.totalOrders} orden(es) faltante(s) en la semana
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3 font-mono text-xs">
+                      <span>
+                        Reportado: <strong className="text-sky-300">{mg.totalReportado}</strong>
+                      </span>
+                      <span>
+                        Capturado: <strong className="text-emerald-300">{mg.totalCapturado}</strong>
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded bg-rose-600 text-white font-black">
+                        Falta: {mg.totalFalta}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedLine(mg.module);
+                          setActiveView('DIAS_LINEAS');
+                        }}
+                        className="px-2.5 py-1 rounded bg-white/15 hover:bg-white/25 text-white font-sans font-bold text-[11px] cursor-pointer"
+                      >
+                        Ir a {mg.module} →
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Tabla Cuadrícula Estilo Google Sheets */}
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs border-collapse font-mono">
+                      <thead>
+                        <tr className="bg-slate-200 text-slate-900 border-b-2 border-slate-400 font-sans font-black uppercase text-[10px]">
+                          <th className="py-2.5 px-2.5 border-r border-slate-300 text-center w-10">
+                            #
+                          </th>
+                          <th className="py-2.5 px-3 border-r border-slate-300">
+                            Orden / Contrato
+                          </th>
+                          <th className="py-2.5 px-2.5 border-r border-slate-300 text-center">
+                            Origen
+                          </th>
+                          <th className="py-2.5 px-3 border-r border-slate-300">Estilo</th>
+                          <th className="py-2.5 px-2.5 border-r border-slate-300">Color</th>
+                          <th className="py-2.5 px-3 border-r border-slate-300 text-right bg-blue-100/80 text-blue-950">
+                            Total Reportado (Editable)
+                          </th>
+                          <th className="py-2.5 px-3 border-r border-slate-300 text-right">
+                            Capturado
+                          </th>
+                          <th className="py-2.5 px-3 border-r border-slate-300 text-right bg-rose-100/80 text-rose-950">
+                            Falta por Capturar
+                          </th>
+                          <th className="py-2.5 px-3 border-r border-slate-300">
+                            Días Reportados / Fila
+                          </th>
+                          <th className="py-2.5 px-3">Comentario / Seguimiento (Editable)</th>
+                        </tr>
+                      </thead>
+
+                      <tbody>
+                        {mg.dayGroups.map((dg) => (
+                          <React.Fragment key={dg.dayKey}>
+                            {/* División por Día Reportado */}
+                            <tr className="bg-amber-100 border-y-2 border-amber-400">
+                              <td colSpan={10} className="py-2 px-3.5 font-sans">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2">
+                                    <Calendar className="w-3.5 h-3.5 text-amber-800" />
+                                    <span className="font-black text-xs uppercase text-slate-950 tracking-wide">
+                                      {dg.dayLabel}
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded bg-slate-900 text-white font-mono text-[10px] font-black">
+                                      {dg.orders.length} orden(es)
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-3 font-mono text-[11px] font-black text-slate-900">
+                                    <span>Reportado Día: {dg.totalReportado}</span>
+                                    <span className="text-rose-800">
+                                      Falta Día: {dg.totalFalta}
+                                    </span>
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+
+                            {/* Filas de Órdenes Faltantes de ese Día */}
+                            {dg.orders.map((orderItem, idx) => {
+                              const primaryOcc = orderItem.occurrences[0];
+                              const hasSingleOcc = orderItem.occurrences.length === 1;
+
+                              const singleRepKey = primaryOcc
+                                ? `${primaryOcc.day}_${primaryOcc.line}_${primaryOcc.rowNumber}_reportado`
+                                : '';
+                              const singleComKey = primaryOcc
+                                ? `${primaryOcc.day}_${primaryOcc.line}_${primaryOcc.rowNumber}_comentario`
+                                : '';
+
+                              const singleRepVal =
+                                primaryOcc && draftCells[singleRepKey] !== undefined
+                                  ? draftCells[singleRepKey]
+                                  : primaryOcc
+                                  ? String(primaryOcc.reportado)
+                                  : String(orderItem.totalReportado);
+
+                              const singleComVal =
+                                primaryOcc && draftCells[singleComKey] !== undefined
+                                  ? draftCells[singleComKey]
+                                  : primaryOcc
+                                  ? primaryOcc.comentario
+                                  : orderItem.combinedComentarios;
+
+                              return (
+                                <tr
+                                  key={orderItem.key}
+                                  className="border-b border-slate-300 hover:bg-emerald-50/70 transition-colors bg-white text-slate-950"
+                                >
+                                  <td className="py-2 px-2.5 border-r border-slate-300 text-center font-bold text-slate-600">
+                                    {idx + 1}
+                                  </td>
+
+                                  <td className="py-2 px-3 border-r border-slate-300">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-black text-sm text-slate-950">
+                                        {orderItem.orden}
+                                      </span>
+                                      {orderItem.reportCount > 1 && (
+                                        <span
+                                          title={`Reportado ${orderItem.reportCount} veces en la semana — Suma total: ${orderItem.totalReportado}`}
+                                          className="px-1.5 py-0.5 rounded bg-blue-700 text-white font-sans font-black text-[10px]"
+                                        >
+                                          x{orderItem.reportCount} SUMA
+                                        </span>
+                                      )}
+                                    </div>
+                                  </td>
+
+                                  <td className="py-2 px-2.5 border-r border-slate-300 text-center font-sans">
+                                    {orderItem.sourceType === 'AMBAS' ? (
+                                      <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-950 border border-emerald-400 font-black text-[10px]">
+                                        Captura + Sup.
+                                      </span>
+                                    ) : orderItem.sourceType === 'SUPERVISOR' ? (
+                                      <span className="px-2 py-0.5 rounded bg-purple-100 text-purple-950 border border-purple-400 font-black text-[10px]">
+                                        Hoja Sup.
+                                      </span>
+                                    ) : (
+                                      <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-900 border border-slate-300 font-bold text-[10px]">
+                                        Captura
+                                      </span>
+                                    )}
+                                  </td>
+
+                                  <td className="py-2 px-3 border-r border-slate-300 font-bold text-slate-900">
+                                    {orderItem.estilo || '—'}
+                                  </td>
+
+                                  <td className="py-2 px-2.5 border-r border-slate-300 text-slate-800 font-semibold">
+                                    {orderItem.color || '—'}
+                                  </td>
+
+                                  {/* Columna Total Reportado (Editable y Sincronizada) */}
+                                  <td className="py-2 px-3 border-r border-slate-300 text-right bg-blue-50/60">
+                                    {hasSingleOcc && primaryOcc && !isReadOnlyBackup ? (
+                                      <input
+                                        type="number"
+                                        value={singleRepVal}
+                                        onChange={(e) =>
+                                          setDraftCells((prev) => ({
+                                            ...prev,
+                                            [singleRepKey]: e.target.value,
+                                          }))
+                                        }
+                                        onBlur={(e) => {
+                                          const val = e.target.value;
+                                          setDraftCells((prev) => {
+                                            const next = { ...prev };
+                                            delete next[singleRepKey];
+                                            return next;
+                                          });
+                                          commitCellChange(
+                                            primaryOcc.rowRef,
+                                            'reportado',
+                                            val,
+                                            primaryOcc.line,
+                                            primaryOcc.day
+                                          );
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') {
+                                            (e.target as HTMLInputElement).blur();
+                                          }
+                                        }}
+                                        className="w-20 px-2 py-1 text-right rounded border border-blue-400 focus:border-blue-700 bg-white text-blue-950 font-black outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                      />
+                                    ) : orderItem.occurrences.length > 1 ? (
+                                      <div className="space-y-1">
+                                        <div className="font-black text-sm text-blue-900">
+                                          {orderItem.totalReportado.toLocaleString()}
+                                        </div>
+                                        {!isReadOnlyBackup && (
+                                          <div className="flex flex-col items-end gap-1">
+                                            {orderItem.occurrences.map((occ) => {
+                                              const occRepKey = `${occ.day}_${occ.line}_${occ.rowNumber}_reportado`;
+                                              const occVal =
+                                                draftCells[occRepKey] !== undefined
+                                                  ? draftCells[occRepKey]
+                                                  : String(occ.reportado);
+                                              return (
+                                                <div
+                                                  key={occRepKey}
+                                                  className="inline-flex items-center gap-1 text-[10px]"
+                                                >
+                                                  <span className="text-slate-600 font-bold">
+                                                    {occ.day.slice(0, 3)} #{occ.rowNumber}:
+                                                  </span>
+                                                  <input
+                                                    type="number"
+                                                    value={occVal}
+                                                    onChange={(e) =>
+                                                      setDraftCells((prev) => ({
+                                                        ...prev,
+                                                        [occRepKey]: e.target.value,
+                                                      }))
+                                                    }
+                                                    onBlur={(e) => {
+                                                      const val = e.target.value;
+                                                      setDraftCells((prev) => {
+                                                        const next = { ...prev };
+                                                        delete next[occRepKey];
+                                                        return next;
+                                                      });
+                                                      commitCellChange(
+                                                        occ.rowRef,
+                                                        'reportado',
+                                                        val,
+                                                        occ.line,
+                                                        occ.day
+                                                      );
+                                                    }}
+                                                    onKeyDown={(e) => {
+                                                      if (e.key === 'Enter') {
+                                                        (e.target as HTMLInputElement).blur();
+                                                      }
+                                                    }}
+                                                    className="w-14 px-1.5 py-0.5 text-right rounded border border-slate-400 bg-white text-slate-950 font-black outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                                  />
+                                                </div>
+                                              );
+                                            })}
+                                          </div>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <span className="font-black text-blue-950">
+                                        {orderItem.totalReportado.toLocaleString()}
+                                      </span>
+                                    )}
+                                  </td>
+
+                                  <td className="py-2 px-3 border-r border-slate-300 text-right font-bold text-emerald-800">
+                                    {orderItem.totalCapturado.toLocaleString()}
+                                  </td>
+
+                                  <td className="py-2 px-3 border-r border-slate-300 text-right bg-rose-50/70">
+                                    <span className="inline-block px-2 py-0.5 rounded bg-rose-600 text-white font-black">
+                                      {orderItem.faltaPorCapturar.toLocaleString()}
+                                    </span>
+                                  </td>
+
+                                  {/* Días Reportados + Acceso rápido a la fila */}
+                                  <td className="py-2 px-3 border-r border-slate-300 font-sans">
+                                    {orderItem.occurrences.length > 0 ? (
+                                      <div className="flex flex-wrap items-center gap-1">
+                                        {orderItem.occurrences.map((occ) => (
+                                          <button
+                                            key={`${occ.day}_${occ.rowNumber}`}
+                                            type="button"
+                                            onClick={() => {
+                                              setSelectedDay(occ.day);
+                                              setSelectedLine(occ.line);
+                                              setModuleSubMode('CAPTURA');
+                                              setActiveView('DIAS_LINEAS');
+                                            }}
+                                            title={`Ir a ${occ.day} • ${occ.line} Fila #${occ.rowNumber}`}
+                                            className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-900 text-slate-900 hover:text-white border border-slate-300 font-mono font-bold text-[10px] transition-colors cursor-pointer"
+                                          >
+                                            {occ.day.slice(0, 3)} #{occ.rowNumber} ({occ.reportado})
+                                          </button>
+                                        ))}
+                                      </div>
+                                    ) : (
+                                      <span className="text-[11px] font-bold text-purple-900">
+                                        Hoja {SUPERVISOR_TAB_BY_LINE_F[orderItem.module]} (PC:{' '}
+                                        {orderItem.supervisorPc})
+                                      </span>
+                                    )}
+                                  </td>
+
+                                  {/* Comentario / Seguimiento (Editable y Sincronizado) */}
+                                  <td className="py-2 px-3 font-sans">
+                                    {primaryOcc && !isReadOnlyBackup ? (
+                                      <input
+                                        type="text"
+                                        value={singleComVal}
+                                        placeholder="Escribir nota de seguimiento..."
+                                        onChange={(e) =>
+                                          setDraftCells((prev) => ({
+                                            ...prev,
+                                            [singleComKey]: e.target.value,
+                                          }))
+                                        }
+                                        onBlur={(e) => {
+                                          const val = e.target.value;
+                                          setDraftCells((prev) => {
+                                            const next = { ...prev };
+                                            delete next[singleComKey];
+                                            return next;
+                                          });
+                                          commitCellChange(
+                                            primaryOcc.rowRef,
+                                            'comentario',
+                                            val,
+                                            primaryOcc.line,
+                                            primaryOcc.day
+                                          );
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') {
+                                            (e.target as HTMLInputElement).blur();
+                                          }
+                                        }}
+                                        className="w-full min-w-[180px] px-2.5 py-1 rounded border border-slate-400 focus:border-emerald-700 bg-white text-slate-950 font-semibold text-xs placeholder-slate-400 outline-none"
+                                      />
+                                    ) : (
+                                      <span className="text-xs text-slate-800 font-semibold">
+                                        {orderItem.combinedComentarios || '—'}
+                                      </span>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </React.Fragment>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* VISTA 1: CAPTURA DIARIA POR DÍA Y LÍNEA */}
       {activeView === 'DIAS_LINEAS' && (
@@ -5048,7 +6237,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       )}
 
       {/* VISTA 2: PESTAÑAS DE RESUMEN (RG, RG/DIA, VALIDACIÓN, ETC.) */}
-      {activeView !== 'DIAS_LINEAS' && (
+      {activeView !== 'DIAS_LINEAS' && activeView !== 'MODO_CUADRE' && (
         <div className="bg-[#12161f] border border-[#00f2fe]/25 rounded-2xl p-4 md:p-5 shadow-lg space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
             <div className="flex items-center gap-2.5">
