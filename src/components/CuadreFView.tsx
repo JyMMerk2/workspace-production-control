@@ -20,13 +20,7 @@ import {
   ArrowUp,
   ArrowDown,
   Database,
-  ClipboardPaste,
-  Image as ImageIcon,
-  EyeOff,
-  Eye,
-  CheckSquare,
   GitCompare,
-  Filter,
   Sparkles,
 } from 'lucide-react';
 import {
@@ -43,8 +37,6 @@ import {
   LineaCuadreF,
   VistaCuadreF,
   SubModoModuloF,
-  MatchFilterState,
-  MatchCategoryFilter,
   CuadreFLineRow,
   CuadreFLineBlock,
   BackupFileItem,
@@ -56,22 +48,22 @@ import {
   SupervisorSubRowF,
   ParsedSupervisorOrderRowF,
   ParsedSupervisorViewF,
-  MatchCapturedItemF,
-  MatchReportedItemF,
-  MatchBlockF,
   ScreenshotItem,
   buildModoCuadreOrderKeyF,
   roundCleanF,
-  classifyBgColorF,
-  classifyOrderCategoryF,
   detectsTeamSpiritF,
   detectsSharedCommentF,
   parsePriorWeekCaptureF,
   normalizeModuleCodeF,
-  escapeHtmlF,
   callCuadreFGAS,
 } from './cuadreF/cuadreFTypes';
+import {
+  printCuadreFSupervisor,
+  printCuadreFSummaryTab,
+} from './cuadreF/cuadreFPrintUtils';
 import { CuadreFModoCuadreView } from './cuadreF/CuadreFModoCuadreView';
+import { CuadreFMatchView } from './cuadreF/CuadreFMatchView';
+import { CuadreFSupervisorPanel } from './cuadreF/CuadreFSupervisorPanel';
 
 interface CuadreFViewProps {
   authenticatedUser?: string | null;
@@ -83,36 +75,26 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   const [selectedLine, setSelectedLine] = useState<LineaCuadreF>('CELDA 1');
   const [moduleSubMode, setModuleSubMode] = useState<SubModoModuloF>('CAPTURA');
 
-  // Estados persistentes de las 2 casillas del Modo Cuadre ("Listo" y "No sumar / Quitar")
   const [loadingAllSupervisors, setLoadingAllSupervisors] = useState<boolean>(false);
   const [supervisorCacheVersion, setSupervisorCacheVersion] = useState<number>(0);
   const [readyOrderKeys, setReadyOrderKeys] = useState<Record<string, boolean>>({});
   const [excludedOrderKeys, setExcludedOrderKeys] = useState<Record<string, boolean>>({});
 
-  // Filtros de Auditoría / Match
-  const [matchFilter, setMatchFilter] = useState<MatchFilterState>('ALL');
-  const [matchCategoryFilter, setMatchCategoryFilter] = useState<MatchCategoryFilter>('ALL');
-  const [matchSelectedStyles, setMatchSelectedStyles] = useState<string[]>([]);
-  const [matchSearchTerm, setMatchSearchTerm] = useState<string>('');
-
   const [showEmptyRows, setShowEmptyRows] = useState<boolean>(true);
   const [searchTerm, setSearchTerm] = useState<string>('');
 
-  // Archivo activo (Semana actual vs Backups históricos cerrados)
   const [selectedFileId, setSelectedFileId] = useState<string>('');
   const [activeFileName, setActiveFileName] = useState<string>('6.1 CUADRE F - SEMANA ACTUAL');
   const [activeFileUrl, setActiveFileUrl] = useState<string>(MASTER_CUADRE_F_SHEET_URL);
   const [isReadOnlyBackup, setIsReadOnlyBackup] = useState<boolean>(false);
   const [backups, setBackups] = useState<BackupFileItem[]>([]);
 
-  // Datos de toda la semana
   const [weekData, setWeekData] = useState<
     Partial<Record<DiaSemana, Record<string, CuadreFLineBlock>>>
   >({});
   const [loadingDay, setLoadingDay] = useState<boolean>(false);
   const [lastSync, setLastSync] = useState<string>('');
 
-  // Hoja del Supervisor + Caché en memoria (0ms al cambiar de módulo)
   const [supervisorSheet, setSupervisorSheet] = useState<SupervisorSheetDataF | null>(null);
   const supervisorCacheRef = useRef<Record<string, SupervisorSheetDataF>>({});
   const [loadingSupervisor, setLoadingSupervisor] = useState<boolean>(false);
@@ -124,13 +106,11 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   >({});
   const [faltaAlmacenByLine, setFaltaAlmacenByLine] = useState<Record<string, string>>({});
 
-  // Pestañas de resumen
   const [summaryRows, setSummaryRows] = useState<string[][]>([]);
   const [summaryBg, setSummaryBg] = useState<string[][]>([]);
   const [loadingSummary, setLoadingSummary] = useState<boolean>(false);
   const [summarySearchTerm, setSummarySearchTerm] = useState<string>('');
 
-  // Gestión de filas
   const [selectedRowNumbers, setSelectedRowNumbers] = useState<number[]>([]);
   const [insertCount, setInsertCount] = useState<number>(1);
   const [insertPosition, setInsertPosition] = useState<'above' | 'below'>('above');
@@ -138,15 +118,12 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   const [isRowActionLoading, setIsRowActionLoading] = useState<boolean>(false);
   const [confirmClearAllArmed, setConfirmClearAllArmed] = useState<boolean>(false);
 
-  // Borradores + Cola de guardado
   const [draftCells, setDraftCells] = useState<Record<string, string>>({});
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
   const mutationQueueRef = useRef<PendingCellMutationF[]>([]);
   const isProcessingQueueRef = useRef<boolean>(false);
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Modales de acción
   const [isRestartModalOpen, setIsRestartModalOpen] = useState<boolean>(false);
   const [restartingWeek, setRestartingWeek] = useState<boolean>(false);
   const [deletingClosed, setDeletingClosed] = useState<boolean>(false);
@@ -157,7 +134,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   } | null>(null);
 
   const linesData = useMemo(() => weekData[selectedDay] || {}, [weekData, selectedDay]);
-
   const supervisorTabName = SUPERVISOR_TAB_BY_LINE_F[selectedLine];
   const screenshotKey = useMemo(
     () => `${SCREENSHOT_STORAGE_PREFIX_F}${selectedFileId || 'active'}_${supervisorTabName}`,
@@ -183,16 +159,11 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     (orderKey: string) => {
       setReadyOrderKeys((prev) => {
         const next = { ...prev };
-        if (next[orderKey]) {
-          delete next[orderKey];
-        } else {
-          next[orderKey] = true;
-        }
+        if (next[orderKey]) delete next[orderKey];
+        else next[orderKey] = true;
         try {
           localStorage.setItem(readyStorageKey, JSON.stringify(next));
-        } catch {
-          // Ignorar
-        }
+        } catch {}
         return next;
       });
     },
@@ -203,16 +174,11 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     (orderKey: string) => {
       setExcludedOrderKeys((prev) => {
         const next = { ...prev };
-        if (next[orderKey]) {
-          delete next[orderKey];
-        } else {
-          next[orderKey] = true;
-        }
+        if (next[orderKey]) delete next[orderKey];
+        else next[orderKey] = true;
         try {
           localStorage.setItem(excludedStorageKey, JSON.stringify(next));
-        } catch {
-          // Ignorar
-        }
+        } catch {}
         return next;
       });
     },
@@ -251,9 +217,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       if (Object.keys(nextAlmacen).length > 0) {
         setFaltaAlmacenByLine((prev) => ({ ...prev, ...nextAlmacen }));
       }
-    } catch {
-      // Ignorar
-    }
+    } catch {}
   }, [screenshotKey, getAlmacenKeyForLine]);
 
   const commitFaltaAlmacenForLine = useCallback(
@@ -263,9 +227,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       setFaltaAlmacenByLine((prev) => ({ ...prev, [k]: clean }));
       try {
         localStorage.setItem(k, clean);
-      } catch {
-        // Ignorar
-      }
+      } catch {}
       if (isReadOnlyBackup) return;
       try {
         await callCuadreFGAS({
@@ -274,9 +236,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           line: targetLine,
           value: clean === '' ? '0' : clean,
         });
-      } catch {
-        // Silencioso
-      }
+      } catch {}
     },
     [getAlmacenKeyForLine, isReadOnlyBackup, selectedFileId]
   );
@@ -328,9 +288,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         );
         try {
           localStorage.setItem(screenshotKey, JSON.stringify(nextList));
-        } catch {
-          // Ignorar
-        }
+        } catch {}
         return { ...prev, [screenshotKey]: nextList };
       });
     },
@@ -343,14 +301,9 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         const currentList = prev[screenshotKey] || [];
         const nextList = currentList.filter((it) => it.id !== itemId);
         try {
-          if (nextList.length === 0) {
-            localStorage.removeItem(screenshotKey);
-          } else {
-            localStorage.setItem(screenshotKey, JSON.stringify(nextList));
-          }
-        } catch {
-          // Ignorar
-        }
+          if (nextList.length === 0) localStorage.removeItem(screenshotKey);
+          else localStorage.setItem(screenshotKey, JSON.stringify(nextList));
+        } catch {}
         return { ...prev, [screenshotKey]: nextList };
       });
     },
@@ -365,9 +318,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     });
     try {
       localStorage.removeItem(screenshotKey);
-    } catch {
-      // Ignorar
-    }
+    } catch {}
   };
 
   const handlePasteScreenshot = (e: React.ClipboardEvent) => {
@@ -401,9 +352,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     Array.from(files).forEach((file) => {
       const reader = new FileReader();
       reader.onload = (ev) => {
-        if (typeof ev.target?.result === 'string') {
-          addScreenshotItem(ev.target.result);
-        }
+        if (typeof ev.target?.result === 'string') addScreenshotItem(ev.target.result);
       };
       reader.readAsDataURL(file);
     });
@@ -412,30 +361,20 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
   const loadBootstrap = useCallback(async (targetFileId = '') => {
     try {
-      const res = await callCuadreFGAS({
-        action: 'GET_BOOTSTRAP',
-        fileId: targetFileId,
-      });
+      const res = await callCuadreFGAS({ action: 'GET_BOOTSTRAP', fileId: targetFileId });
       if (res && res.success) {
         setActiveFileName(res.activeFileName || '6.1 CUADRE F');
         setActiveFileUrl(res.activeFileUrl || MASTER_CUADRE_F_SHEET_URL);
         setIsReadOnlyBackup(Boolean(res.isReadOnlyBackup));
-        if (Array.isArray(res.backups)) {
-          setBackups(res.backups);
-        }
+        if (Array.isArray(res.backups)) setBackups(res.backups);
       }
-    } catch {
-      // Silencioso
-    }
+    } catch {}
   }, []);
 
   const loadWeekData = useCallback(async (fileId: string, silent = false) => {
     if (!silent) setLoadingDay(true);
     try {
-      const res = await callCuadreFGAS({
-        action: 'GET_WEEK_DATA',
-        fileId,
-      });
+      const res = await callCuadreFGAS({ action: 'GET_WEEK_DATA', fileId });
       if (res && res.success && res.weekLines) {
         setWeekData(res.weekLines);
         if (!silent) {
@@ -447,9 +386,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         setNotification({ type: 'error', text: res.error });
       }
     } catch (err: any) {
-      if (!silent) {
-        setNotification({ type: 'error', text: err.message });
-      }
+      if (!silent) setNotification({ type: 'error', text: err.message });
     } finally {
       if (!silent) setLoadingDay(false);
     }
@@ -469,11 +406,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       }
 
       try {
-        const res = await callCuadreFGAS({
-          action: 'GET_SUPERVISOR_SHEET',
-          line,
-          fileId,
-        });
+        const res = await callCuadreFGAS({ action: 'GET_SUPERVISOR_SHEET', line, fileId });
         if (res && res.success) {
           const parsedData: SupervisorSheetDataF = {
             sheetName: res.sheetName || tabName,
@@ -530,7 +463,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             const tabName = SUPERVISOR_TAB_BY_LINE_F[lineKey];
             const cacheKey = `${fileId || 'active'}_${tabName}`;
             if (!forceRefresh && supervisorCacheRef.current[cacheKey]) return;
-
             try {
               const res = await callCuadreFGAS({
                 action: 'GET_SUPERVISOR_SHEET',
@@ -550,9 +482,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                   merged: res.merged || [],
                 };
               }
-            } catch {
-              // Ignorar
-            }
+            } catch {}
           })
         );
         setSupervisorCacheVersion((v) => v + 1);
@@ -567,11 +497,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     setLoadingSummary(true);
     setSummarySearchTerm('');
     try {
-      const res = await callCuadreFGAS({
-        action: 'GET_TAB_DATA',
-        sheetName,
-        fileId,
-      });
+      const res = await callCuadreFGAS({ action: 'GET_TAB_DATA', sheetName, fileId });
       if (res && res.success) {
         setSummaryRows(res.rows || []);
         setSummaryBg(res.backgrounds || []);
@@ -596,9 +522,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     if (activeView === 'DIAS_LINEAS') {
       loadWeekData(selectedFileId, false);
     } else if (activeView === 'MODO_CUADRE') {
-      if (Object.keys(weekData).length === 0) {
-        loadWeekData(selectedFileId, false);
-      }
+      if (Object.keys(weekData).length === 0) loadWeekData(selectedFileId, false);
       loadAllSupervisorSheetsForCuadre(selectedFileId, false);
     } else {
       loadSummaryTab(activeView, selectedFileId);
@@ -649,7 +573,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   useEffect(() => {
     setSelectedRowNumbers([]);
     setConfirmClearAllArmed(false);
-    setMatchSelectedStyles([]);
   }, [selectedDay, selectedLine]);
 
   useEffect(() => {
@@ -1046,11 +969,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       if (res && res.success) {
         setIsRestartModalOpen(false);
         supervisorCacheRef.current = {};
-        if (Array.isArray(res.backups)) {
-          setBackups(res.backups);
-        } else {
-          await loadBootstrap('');
-        }
+        if (Array.isArray(res.backups)) setBackups(res.backups);
+        else await loadBootstrap('');
         setSelectedFileId('');
         await loadWeekData('', false);
         setNotification({
@@ -1095,9 +1015,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     }
   };
 
-  // =========================================================================
-  // PARSEO NATIVO DE LA HOJA DEL SUPERVISOR (RESPETA "NO SUMAR / QUITAR")
-  // =========================================================================
+  // Parseo nativo de la Hoja del Supervisor (respeta "No Sumar / Quitar")
   const parsedSupervisor = useMemo<ParsedSupervisorViewF | null>(() => {
     if (!supervisorSheet || !supervisorSheet.values || supervisorSheet.values.length < 18) {
       return null;
@@ -1121,9 +1039,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     const calcLineMetrics = (targetL: LineaCuadreF) => {
       return DIAS_SEMANA.map((dayKey) => {
         const blk = weekData[dayKey]?.[targetL];
-        if (!blk) {
-          return { sup: 0, rev: 0, fbRev: 0, falditas: 0, hasData: false };
-        }
+        if (!blk) return { sup: 0, rev: 0, fbRev: 0, falditas: 0, hasData: false };
         let supSum = 0;
         let revSum = 0;
         let fbRevSum = 0;
@@ -1292,103 +1208,99 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       const s15Val = (r15[18] || '').trim();
       const s16Val = (r16[18] || '').trim() || '0';
 
-      summaryRowsList.push({
-        id: 'c1_main',
-        lineKey: 'CELDA 1',
-        supervisorName: supNameC1,
-        moduleLabel: (r9[1] || 'CELDA 1 - APPAREL').trim(),
-        dayPairs: c1Pairs,
-        meta: metaC1,
-        prodTotalSup: c1TotSup,
-        prodTotalNs: c1TotNs,
-        diferencia: roundCleanF(c1TotNs - c1TotSup),
-        faltaAlmacen: almacenC1,
-        extraSVal: s9Val,
-      });
-
-      summaryRowsList.push({
-        id: 'c1_rev',
-        supervisorName: '',
-        moduleLabel: 'REVERSIBLE',
-        isSubMetric: true,
-        dayPairs: revPairs,
-        meta: 0,
-        prodTotalSup: revTotSup,
-        prodTotalNs: 0,
-        diferencia: 0,
-        faltaAlmacen: 0,
-        extraSVal: s10Val,
-      });
-
-      summaryRowsList.push({
-        id: 'c1_fbrev',
-        supervisorName: '',
-        moduleLabel: 'FB. REV.',
-        isSubMetric: true,
-        dayPairs: fbRevPairs,
-        meta: 0,
-        prodTotalSup: fbRevTotSup,
-        prodTotalNs: 0,
-        diferencia: 0,
-        faltaAlmacen: 0,
-        extraSVal: s11Val,
-      });
-
-      summaryRowsList.push({
-        id: 'c1_subtotal',
-        supervisorName: '',
-        moduleLabel: 'TOTAL CELDA 1',
-        isSubTotal: true,
-        dayPairs: c1Pairs,
-        meta: metaC1,
-        prodTotalSup: c1TotSup,
-        prodTotalNs: c1TotNs,
-        diferencia: roundCleanF(c1TotNs - c1TotSup),
-        faltaAlmacen: almacenC1,
-        extraSVal: s12Val,
-      });
-
-      summaryRowsList.push({
-        id: 'c2_main',
-        lineKey: 'CELDA 2',
-        supervisorName: supNameC2,
-        moduleLabel: (r13[1] || 'CELDA 2 - APPAREL').trim(),
-        dayPairs: c2Pairs,
-        meta: metaC2,
-        prodTotalSup: c2TotSup,
-        prodTotalNs: c2TotNs,
-        diferencia: roundCleanF(c2TotNs - c2TotSup),
-        faltaAlmacen: almacenC2,
-        extraSVal: s13Val,
-      });
-
-      summaryRowsList.push({
-        id: 'c2_falditas',
-        supervisorName: '',
-        moduleLabel: 'FALDITAS',
-        isSubMetric: true,
-        dayPairs: faldPairs,
-        meta: 0,
-        prodTotalSup: faldTotSup,
-        prodTotalNs: 0,
-        diferencia: 0,
-        faltaAlmacen: 0,
-        extraSVal: s14Val,
-      });
-
-      summaryRowsList.push({
-        id: 'c2_subtotal',
-        supervisorName: '',
-        moduleLabel: 'TOTAL CELDA 2',
-        isSubTotal: true,
-        dayPairs: c2Pairs,
-        meta: metaC2,
-        prodTotalSup: c2TotSup,
-        prodTotalNs: c2TotNs,
-        diferencia: roundCleanF(c2TotNs - c2TotSup),
-        faltaAlmacen: almacenC2,
-        extraSVal: s15Val,
-      });
+      summaryRowsList.push(
+        {
+          id: 'c1_main',
+          lineKey: 'CELDA 1',
+          supervisorName: supNameC1,
+          moduleLabel: (r9[1] || 'CELDA 1 - APPAREL').trim(),
+          dayPairs: c1Pairs,
+          meta: metaC1,
+          prodTotalSup: c1TotSup,
+          prodTotalNs: c1TotNs,
+          diferencia: roundCleanF(c1TotNs - c1TotSup),
+          faltaAlmacen: almacenC1,
+          extraSVal: s9Val,
+        },
+        {
+          id: 'c1_rev',
+          supervisorName: '',
+          moduleLabel: 'REVERSIBLE',
+          isSubMetric: true,
+          dayPairs: revPairs,
+          meta: 0,
+          prodTotalSup: revTotSup,
+          prodTotalNs: 0,
+          diferencia: 0,
+          faltaAlmacen: 0,
+          extraSVal: s10Val,
+        },
+        {
+          id: 'c1_fbrev',
+          supervisorName: '',
+          moduleLabel: 'FB. REV.',
+          isSubMetric: true,
+          dayPairs: fbRevPairs,
+          meta: 0,
+          prodTotalSup: fbRevTotSup,
+          prodTotalNs: 0,
+          diferencia: 0,
+          faltaAlmacen: 0,
+          extraSVal: s11Val,
+        },
+        {
+          id: 'c1_subtotal',
+          supervisorName: '',
+          moduleLabel: 'TOTAL CELDA 1',
+          isSubTotal: true,
+          dayPairs: c1Pairs,
+          meta: metaC1,
+          prodTotalSup: c1TotSup,
+          prodTotalNs: c1TotNs,
+          diferencia: roundCleanF(c1TotNs - c1TotSup),
+          faltaAlmacen: almacenC1,
+          extraSVal: s12Val,
+        },
+        {
+          id: 'c2_main',
+          lineKey: 'CELDA 2',
+          supervisorName: supNameC2,
+          moduleLabel: (r13[1] || 'CELDA 2 - APPAREL').trim(),
+          dayPairs: c2Pairs,
+          meta: metaC2,
+          prodTotalSup: c2TotSup,
+          prodTotalNs: c2TotNs,
+          diferencia: roundCleanF(c2TotNs - c2TotSup),
+          faltaAlmacen: almacenC2,
+          extraSVal: s13Val,
+        },
+        {
+          id: 'c2_falditas',
+          supervisorName: '',
+          moduleLabel: 'FALDITAS',
+          isSubMetric: true,
+          dayPairs: faldPairs,
+          meta: 0,
+          prodTotalSup: faldTotSup,
+          prodTotalNs: 0,
+          diferencia: 0,
+          faltaAlmacen: 0,
+          extraSVal: s14Val,
+        },
+        {
+          id: 'c2_subtotal',
+          supervisorName: '',
+          moduleLabel: 'TOTAL CELDA 2',
+          isSubTotal: true,
+          dayPairs: c2Pairs,
+          meta: metaC2,
+          prodTotalSup: c2TotSup,
+          prodTotalNs: c2TotNs,
+          diferencia: roundCleanF(c2TotNs - c2TotSup),
+          faltaAlmacen: almacenC2,
+          extraSVal: s15Val,
+        }
+      );
 
       const grandPairs = dayColStarts.map((_, idx) => ({
         sup: roundCleanF(c1Pairs[idx].sup + c2Pairs[idx].sup),
@@ -1433,31 +1345,32 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       const totSup = roundCleanF(pairs.reduce((a, b) => a + b.sup, 0));
       const totNs = roundCleanF(pairs.reduce((a, b) => a + b.ns, 0) + almacenSingle);
 
-      summaryRowsList.push({
-        id: 'single_main',
-        lineKey: selectedLine,
-        supervisorName: supName,
-        moduleLabel: modNum,
-        dayPairs: pairs,
-        meta: metaVal,
-        prodTotalSup: totSup,
-        prodTotalNs: totNs,
-        diferencia: roundCleanF(totNs - totSup),
-        faltaAlmacen: almacenSingle,
-      });
-
-      summaryRowsList.push({
-        id: 'single_total',
-        supervisorName: 'TOTAL',
-        moduleLabel: modNum,
-        isGrandTotal: true,
-        dayPairs: pairs,
-        meta: metaVal,
-        prodTotalSup: totSup,
-        prodTotalNs: totNs,
-        diferencia: roundCleanF(totNs - totSup),
-        faltaAlmacen: almacenSingle,
-      });
+      summaryRowsList.push(
+        {
+          id: 'single_main',
+          lineKey: selectedLine,
+          supervisorName: supName,
+          moduleLabel: modNum,
+          dayPairs: pairs,
+          meta: metaVal,
+          prodTotalSup: totSup,
+          prodTotalNs: totNs,
+          diferencia: roundCleanF(totNs - totSup),
+          faltaAlmacen: almacenSingle,
+        },
+        {
+          id: 'single_total',
+          supervisorName: 'TOTAL',
+          moduleLabel: modNum,
+          isGrandTotal: true,
+          dayPairs: pairs,
+          meta: metaVal,
+          prodTotalSup: totSup,
+          prodTotalNs: totNs,
+          diferencia: roundCleanF(totNs - totSup),
+          faltaAlmacen: almacenSingle,
+        }
+      );
     }
 
     const c1OrdersList: ParsedSupervisorOrderRowF[] = [];
@@ -1468,7 +1381,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     if (isDualC1C2) {
       for (let r = 19; r < vals.length; r++) {
         const row = vals[r] || [];
-
         const c1Ord = (row[0] || '').trim();
         const c1Cont = (row[1] || '').trim();
         const c1RepSheet = (row[2] || '').trim();
@@ -1597,351 +1509,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     isOrderExcludedFromReport,
   ]);
 
-  // =========================================================================
-  // PARSEO DINÁMICO DE AUDITORÍA / MATCH (CAPTURADO EN NEWSOFT VS REPORTADO)
-  // =========================================================================
-  const matchBlocks = useMemo<MatchBlockF[]>(() => {
-    if (!supervisorSheet || !supervisorSheet.values || supervisorSheet.values.length < 8) {
-      return [];
-    }
-    const vals = supervisorSheet.values;
-    const bgs = supervisorSheet.backgrounds || [];
-
-    const poInfoFromWeek = new Map<string, { color: string; isTS: boolean }>();
-    for (const dayKey of DIAS_SEMANA) {
-      const dayBlocks = weekData[dayKey];
-      if (!dayBlocks) continue;
-      for (const lKey of LINEAS_CUADRE_F) {
-        const blk = dayBlocks[lKey];
-        if (!blk) continue;
-        for (const r of blk.rows) {
-          const poUp = (r.orden || '').trim().toUpperCase();
-          if (!poUp) continue;
-          const isTs = detectsTeamSpiritF(r.orden, r.comentario, r.estilo);
-          const prev = poInfoFromWeek.get(poUp);
-          poInfoFromWeek.set(poUp, {
-            color: (r.color || prev?.color || '').trim(),
-            isTS: isTs || Boolean(prev?.isTS),
-          });
-        }
-      }
-    }
-
-    const parseBlock = (
-      titleLabel: string,
-      tsCol: number,
-      capStartCol: number,
-      repStartCol: number,
-      kpiTotCol: number,
-      kpiPersCol: number,
-      kpiStockCol: number,
-      kpiMetaCol: number,
-      kpiFaltaCol: number
-    ): MatchBlockF => {
-      const capturedRows: MatchCapturedItemF[] = [];
-      const reportedRows: MatchReportedItemF[] = [];
-      const capMetaByPo = new Map<string, { color: string; ts: string }>();
-
-      for (let r = 7; r < vals.length; r++) {
-        const row = vals[r] || [];
-        const bgRow = bgs[r] || [];
-
-        const tsVal = (row[tsCol] || '').trim();
-        const capPo = (row[capStartCol] || '').trim();
-        const capStyle = (row[capStartCol + 1] || '').trim();
-        const capColor = (row[capStartCol + 2] || '').trim();
-        const capQty = (row[capStartCol + 3] || '').trim();
-
-        if (capPo && !capPo.toUpperCase().startsWith('PO ')) {
-          const bgType = classifyBgColorF(bgRow[capStartCol] || '');
-          const cat = classifyOrderCategoryF(capColor, tsVal, capPo, capStyle);
-          capMetaByPo.set(capPo.toUpperCase(), { color: capColor, ts: tsVal });
-          capturedRows.push({
-            id: `${titleLabel}_cap_${r}_${capPo}`,
-            ts: tsVal,
-            po: capPo,
-            estilo: capStyle,
-            color: capColor,
-            capturado: capQty,
-            status: bgType === 'GREEN' ? 'MATCHED' : 'ONLY_CAPTURED',
-            category: cat,
-          });
-        }
-      }
-
-      for (let r = 7; r < vals.length; r++) {
-        const row = vals[r] || [];
-        const bgRow = bgs[r] || [];
-
-        const repPo = (row[repStartCol] || '').trim();
-        const repStyle = (row[repStartCol + 1] || '').trim();
-        const repQty = (row[repStartCol + 2] || '').trim();
-
-        if (
-          repPo &&
-          !repPo.toUpperCase().includes('PO ') &&
-          !repPo.toUpperCase().startsWith('CELDA')
-        ) {
-          const bgType = classifyBgColorF(bgRow[repStartCol] || '');
-          const poUp = repPo.toUpperCase();
-          const fromCap = capMetaByPo.get(poUp);
-          const fromWeek = poInfoFromWeek.get(poUp);
-          const effColor = fromCap?.color || fromWeek?.color || '';
-          const effTs = fromCap?.ts || (fromWeek?.isTS ? 'TS' : '');
-          const cat = classifyOrderCategoryF(effColor, effTs, repPo, repStyle);
-
-          reportedRows.push({
-            id: `${titleLabel}_rep_${r}_${repPo}`,
-            po: repPo,
-            estilo: repStyle,
-            color: effColor,
-            qty: repQty,
-            status: bgType === 'GREEN' ? 'MATCHED' : 'ONLY_REPORTED',
-            category: cat,
-          });
-        }
-      }
-
-      return {
-        title: titleLabel,
-        totalCapturado: (vals[4]?.[kpiTotCol] || '0').trim(),
-        personalizadas: (vals[4]?.[kpiPersCol] || '0').trim(),
-        stock: (vals[4]?.[kpiStockCol] || '0').trim(),
-        meta: (vals[5]?.[kpiMetaCol] || '0').trim(),
-        falta: (vals[5]?.[kpiFaltaCol] || '0').trim(),
-        percent: (vals[6]?.[kpiFaltaCol] || '0%').trim(),
-        capturedRows,
-        reportedRows,
-      };
-    };
-
-    const isDualC1C2 = selectedLine === 'CELDA 1' || selectedLine === 'CELDA 2';
-    if (isDualC1C2) {
-      return [
-        parseBlock('CELDA 1', 19, 20, 24, 24, 26, 27, 28, 29),
-        parseBlock('CELDA 2', 30, 31, 35, 35, 37, 38, 39, 40),
-      ];
-    }
-
-    return [parseBlock(selectedLine, 17, 18, 22, 22, 24, 25, 26, 27)];
-  }, [supervisorSheet, selectedLine, weekData]);
-
-  const availableMatchStyles = useMemo(() => {
-    const stylesSet = new Set<string>();
-    matchBlocks.forEach((blk) => {
-      blk.capturedRows.forEach((c) => {
-        if (c.estilo) stylesSet.add(c.estilo.toUpperCase());
-      });
-      blk.reportedRows.forEach((r) => {
-        if (r.estilo) stylesSet.add(r.estilo.toUpperCase());
-      });
-    });
-    return Array.from(stylesSet).sort();
-  }, [matchBlocks]);
-
-  const toggleMatchStyle = (styleUpper: string) => {
-    setMatchSelectedStyles((prev) =>
-      prev.includes(styleUpper)
-        ? prev.filter((s) => s !== styleUpper)
-        : [...prev, styleUpper]
-    );
-  };
-
-  const executeNativePrintMatch = () => {
-    if (matchBlocks.length === 0) return;
-
-    const nowFormatted = new Date().toLocaleString('es-DO', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-
-    const filterLabelMap: Record<MatchFilterState, string> = {
-      ALL: 'Todos los estados',
-      MATCHED: 'Reportado y Capturado (Verde)',
-      ONLY_CAPTURED: 'Solo Capturado (Amarillo)',
-      ONLY_REPORTED: 'Falta por Capturar (Blanco)',
-    };
-
-    const catLabelMap: Record<MatchCategoryFilter, string> = {
-      ALL: 'Todas las categorías',
-      CUSTOM: 'Personalizadas (CTM)',
-      SIZING_PACK: 'Sizing Packs',
-      STOCK: 'Stock',
-      TS: 'TS (Team Spirit)',
-    };
-
-    const q = matchSearchTerm.trim().toLowerCase();
-
-    const blocksHtml = matchBlocks
-      .map((blk) => {
-        const filteredCap = blk.capturedRows.filter((item) => {
-          if (
-            q &&
-            !item.po.toLowerCase().includes(q) &&
-            !item.estilo.toLowerCase().includes(q) &&
-            !item.color.toLowerCase().includes(q)
-          ) {
-            return false;
-          }
-          if (matchFilter === 'MATCHED' && item.status !== 'MATCHED') return false;
-          if (matchFilter === 'ONLY_CAPTURED' && item.status !== 'ONLY_CAPTURED') return false;
-          if (matchFilter === 'ONLY_REPORTED') return false;
-          if (matchCategoryFilter !== 'ALL' && item.category !== matchCategoryFilter) {
-            return false;
-          }
-          if (
-            matchSelectedStyles.length > 0 &&
-            !matchSelectedStyles.includes(item.estilo.toUpperCase())
-          ) {
-            return false;
-          }
-          return true;
-        });
-
-        const filteredRep = blk.reportedRows.filter((item) => {
-          if (
-            q &&
-            !item.po.toLowerCase().includes(q) &&
-            !item.estilo.toLowerCase().includes(q)
-          ) {
-            return false;
-          }
-          if (matchFilter === 'MATCHED' && item.status !== 'MATCHED') return false;
-          if (matchFilter === 'ONLY_REPORTED' && item.status !== 'ONLY_REPORTED') return false;
-          if (matchFilter === 'ONLY_CAPTURED') return false;
-          if (matchCategoryFilter !== 'ALL' && item.category !== matchCategoryFilter) {
-            return false;
-          }
-          if (
-            matchSelectedStyles.length > 0 &&
-            !matchSelectedStyles.includes(item.estilo.toUpperCase())
-          ) {
-            return false;
-          }
-          return true;
-        });
-
-        const capRowsHtml =
-          filteredCap.length === 0
-            ? `<tr><td colspan="5" style="border:1px solid #94a3b8;padding:8px;text-align:center;color:#64748b;">Sin registros con el filtro seleccionado</td></tr>`
-            : filteredCap
-                .map(
-                  (c) => `<tr>
-                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;font-weight:800;">${escapeHtmlF(c.ts)}</td>
-                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;font-weight:800;${
-                      c.status === 'MATCHED' ? 'background:#bbf7d0;' : 'background:#fef08a;'
-                    }">${escapeHtmlF(c.po)}</td>
-                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;">${escapeHtmlF(c.estilo)}</td>
-                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;">${escapeHtmlF(c.color)}</td>
-                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:right;font-weight:800;">${escapeHtmlF(c.capturado)}</td>
-                  </tr>`
-                )
-                .join('');
-
-        const repRowsHtml =
-          filteredRep.length === 0
-            ? `<tr><td colspan="3" style="border:1px solid #94a3b8;padding:8px;text-align:center;color:#64748b;">Sin registros con el filtro seleccionado</td></tr>`
-            : filteredRep
-                .map(
-                  (r) => `<tr>
-                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;font-weight:800;${
-                      r.status === 'MATCHED' ? 'background:#bbf7d0;' : 'background:#ffffff;'
-                    }">${escapeHtmlF(r.po)}</td>
-                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;">${escapeHtmlF(r.estilo)}</td>
-                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:right;font-weight:800;">${escapeHtmlF(r.qty)}</td>
-                  </tr>`
-                )
-                .join('');
-
-        return `<div style="margin-bottom:16px;page-break-inside:avoid;">
-          <div style="background:#1e3a8a;color:#fff;padding:5px 8px;font-weight:900;font-size:11px;display:flex;justify-content:space-between;border:1px solid #0f172a;">
-            <span>MÓDULO: ${escapeHtmlF(blk.title)}</span>
-            <span>Total Cap: ${escapeHtmlF(blk.totalCapturado)} | Pers: ${escapeHtmlF(blk.personalizadas)} (${escapeHtmlF(blk.percent)}) | Stock: ${escapeHtmlF(blk.stock)} | Meta: ${escapeHtmlF(blk.meta)} | Falta: ${escapeHtmlF(blk.falta)}</span>
-          </div>
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;margin-top:6px;">
-            <table style="width:58%;border-collapse:collapse;font-size:10px;">
-              <thead>
-                <tr><th colspan="5" style="background:#1d4ed8;color:#fff;padding:4px;border:1px solid #1e293b;">CAPTURADO EN NEWSOFT (${filteredCap.length})</th></tr>
-                <tr>
-                  <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">TS</th>
-                  <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">PO CAPTURADO</th>
-                  <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">ESTILO</th>
-                  <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">COLOR</th>
-                  <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;"># CAPTURADO</th>
-                </tr>
-              </thead>
-              <tbody>${capRowsHtml}</tbody>
-            </table>
-            <table style="width:40%;border-collapse:collapse;font-size:10px;">
-              <thead>
-                <tr><th colspan="3" style="background:#4338ca;color:#fff;padding:4px;border:1px solid #1e293b;">REPORTADO POR SUPERVISOR (${filteredRep.length})</th></tr>
-                <tr>
-                  <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">PO REPORTADO</th>
-                  <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">ESTILO</th>
-                  <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">QTY REPORTADA</th>
-                </tr>
-              </thead>
-              <tbody>${repRowsHtml}</tbody>
-            </table>
-          </div>
-        </div>`;
-      })
-      .join('');
-
-    const printWin = window.open('', '_blank', 'width=1250,height=850');
-    if (!printWin) {
-      setNotification({
-        type: 'error',
-        text: 'El navegador bloqueó la ventana de impresión. Permite las ventanas emergentes.',
-      });
-      return;
-    }
-
-    const htmlDoc = `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="UTF-8" />
-  <title>Auditoría Match Cuadre F - ${escapeHtmlF(supervisorTabName)}</title>
-  <style>
-    @page { size: landscape; margin: 9mm; }
-    body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; padding: 10px; background: #fff; }
-    .top-bar { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 5px; margin-bottom: 8px; }
-    .title-main { font-size: 15px; font-weight: 900; }
-    .sub-info { font-size: 9.5px; color: #475569; margin-top: 2px; }
-    .badge-box { border: 1.5px solid #0f172a; padding: 3px 9px; border-radius: 6px; text-align: right; font-size: 9.5px; font-weight: 800; }
-  </style>
-</head>
-<body>
-  <div class="top-bar">
-    <div>
-      <div class="title-main">BOOMBAH WORKSPACE • AUDITORÍA / MATCH CUADRE F (${escapeHtmlF(supervisorTabName)})</div>
-      <div class="sub-info">Impreso por: ${escapeHtmlF(authenticatedUser || 'OPERADOR')} • ${escapeHtmlF(nowFormatted)} • Estado: ${escapeHtmlF(filterLabelMap[matchFilter])} • Categoría: ${escapeHtmlF(catLabelMap[matchCategoryFilter])}${matchSelectedStyles.length > 0 ? ` • Estilos: ${escapeHtmlF(matchSelectedStyles.join(', '))}` : ''}${q ? ` • Búsqueda: "${escapeHtmlF(q)}"` : ''}</div>
-    </div>
-    <div class="badge-box">
-      <div>CAPTURADO EN NEWSOFT VS REPORTADO</div>
-      <div style="font-size:8.5px;color:#334155;">Verde: Match | Amarillo: Solo Capturado | Blanco: Falta Capturar</div>
-    </div>
-  </div>
-  ${blocksHtml}
-  <script>
-    window.onload = function() {
-      setTimeout(function() {
-        window.focus();
-        window.print();
-      }, 250);
-    };
-  </script>
-</body>
-</html>`;
-
-    printWin.document.open();
-    printWin.document.write(htmlDoc);
-    printWin.document.close();
-  };
-
   const visibleC1Orders = useMemo(() => {
     if (!parsedSupervisor) return [];
     return parsedSupervisor.c1Orders.filter((r) => {
@@ -1990,381 +1557,13 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
   const activeScreenshotsList = pastedScreenshotsMap[screenshotKey] || [];
 
-  const executeNativePrintSupervisor = (mode: 'filtered' | 'all') => {
-    setIsPrintModalOpen(false);
-    if (!parsedSupervisor) return;
-
-    const nowFormatted = new Date().toLocaleString('es-DO', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
+  const handleBlockedPopup = useCallback(() => {
+    setNotification({
+      type: 'error',
+      text: 'El navegador bloqueó la ventana de impresión. Permite las ventanas emergentes para este sitio.',
     });
+  }, []);
 
-    const printWin = window.open('', '_blank', 'width=1250,height=850');
-    if (!printWin) {
-      setNotification({
-        type: 'error',
-        text: 'El navegador bloqueó la ventana de impresión. Permite las ventanas emergentes para este sitio.',
-      });
-      return;
-    }
-
-    const dayHeadersHtml = parsedSupervisor.dayHeaders
-      .map(
-        (dh) =>
-          `<th colspan="2" style="background:#1e3a8a;color:#fff;padding:4px 5px;border:1px solid #1e293b;font-size:9.5px;">
-            <div>${escapeHtmlF(dh.day)}</div>
-            <div style="font-size:8.5px;font-weight:normal;color:#dbeafe;">${escapeHtmlF(dh.date)}</div>
-          </th>`
-      )
-      .join('');
-
-    const daySubHeadersHtml = parsedSupervisor.dayHeaders
-      .map(
-        () =>
-          `<th style="background:#2563eb;color:#fff;padding:2px 4px;border:1px solid #1e293b;font-size:8px;">REP. SUP</th>
-           <th style="background:#2563eb;color:#fff;padding:2px 4px;border:1px solid #1e293b;font-size:8px;">REP. N/S</th>`
-      )
-      .join('');
-
-    const extraColHeaderHtml = parsedSupervisor.isDualC1C2
-      ? `<th rowspan="2" style="background:#4338ca;color:#fff;padding:3px 5px;border:1px solid #1e293b;font-size:8.5px;">
-           <div>${escapeHtmlF(parsedSupervisor.totalPlusRevHeaderTop)}</div>
-           <div style="font-size:10px;color:#fef08a;margin-top:2px;">${escapeHtmlF(parsedSupervisor.totalPlusRevHeaderValue)}</div>
-         </th>`
-      : '';
-
-    const summaryBodyHtml = parsedSupervisor.summaryRows
-      .map((sr) => {
-        const bg = sr.isGrandTotal
-          ? 'background:#dbeafe;font-weight:900;'
-          : sr.isSubTotal
-          ? 'background:#f1f5f9;font-weight:800;'
-          : sr.isSubMetric
-          ? 'background:#f8fafc;color:#475569;font-size:9px;'
-          : 'font-weight:700;';
-
-        const pairsHtml = sr.dayPairs
-          .map(
-            (p) =>
-              `<td style="padding:3px 4px;border:1px solid #94a3b8;text-align:center;${bg}">${p.sup}</td>
-               <td style="padding:3px 4px;border:1px solid #94a3b8;text-align:center;${bg}">${
-                 sr.isSubMetric ? '' : p.ns
-               }</td>`
-          )
-          .join('');
-
-        const extraCellHtml = parsedSupervisor.isDualC1C2
-          ? `<td style="padding:3px 5px;border:1px solid #94a3b8;text-align:center;font-weight:800;background:#eef2ff;color:#1e1b4b;font-size:9px;">${escapeHtmlF(
-              sr.extraSVal || ''
-            )}</td>`
-          : '';
-
-        return `<tr>
-          <td style="padding:3px 5px;border:1px solid #94a3b8;text-align:center;${bg}">${escapeHtmlF(sr.supervisorName)}</td>
-          <td style="padding:3px 5px;border:1px solid #94a3b8;text-align:center;${bg}">${escapeHtmlF(sr.moduleLabel)}</td>
-          ${pairsHtml}
-          <td style="padding:3px 5px;border:1px solid #94a3b8;text-align:center;${bg}">${sr.meta || ''}</td>
-          <td style="padding:3px 5px;border:1px solid #94a3b8;text-align:center;${bg}">${sr.prodTotalSup}</td>
-          <td style="padding:3px 5px;border:1px solid #94a3b8;text-align:center;${bg}">${
-            sr.isSubMetric ? '' : sr.prodTotalNs
-          }</td>
-          <td style="padding:3px 5px;border:1px solid #94a3b8;text-align:center;${bg}">${
-            sr.isSubMetric ? '' : sr.diferencia
-          }</td>
-          <td style="padding:3px 5px;border:1px solid #94a3b8;text-align:center;font-weight:900;background:#fef3c7;color:#92400e;">${
-            sr.isSubMetric ? '' : sr.faltaAlmacen
-          }</td>
-          ${extraCellHtml}
-        </tr>`;
-      })
-      .join('');
-
-    let ordersSectionHtml = '';
-
-    if (parsedSupervisor.isDualC1C2) {
-      const c1List = mode === 'filtered' ? visibleC1Orders : parsedSupervisor.c1Orders;
-      const c2List = mode === 'filtered' ? visibleC2Orders : parsedSupervisor.c2Orders;
-
-      const renderMiniOrderTable = (blockTitle: string, list: ParsedSupervisorOrderRowF[]) => {
-        const rowsHtml =
-          list.length === 0
-            ? `<tr><td colspan="5" style="border:1px solid #94a3b8;padding:6px;text-align:center;color:#64748b;">Sin órdenes pendientes</td></tr>`
-            : list
-                .map(
-                  (r, i) => `<tr>
-                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;font-weight:700;">${escapeHtmlF(r.orderNo || String(i + 1))}</td>
-                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;font-weight:800;">${escapeHtmlF(r.contrato)}</td>
-                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;">${escapeHtmlF(r.reportado)}</td>
-                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;">${escapeHtmlF(r.ed)}</td>
-                    <td style="border:1px solid #94a3b8;padding:3px 5px;text-align:center;font-weight:800;${
-                      r.isPcZero ? 'background:#bbf7d0;color:#14532d;' : ''
-                    }">${escapeHtmlF(r.pcRaw)}</td>
-                  </tr>`
-                )
-                .join('');
-
-        return `<table style="width:48.5%;border-collapse:collapse;font-size:10px;">
-          <thead>
-            <tr>
-              <th style="background:#1e3a8a;color:#fff;padding:4px;border:1px solid #1e293b;">Orders (${list.length})</th>
-              <th colspan="4" style="background:#1d4ed8;color:#fff;padding:4px;border:1px solid #1e293b;">${escapeHtmlF(blockTitle)}</th>
-            </tr>
-            <tr>
-              <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">#</th>
-              <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">CONTRATO</th>
-              <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">REPORTADO</th>
-              <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">ED</th>
-              <th style="background:#e2e8f0;padding:3px;border:1px solid #94a3b8;">PC</th>
-            </tr>
-          </thead>
-          <tbody>${rowsHtml}</tbody>
-        </table>`;
-      };
-
-      ordersSectionHtml = `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;">
-        ${renderMiniOrderTable(parsedSupervisor.c1Title, c1List)}
-        ${renderMiniOrderTable(parsedSupervisor.c2Title, c2List)}
-      </div>`;
-    } else {
-      const sList = mode === 'filtered' ? visibleSingleOrders : parsedSupervisor.singleOrders;
-      const rowsHtml = sList
-        .map(
-          (r, idx) => `<tr>
-            <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:700;">${escapeHtmlF(r.orderNo || String(idx + 1))}</td>
-            <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:800;">${escapeHtmlF(r.shippingPo)}</td>
-            <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;">${escapeHtmlF(r.shippingQty)}</td>
-            <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:700;">${escapeHtmlF(r.shippingStyle)}</td>
-            <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;">${escapeHtmlF(r.shippingColor)}</td>
-            <td style="border:none;width:14px;"></td>
-            <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:800;">${escapeHtmlF(r.contrato)}</td>
-            <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;">${escapeHtmlF(r.reportado)}</td>
-            <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;">${escapeHtmlF(r.ed)}</td>
-            <td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;font-weight:800;${
-              r.isPcZero ? 'background:#bbf7d0;color:#14532d;' : ''
-            }">${escapeHtmlF(r.pcRaw)}</td>
-          </tr>`
-        )
-        .join('');
-
-      ordersSectionHtml = `<table>
-        <thead>
-          <tr>
-            <th style="background:#1e3a8a;color:#fff;padding:4px;border:1px solid #1e293b;">ORDERS</th>
-            <th colspan="4" style="background:#1d4ed8;color:#fff;padding:4px;border:1px solid #1e293b;">DATOS QUE VAN PARA EL SHIPPING</th>
-            <th style="border:none;width:14px;"></th>
-            <th colspan="4" style="background:#1d4ed8;color:#fff;padding:4px;border:1px solid #1e293b;">${escapeHtmlF(parsedSupervisor.title)}</th>
-          </tr>
-          <tr>
-            <th style="background:#e2e8f0;padding:4px;border:1px solid #94a3b8;">#</th>
-            <th style="background:#e2e8f0;padding:4px;border:1px solid #94a3b8;">PO</th>
-            <th style="background:#e2e8f0;padding:4px;border:1px solid #94a3b8;">QTY</th>
-            <th style="background:#e2e8f0;padding:4px;border:1px solid #94a3b8;">STYLE</th>
-            <th style="background:#e2e8f0;padding:4px;border:1px solid #94a3b8;">COLOR</th>
-            <th style="border:none;width:14px;"></th>
-            <th style="background:#e2e8f0;padding:4px;border:1px solid #94a3b8;">CONTRATO</th>
-            <th style="background:#e2e8f0;padding:4px;border:1px solid #94a3b8;">REPORTADO</th>
-            <th style="background:#e2e8f0;padding:4px;border:1px solid #94a3b8;">ED</th>
-            <th style="background:#e2e8f0;padding:4px;border:1px solid #94a3b8;">PC</th>
-          </tr>
-        </thead>
-        <tbody>${rowsHtml}</tbody>
-      </table>`;
-    }
-
-    const screenshotsHtml =
-      activeScreenshotsList.length > 0
-        ? `<div style="margin-top:14px;display:grid;grid-template-columns:${
-            activeScreenshotsList.length > 1 ? '1fr 1fr' : '1fr'
-          };gap:12px;page-break-inside:avoid;">
-            ${activeScreenshotsList
-              .map(
-                (item) => `
-              <div style="border:1px solid #cbd5e1;padding:6px;text-align:center;border-radius:4px;">
-                <div style="font-size:10px;font-weight:900;color:#1e3a8a;margin-bottom:4px;text-transform:uppercase;">${escapeHtmlF(item.label)}</div>
-                <img src="${item.dataUrl}" style="max-width:100%;max-height:240px;object-fit:contain;" />
-              </div>`
-              )
-              .join('')}
-           </div>`
-        : '';
-
-    const htmlDoc = `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="UTF-8" />
-  <title>Cuadre F - ${escapeHtmlF(supervisorTabName)} (${escapeHtmlF(selectedDay)})</title>
-  <style>
-    @page { size: landscape; margin: 9mm; }
-    body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; padding: 10px; background: #fff; }
-    .top-bar { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 5px; margin-bottom: 8px; }
-    .title-main { font-size: 15px; font-weight: 900; }
-    .sub-info { font-size: 9.5px; color: #475569; margin-top: 2px; }
-    .badge-box { border: 1.5px solid #0f172a; padding: 3px 9px; border-radius: 6px; text-align: right; font-size: 9.5px; font-weight: 800; }
-    table { width: 100%; border-collapse: collapse; font-size: 10px; }
-    .banner-blue { background: #1d4ed8; color: #fff; font-weight: 900; text-align: center; padding: 4px; font-size: 11px; border: 1px solid #1e293b; }
-  </style>
-</head>
-<body>
-  <div class="top-bar">
-    <div>
-      <div class="title-main">BOOMBAH WORKSPACE • CUADRE F HOJA DEL SUPERVISOR (${escapeHtmlF(supervisorTabName)})</div>
-      <div class="sub-info">Impreso por: ${escapeHtmlF(authenticatedUser || 'OPERADOR')} • ${escapeHtmlF(nowFormatted)} • Semana: ${escapeHtmlF(parsedSupervisor.semana || 'Actual')}</div>
-    </div>
-    <div class="badge-box">
-      <div>PESTAÑA: ${escapeHtmlF(supervisorTabName)} (${escapeHtmlF(selectedDay)})</div>
-      <div style="font-size:8.5px;color:#334155;">Órdenes impresas: ${visibleOrdersCount} de ${totalOrdersCount}</div>
-    </div>
-  </div>
-
-  <div class="banner-blue">${escapeHtmlF(parsedSupervisor.subtitle)} — ${escapeHtmlF(parsedSupervisor.title)}</div>
-  <table style="margin-bottom:10px;">
-    <thead>
-      <tr>
-        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:3px 5px;border:1px solid #1e293b;font-size:9px;">SUPERVISOR</th>
-        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:3px 5px;border:1px solid #1e293b;font-size:9px;">NO. MÓDULO</th>
-        ${dayHeadersHtml}
-        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:3px 5px;border:1px solid #1e293b;font-size:8.5px;">META</th>
-        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:3px 5px;border:1px solid #1e293b;font-size:8.5px;">PROD. TOTAL SUP.</th>
-        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:3px 5px;border:1px solid #1e293b;font-size:8.5px;">PROD. DIGITADA N/S</th>
-        <th rowspan="2" style="background:#1e3a8a;color:#fff;padding:3px 5px;border:1px solid #1e293b;font-size:8.5px;">DIFERENCIA</th>
-        <th rowspan="2" style="background:#b45309;color:#fff;padding:3px 5px;border:1px solid #1e293b;font-size:8.5px;">FALTA POR ALMACÉN</th>
-        ${extraColHeaderHtml}
-      </tr>
-      <tr>
-        ${daySubHeadersHtml}
-      </tr>
-    </thead>
-    <tbody>
-      ${summaryBodyHtml}
-    </tbody>
-  </table>
-
-  ${ordersSectionHtml}
-  ${screenshotsHtml}
-
-  <script>
-    window.onload = function() {
-      setTimeout(function() {
-        window.focus();
-        window.print();
-      }, 250);
-    };
-  </script>
-</body>
-</html>`;
-
-    printWin.document.open();
-    printWin.document.write(htmlDoc);
-    printWin.document.close();
-  };
-
-  const executeNativePrintSummaryTab = () => {
-    const nonEmptyRows = filteredSummaryRows.filter((r) =>
-      r.some((cell) => String(cell || '').trim() !== '')
-    );
-    if (nonEmptyRows.length === 0) return;
-
-    const nowFormatted = new Date().toLocaleString('es-DO', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-
-    let maxUsedCol = 0;
-    nonEmptyRows.forEach((r) => {
-      for (let c = r.length - 1; c >= 0; c--) {
-        if (String(r[c] || '').trim() !== '') {
-          if (c > maxUsedCol) maxUsedCol = c;
-          break;
-        }
-      }
-    });
-
-    const tableRowsHtml = nonEmptyRows
-      .map((rowVals, rIdx) => {
-        const isHeaderRow = rIdx < 2;
-        const cellsHtml = rowVals
-          .slice(0, maxUsedCol + 1)
-          .map((cellVal) => {
-            const txt = String(cellVal || '').trim();
-            const isTotal = txt.toUpperCase().includes('TOTAL');
-            return `<td style="border:1px solid #94a3b8;padding:4px 6px;text-align:center;${
-              isHeaderRow
-                ? 'background:#1e3a8a;color:#fff;font-weight:900;font-size:9.5px;'
-                : isTotal
-                ? 'background:#f1f5f9;font-weight:900;'
-                : 'font-weight:600;'
-            }">${escapeHtmlF(txt)}</td>`;
-          })
-          .join('');
-        return `<tr>${cellsHtml}</tr>`;
-      })
-      .join('');
-
-    const printWin = window.open('', '_blank', 'width=1200,height=850');
-    if (!printWin) {
-      setNotification({
-        type: 'error',
-        text: 'El navegador bloqueó la ventana de impresión. Permite las ventanas emergentes.',
-      });
-      return;
-    }
-
-    const htmlDoc = `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="UTF-8" />
-  <title>Cuadre F ${escapeHtmlF(activeView)} - Boombah Workspace</title>
-  <style>
-    @page { size: landscape; margin: 10mm; }
-    body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; padding: 12px; background: #fff; }
-    .top-bar { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 6px; margin-bottom: 10px; }
-    .title-main { font-size: 16px; font-weight: 900; }
-    .sub-info { font-size: 10px; color: #475569; margin-top: 2px; }
-    .badge-box { border: 1.5px solid #0f172a; padding: 4px 10px; border-radius: 6px; text-align: right; font-size: 10px; font-weight: 800; }
-    table { width: 100%; border-collapse: collapse; font-size: 10px; }
-  </style>
-</head>
-<body>
-  <div class="top-bar">
-    <div>
-      <div class="title-main">BOOMBAH WORKSPACE • CUADRE F • ${escapeHtmlF(activeView)}</div>
-      <div class="sub-info">Impreso por: ${escapeHtmlF(authenticatedUser || 'OPERADOR')} • ${escapeHtmlF(nowFormatted)} • Archivo: ${escapeHtmlF(activeFileName)}</div>
-    </div>
-    <div class="badge-box">
-      <div>PESTAÑA: ${escapeHtmlF(activeView)}</div>
-      <div style="font-size:9px;color:#334155;">Filas impresas: ${nonEmptyRows.length}</div>
-    </div>
-  </div>
-  <table>
-    <tbody>
-      ${tableRowsHtml}
-    </tbody>
-  </table>
-  <script>
-    window.onload = function() {
-      setTimeout(function() {
-        window.focus();
-        window.print();
-      }, 250);
-    };
-  </script>
-</body>
-</html>`;
-
-    printWin.document.open();
-    printWin.document.write(htmlDoc);
-    printWin.document.close();
-  };
-
-  // =========================================================================
-  // VALIDACIÓN SEMANAL DE PO REPETIDOS + PO COMPARTIDO + DESGLOSE POR MÓDULO
-  // =========================================================================
   const weeklyValidation = useMemo(() => {
     const poMap = new Map<
       string,
@@ -2429,9 +1628,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           entry.totalReportadoWeek = roundCleanF(entry.totalReportadoWeek + effectiveRep);
           if (rowIsTS) entry.isTeamSpirit = true;
           if (rowIsShared) entry.isSharedPO = true;
-          if (effectivePide > entry.maxPide) {
-            entry.maxPide = effectivePide;
-          }
+          if (effectivePide > entry.maxPide) entry.maxPide = effectivePide;
           entry.occurrences.push({
             day: dayKey,
             line: lineKey,
@@ -2567,20 +1764,13 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             });
           }
 
-          if (hasDupOrExcess || hasModuleMismatch) {
-            count++;
-          }
+          if (hasDupOrExcess || hasModuleMismatch) count++;
         }
       }
       alertCountByLine[lineKey] = count;
     }
 
-    return {
-      statusByPO,
-      activeDayAlerts,
-      moduleMismatchAlerts,
-      alertCountByLine,
-    };
+    return { statusByPO, activeDayAlerts, moduleMismatchAlerts, alertCountByLine };
   }, [weekData, linesData, draftCells, selectedDay, isOrderExcludedFromReport]);
 
   const effectiveSumReportadoByLine = useMemo(() => {
@@ -2703,8 +1893,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       ? selectedRowNumbers[selectedRowNumbers.length - 1]
       : insertAnchorRow;
 
-  const hiddenCountTotal = totalOrdersCount - visibleOrdersCount;
-
   const filteredSummaryRows = useMemo(() => {
     const q = summarySearchTerm.trim().toLowerCase();
     if (!q) return summaryRows;
@@ -2716,78 +1904,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
   const showRevColumns = !isGlobalSearchActive && selectedLine === 'CELDA 1';
   const showFalditasColumn = !isGlobalSearchActive && selectedLine === 'CELDA 2';
-
-  const renderDualMiniTable = (blockTitle: string, list: ParsedSupervisorOrderRowF[]) => (
-    <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#0d1017]">
-      <div className="px-3 py-2 bg-blue-700/45 border-b border-white/10 flex items-center justify-between text-xs">
-        <span className="font-black uppercase text-white">{blockTitle}</span>
-        <span className="font-mono text-[11px] text-[#00f2fe] font-bold">
-          {list.length} orden(es)
-        </span>
-      </div>
-      <table className="w-full text-center text-xs font-mono border-collapse">
-        <thead>
-          <tr className="bg-[#121722] text-[10px] font-bold uppercase text-gray-400 border-b border-white/10">
-            <th className="py-2 px-2 w-12">Imp.</th>
-            <th className="py-2 px-2">#</th>
-            <th className="py-2 px-2.5 text-[#00f2fe]">CONTRATO</th>
-            <th className="py-2 px-2.5 text-emerald-300">REPORTADO</th>
-            <th className="py-2 px-2.5">ED</th>
-            <th className="py-2 px-2.5">PC</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-white/5">
-          {list.length === 0 ? (
-            <tr>
-              <td colSpan={6} className="py-6 text-center text-xs text-gray-500">
-                Sin órdenes pendientes para imprimir.
-              </td>
-            </tr>
-          ) : (
-            list.map((r, i) => (
-              <tr
-                key={r.id}
-                className={
-                  r.isPcZero ? 'bg-emerald-500/10 hover:bg-emerald-500/15' : 'hover:bg-white/5'
-                }
-              >
-                <td className="py-1.5 px-2">
-                  <input
-                    type="checkbox"
-                    checked={!hiddenOrderIds[r.id]}
-                    onChange={() =>
-                      setHiddenOrderIds((prev) => ({
-                        ...prev,
-                        [r.id]: !prev[r.id],
-                      }))
-                    }
-                    className="accent-[#00f2fe] cursor-pointer"
-                  />
-                </td>
-                <td className="py-1.5 px-2 text-gray-400 font-bold">
-                  {r.orderNo || String(i + 1)}
-                </td>
-                <td className="py-1.5 px-2.5 font-black text-[#00f2fe]">{r.contrato}</td>
-                <td className="py-1.5 px-2.5 text-emerald-300 font-bold">
-                  {r.reportado || '0'}
-                </td>
-                <td className="py-1.5 px-2.5 text-gray-300">{r.ed || '0'}</td>
-                <td className="py-1.5 px-2.5">
-                  {r.isPcZero ? (
-                    <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-500 text-black font-black text-[11px]">
-                      0
-                    </span>
-                  ) : (
-                    <span className="font-black text-amber-300">{r.pcRaw}</span>
-                  )}
-                </td>
-              </tr>
-            ))
-          )}
-        </tbody>
-      </table>
-    </div>
-  );
 
   return (
     <div className="space-y-4 pb-12">
@@ -2909,7 +2025,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           </div>
         </div>
 
-        {/* Barra Dinámica de Semanas Cerradas */}
         <div className="pt-2.5 border-t border-white/10 flex flex-wrap items-center gap-2">
           <div className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase text-gray-400 mr-1">
             <History className="w-3.5 h-3.5 text-[#00f2fe]" />
@@ -2946,7 +2061,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         </div>
       </div>
 
-      {/* Notificaciones */}
       {notification && (
         <div
           className={`p-3 rounded-xl text-xs flex items-center justify-between gap-2 ${
@@ -3125,7 +2239,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             </div>
           )}
 
-          {/* KPIs Consolidados del Día */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-[#12161f] border border-white/10 rounded-2xl p-3.5">
               <div className="text-[10px] font-bold uppercase text-gray-400">
@@ -3169,7 +2282,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             </div>
           </div>
 
-          {/* Selector de Día + Buscador Global + Tabla de Captura / Auditoría Match */}
           <div className="bg-[#12161f] border border-white/10 rounded-2xl p-4 space-y-3 shadow-lg">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center bg-[#0d1017] p-1 rounded-xl border border-white/10 gap-1">
@@ -3238,7 +2350,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
               </div>
             </div>
 
-            {/* Pestañas de los 7 Módulos + Sub-pestaña Captura vs Auditoría Match */}
             {!isGlobalSearchActive ? (
               <div className="space-y-2.5 pt-2 border-t border-white/10">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3288,7 +2399,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                     })}
                   </div>
 
-                  {/* Barra de Gestión de Filas */}
                   {!isReadOnlyBackup && moduleSubMode === 'CAPTURA' && (
                     <div className="flex flex-wrap items-center gap-2 bg-[#0d1017] px-3 py-1.5 rounded-xl border border-white/10">
                       <span className="text-[10px] font-bold uppercase text-gray-400">Insertar</span>
@@ -3371,7 +2481,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                   )}
                 </div>
 
-                {/* Sub-pestaña Captura vs Auditoría/Match */}
                 <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0d1017] p-1.5 rounded-xl border border-white/10">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
@@ -3820,13 +2929,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                                   disabled={isReadOnlyBackup}
                                   value={repDisplay}
                                   placeholder="0"
-                                  title={
-                                    isExcludedInCuadre
-                                      ? 'Excluido de la suma del reporte desde Modo Cuadre'
-                                      : priorWeekInfo.isPrior
-                                      ? 'Excluido de la suma de esta semana (capturado en semana anterior)'
-                                      : undefined
-                                  }
                                   onChange={(e) => {
                                     const val = e.target.value;
                                     setDraftCells((prev) => ({ ...prev, [repKey]: val }));
@@ -4045,888 +3147,56 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
             {/* SUB-VISTA B: AUDITORÍA / MATCH */}
             {!isGlobalSearchActive && moduleSubMode === 'MATCH' && (
-              <div className="space-y-4">
-                <div className="bg-[#0d1017] p-3 rounded-xl border border-white/10 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setMatchFilter('ALL')}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                          matchFilter === 'ALL'
-                            ? 'bg-[#00f2fe] text-[#0b0e14]'
-                            : 'bg-white/5 text-gray-300 hover:text-white'
-                        }`}
-                      >
-                        Todos
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setMatchFilter('MATCHED')}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                          matchFilter === 'MATCHED'
-                            ? 'bg-emerald-500 text-black'
-                            : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25'
-                        }`}
-                      >
-                        🟢 Reportado y Capturado
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setMatchFilter('ONLY_CAPTURED')}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                          matchFilter === 'ONLY_CAPTURED'
-                            ? 'bg-amber-400 text-black'
-                            : 'bg-amber-500/15 text-amber-300 border border-amber-500/35 hover:bg-amber-500/25'
-                        }`}
-                      >
-                        🟡 Solo Capturado
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setMatchFilter('ONLY_REPORTED')}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                          matchFilter === 'ONLY_REPORTED'
-                            ? 'bg-slate-200 text-black'
-                            : 'bg-white/10 text-gray-200 border border-white/20 hover:bg-white/15'
-                        }`}
-                      >
-                        ⚪ Falta por Capturar
-                      </button>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <div className="relative">
-                        <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="text"
-                          placeholder="Filtrar PO o Estilo en Match..."
-                          value={matchSearchTerm}
-                          onChange={(e) => setMatchSearchTerm(e.target.value)}
-                          className="pl-8 pr-7 py-1.5 rounded-lg bg-[#12161f] border border-white/15 focus:border-[#00f2fe] text-xs text-white placeholder-gray-500 outline-none w-52"
-                        />
-                        {matchSearchTerm && (
-                          <button
-                            type="button"
-                            onClick={() => setMatchSearchTerm('')}
-                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white cursor-pointer"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={executeNativePrintMatch}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs transition-all cursor-pointer shadow-[0_0_12px_rgba(0,242,254,0.25)]"
-                      >
-                        <Printer className="w-3.5 h-3.5" />
-                        <span>Imprimir Match</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/10">
-                    <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase text-gray-400 mr-1">
-                      <Filter className="w-3 h-3 text-[#00f2fe]" />
-                      <span>Categoría:</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setMatchCategoryFilter('ALL')}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
-                        matchCategoryFilter === 'ALL'
-                          ? 'bg-white text-black'
-                          : 'bg-white/5 text-gray-300 hover:text-white'
-                      }`}
-                    >
-                      Todas
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMatchCategoryFilter('CUSTOM')}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
-                        matchCategoryFilter === 'CUSTOM'
-                          ? 'bg-emerald-400 text-black'
-                          : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25'
-                      }`}
-                    >
-                      Personalizadas (CTM)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMatchCategoryFilter('SIZING_PACK')}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
-                        matchCategoryFilter === 'SIZING_PACK'
-                          ? 'bg-purple-400 text-black'
-                          : 'bg-purple-500/15 text-purple-300 border border-purple-500/35 hover:bg-purple-500/25'
-                      }`}
-                    >
-                      Sizing Packs
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMatchCategoryFilter('STOCK')}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
-                        matchCategoryFilter === 'STOCK'
-                          ? 'bg-indigo-400 text-black'
-                          : 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/35 hover:bg-indigo-500/25'
-                      }`}
-                    >
-                      Stock
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMatchCategoryFilter('TS')}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
-                        matchCategoryFilter === 'TS'
-                          ? 'bg-sky-400 text-black'
-                          : 'bg-sky-500/15 text-sky-300 border border-sky-500/35 hover:bg-sky-500/25'
-                      }`}
-                    >
-                      TS (Team Spirit)
-                    </button>
-                  </div>
-
-                  {availableMatchStyles.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/10">
-                      <span className="text-[10px] font-black uppercase text-gray-400 mr-1">
-                        Estilos ({matchSelectedStyles.length > 0 ? `${matchSelectedStyles.length} sel.` : 'Todos'}):
-                      </span>
-                      {matchSelectedStyles.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setMatchSelectedStyles([])}
-                          className="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40 text-[10px] font-black cursor-pointer"
-                        >
-                          Limpiar ({matchSelectedStyles.length})
-                        </button>
-                      )}
-                      {availableMatchStyles.map((st) => {
-                        const active = matchSelectedStyles.includes(st);
-                        return (
-                          <button
-                            key={st}
-                            type="button"
-                            onClick={() => toggleMatchStyle(st)}
-                            className={`px-2 py-0.5 rounded-md font-mono text-[11px] font-bold transition-all cursor-pointer border ${
-                              active
-                                ? 'bg-[#00f2fe] text-[#0b0e14] border-[#00f2fe] font-black'
-                                : 'bg-[#12161f] text-gray-300 border-white/10 hover:border-white/30'
-                            }`}
-                          >
-                            {st}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                {loadingSupervisor ? (
-                  <div className="py-12 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
-                    <RefreshCw className="w-4 h-4 animate-spin text-[#00f2fe]" />
-                    <span>Cargando tabla de Auditoría / Match de {supervisorTabName}...</span>
-                  </div>
-                ) : matchBlocks.length > 0 ? (
-                  <div className="space-y-5">
-                    {matchBlocks.map((blk) => {
-                      const q = matchSearchTerm.trim().toLowerCase();
-
-                      const filteredCap = blk.capturedRows.filter((item) => {
-                        if (
-                          q &&
-                          !item.po.toLowerCase().includes(q) &&
-                          !item.estilo.toLowerCase().includes(q) &&
-                          !item.color.toLowerCase().includes(q)
-                        ) {
-                          return false;
-                        }
-                        if (matchFilter === 'MATCHED' && item.status !== 'MATCHED') return false;
-                        if (matchFilter === 'ONLY_CAPTURED' && item.status !== 'ONLY_CAPTURED') {
-                          return false;
-                        }
-                        if (matchFilter === 'ONLY_REPORTED') return false;
-                        if (
-                          matchCategoryFilter !== 'ALL' &&
-                          item.category !== matchCategoryFilter
-                        ) {
-                          return false;
-                        }
-                        if (
-                          matchSelectedStyles.length > 0 &&
-                          !matchSelectedStyles.includes(item.estilo.toUpperCase())
-                        ) {
-                          return false;
-                        }
-                        return true;
-                      });
-
-                      const filteredRep = blk.reportedRows.filter((item) => {
-                        if (
-                          q &&
-                          !item.po.toLowerCase().includes(q) &&
-                          !item.estilo.toLowerCase().includes(q)
-                        ) {
-                          return false;
-                        }
-                        if (matchFilter === 'MATCHED' && item.status !== 'MATCHED') return false;
-                        if (matchFilter === 'ONLY_REPORTED' && item.status !== 'ONLY_REPORTED') {
-                          return false;
-                        }
-                        if (matchFilter === 'ONLY_CAPTURED') return false;
-                        if (
-                          matchCategoryFilter !== 'ALL' &&
-                          item.category !== matchCategoryFilter
-                        ) {
-                          return false;
-                        }
-                        if (
-                          matchSelectedStyles.length > 0 &&
-                          !matchSelectedStyles.includes(item.estilo.toUpperCase())
-                        ) {
-                          return false;
-                        }
-                        return true;
-                      });
-
-                      return (
-                        <div
-                          key={blk.title}
-                          className="rounded-2xl border border-white/15 bg-[#0d1017] p-4 space-y-3"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
-                            <div className="flex items-center gap-2">
-                              <span className="px-3 py-1 rounded-lg bg-blue-600/30 border border-blue-400/40 text-blue-200 font-black text-xs uppercase">
-                                {blk.title}
-                              </span>
-                              <span className="text-[11px] font-mono text-gray-400">
-                                Capturados: <strong className="text-white">{blk.capturedRows.length}</strong> • Reportados:{' '}
-                                <strong className="text-white">{blk.reportedRows.length}</strong>
-                              </span>
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-                              <span className="px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-gray-300">
-                                Total Cap: <strong className="text-emerald-300">{blk.totalCapturado}</strong>
-                              </span>
-                              <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
-                                Pers: <strong>{blk.personalizadas}</strong> ({blk.percent})
-                              </span>
-                              <span className="px-2.5 py-1 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-300">
-                                Stock: <strong>{blk.stock}</strong>
-                              </span>
-                              <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300">
-                                Meta: <strong>{blk.meta}</strong> • Falta: <strong>{blk.falta}</strong>
-                              </span>
-                            </div>
-                          </div>
-
-                          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-                            <div className="xl:col-span-7 overflow-auto max-h-[50vh] custom-scrollbar rounded-xl border border-white/10">
-                              <div className="bg-blue-800/60 text-white font-black uppercase text-[11px] px-3 py-1.5 text-center tracking-wider">
-                                CAPTURADO EN NEWSOFT ({filteredCap.length})
-                              </div>
-                              <table className="w-full text-center text-xs font-mono border-collapse">
-                                <thead className="sticky top-0 bg-[#161c28] text-[10px] text-gray-300 uppercase">
-                                  <tr className="border-b border-white/10">
-                                    <th className="py-2 px-2 w-12">TS</th>
-                                    <th className="py-2 px-2.5">PO CAPTURADO</th>
-                                    <th className="py-2 px-2.5">ESTILO</th>
-                                    <th className="py-2 px-2.5">COLOR</th>
-                                    <th className="py-2 px-2.5 text-right"># CAPTURADO</th>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-white/5">
-                                  {filteredCap.length === 0 ? (
-                                    <tr>
-                                      <td colSpan={5} className="py-8 text-gray-500 text-xs">
-                                        Sin registros con el filtro seleccionado.
-                                      </td>
-                                    </tr>
-                                  ) : (
-                                    filteredCap.map((c) => {
-                                      const isMatched = c.status === 'MATCHED';
-                                      return (
-                                        <tr
-                                          key={c.id}
-                                          className={
-                                            isMatched
-                                              ? 'bg-emerald-500/20 text-emerald-100 hover:bg-emerald-500/25'
-                                              : 'bg-amber-500/20 text-amber-100 hover:bg-amber-500/25'
-                                          }
-                                        >
-                                          <td className="py-1.5 px-2 font-black">
-                                            {c.ts ? (
-                                              <span className="px-1.5 py-0.5 rounded bg-sky-500 text-black text-[9px]">
-                                                {c.ts}
-                                              </span>
-                                            ) : (
-                                              ''
-                                            )}
-                                          </td>
-                                          <td className="py-1.5 px-2.5 font-black">{c.po}</td>
-                                          <td className="py-1.5 px-2.5 font-bold">{c.estilo}</td>
-                                          <td className="py-1.5 px-2.5">{c.color}</td>
-                                          <td className="py-1.5 px-2.5 text-right font-black">
-                                            {c.capturado}
-                                          </td>
-                                        </tr>
-                                      );
-                                    })
-                                  )}
-                                </tbody>
-                              </table>
-                            </div>
-
-                            <div className="xl:col-span-5 overflow-auto max-h-[50vh] custom-scrollbar rounded-xl border border-white/10">
-                              <div className="bg-indigo-800/60 text-white font-black uppercase text-[11px] px-3 py-1.5 text-center tracking-wider">
-                                REPORTADO POR SUPERVISOR ({filteredRep.length})
-                              </div>
-                              <table className="w-full text-center text-xs font-mono border-collapse">
-                                <thead className="sticky top-0 bg-[#161c28] text-[10px] text-gray-300 uppercase">
-                                  <tr className="border-b border-white/10">
-                                    <th className="py-2 px-2.5">PO REPORTADO</th>
-                                    <th className="py-2 px-2.5">ESTILO</th>
-                                    <th className="py-2 px-2.5 text-right">QTY REPORTADA</th>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-white/5">
-                                  {filteredRep.length === 0 ? (
-                                    <tr>
-                                      <td colSpan={3} className="py-8 text-gray-500 text-xs">
-                                        Sin registros con el filtro seleccionado.
-                                      </td>
-                                    </tr>
-                                  ) : (
-                                    filteredRep.map((r) => {
-                                      const isMatched = r.status === 'MATCHED';
-                                      return (
-                                        <tr
-                                          key={r.id}
-                                          className={
-                                            isMatched
-                                              ? 'bg-emerald-500/20 text-emerald-100 hover:bg-emerald-500/25'
-                                              : 'bg-white/[0.04] text-gray-100 hover:bg-white/10'
-                                          }
-                                        >
-                                          <td className="py-1.5 px-2.5 font-black">{r.po}</td>
-                                          <td className="py-1.5 px-2.5 font-bold">{r.estilo}</td>
-                                          <td className="py-1.5 px-2.5 text-right font-black">
-                                            {r.qty}
-                                          </td>
-                                        </tr>
-                                      );
-                                    })
-                                  )}
-                                </tbody>
-                              </table>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="py-10 text-center text-xs text-gray-500">
-                    No se encontraron datos de Match en {supervisorTabName}.
-                  </div>
-                )}
-              </div>
+              <CuadreFMatchView
+                supervisorSheet={supervisorSheet}
+                supervisorTabName={supervisorTabName}
+                selectedLine={selectedLine}
+                selectedDay={selectedDay}
+                weekData={weekData}
+                loadingSupervisor={loadingSupervisor}
+                authenticatedUser={authenticatedUser}
+                onBlockedPopup={handleBlockedPopup}
+              />
             )}
           </div>
 
-          {/* VISTA NATIVA DE LA HOJA DEL SUPERVISOR */}
-          <div className="bg-[#12161f] border border-[#00f2fe]/25 rounded-2xl p-4 md:p-5 shadow-lg space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 rounded-xl bg-blue-500/15 border border-blue-400/35 text-blue-300">
-                  <FileSpreadsheet className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-black uppercase text-white tracking-wide flex flex-wrap items-center gap-2">
-                    <span>
-                      Hoja del Supervisor •{' '}
-                      <span className="text-[#00f2fe]">{supervisorTabName}</span>
-                    </span>
-                  </h3>
-                  <p className="text-[11px] text-gray-400">
-                    {parsedSupervisor?.isDualC1C2
-                      ? 'Incluye Celda 1 (Reversible / FB. Rev.) y Celda 2 (Falditas) en paralelo listos para imprimir'
-                      : 'Se actualiza al instante al digitar arriba • Usa "Ocultar PC = 0" para ocultar órdenes completadas'}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setHideZeroPcRows((prev) => !prev)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-black transition-all cursor-pointer ${
-                    hideZeroPcRows
-                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
-                      : 'bg-[#0d1017] border-white/15 text-gray-300 hover:border-white/30'
-                  }`}
-                >
-                  {hideZeroPcRows ? (
-                    <Eye className="w-3.5 h-3.5" />
-                  ) : (
-                    <EyeOff className="w-3.5 h-3.5 text-amber-300" />
-                  )}
-                  <span>
-                    {hideZeroPcRows
-                      ? `Mostrando pendientes (${zeroPcCount} en 0 ocultas)`
-                      : `Ocultar PC = 0 (${zeroPcCount})`}
-                  </span>
-                </button>
-
-                {hiddenCountTotal > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setHideZeroPcRows(false);
-                      setHiddenOrderIds({});
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-amber-300 border border-white/10 text-xs font-bold cursor-pointer"
-                  >
-                    <CheckSquare className="w-3.5 h-3.5" />
-                    <span>Mostrar todas ({totalOrdersCount})</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setIsPrintModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs transition-all cursor-pointer shadow-[0_0_12px_rgba(0,242,254,0.25)]"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>Imprimir Hoja</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => loadSupervisorSheet(selectedLine, selectedFileId, false)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 text-xs font-bold border border-white/10 cursor-pointer"
-                >
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 ${
-                      loadingSupervisor ? 'animate-spin text-[#00f2fe]' : ''
-                    }`}
-                  />
-                  <span>Refrescar</span>
-                </button>
-              </div>
-            </div>
-
-            {loadingSupervisor ? (
-              <div className="py-12 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
-                <RefreshCw className="w-4 h-4 animate-spin text-[#00f2fe]" />
-                <span>Cargando datos nativos de {supervisorTabName}...</span>
-              </div>
-            ) : parsedSupervisor ? (
-              <div className="space-y-4">
-                <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#0d1017]">
-                  <div className="bg-blue-700/80 text-white text-center font-black uppercase text-xs py-1.5 tracking-wider border-b border-white/15">
-                    {parsedSupervisor.subtitle} • {parsedSupervisor.title}
-                    {parsedSupervisor.semana ? ` (Semana ${parsedSupervisor.semana})` : ''}
-                  </div>
-
-                  <table className="w-full text-center text-[11px] font-mono border-collapse">
-                    <thead>
-                      <tr className="bg-[#161c28] text-gray-200 border-b border-white/10">
-                        <th rowSpan={2} className="px-2.5 py-2 border-r border-white/10 font-black">
-                          SUPERVISOR
-                        </th>
-                        <th rowSpan={2} className="px-2 py-2 border-r border-white/10 font-black">
-                          NO. MÓDULO
-                        </th>
-                        {parsedSupervisor.dayHeaders.map((dh, idx) => (
-                          <th
-                            key={idx}
-                            colSpan={2}
-                            className="px-2 py-1.5 border-r border-white/10 font-black text-[#00f2fe]"
-                          >
-                            <div>{dh.day}</div>
-                            <div className="text-[9px] text-gray-400 font-normal">{dh.date}</div>
-                          </th>
-                        ))}
-                        <th
-                          rowSpan={2}
-                          className="px-2 py-2 border-r border-white/10 font-black text-amber-200"
-                        >
-                          META
-                        </th>
-                        <th
-                          rowSpan={2}
-                          className="px-2 py-2 border-r border-white/10 font-black text-pink-300"
-                        >
-                          TOTAL SUP.
-                        </th>
-                        <th
-                          rowSpan={2}
-                          className="px-2 py-2 border-r border-white/10 font-black text-emerald-300"
-                        >
-                          DIGITADA N/S
-                        </th>
-                        <th
-                          rowSpan={2}
-                          className="px-2 py-2 border-r border-white/10 font-black text-amber-300"
-                        >
-                          DIFERENCIA
-                        </th>
-                        <th
-                          rowSpan={2}
-                          className={`px-2.5 py-2 font-black text-orange-300 bg-orange-500/15 ${
-                            parsedSupervisor.isDualC1C2 ? 'border-r border-white/10' : ''
-                          }`}
-                        >
-                          FALTA POR ALMACÉN
-                        </th>
-                        {parsedSupervisor.isDualC1C2 && (
-                          <th
-                            rowSpan={2}
-                            className="px-2.5 py-2 font-black bg-indigo-500/20 text-indigo-200"
-                          >
-                            <div className="text-[9px] uppercase tracking-wider text-indigo-300">
-                              {parsedSupervisor.totalPlusRevHeaderTop}
-                            </div>
-                            <div className="text-sm font-black text-amber-300 mt-0.5">
-                              {parsedSupervisor.totalPlusRevHeaderValue}
-                            </div>
-                          </th>
-                        )}
-                      </tr>
-                      <tr className="bg-[#121722] text-[9px] text-gray-400 border-b border-white/10">
-                        {parsedSupervisor.dayHeaders.map((_, idx) => (
-                          <React.Fragment key={idx}>
-                            <th className="px-1.5 py-1 border-r border-white/5">REP. SUP</th>
-                            <th className="px-1.5 py-1 border-r border-white/10">REP. N/S</th>
-                          </React.Fragment>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-white/10">
-                      {parsedSupervisor.summaryRows.map((sr) => {
-                        const rowCls = sr.isGrandTotal
-                          ? 'bg-blue-500/15 font-black text-white'
-                          : sr.isSubTotal
-                          ? 'bg-white/[0.05] font-black text-gray-200'
-                          : sr.isSubMetric
-                          ? 'bg-white/[0.02] text-gray-400 text-[10px]'
-                          : 'text-white font-bold';
-
-                        const lineAlmacenKey = sr.lineKey
-                          ? getAlmacenKeyForLine(sr.lineKey)
-                          : '';
-                        const lineAlmacenVal = lineAlmacenKey
-                          ? faltaAlmacenByLine[lineAlmacenKey] ?? ''
-                          : '';
-
-                        return (
-                          <tr key={sr.id} className={rowCls}>
-                            <td className="px-2.5 py-1.5 border-r border-white/10 font-black">
-                              {sr.supervisorName}
-                            </td>
-                            <td
-                              className={`px-2 py-1.5 border-r border-white/10 ${
-                                sr.isSubMetric
-                                  ? 'text-cyan-300 font-bold'
-                                  : 'text-[#00f2fe] font-black'
-                              }`}
-                            >
-                              {sr.moduleLabel}
-                            </td>
-                            {sr.dayPairs.map((p, idx) => (
-                              <React.Fragment key={idx}>
-                                <td className="px-1.5 py-1.5 border-r border-white/5 text-pink-300">
-                                  {p.sup}
-                                </td>
-                                <td className="px-1.5 py-1.5 border-r border-white/10 text-emerald-300">
-                                  {sr.isSubMetric ? '' : p.ns}
-                                </td>
-                              </React.Fragment>
-                            ))}
-                            <td className="px-2 py-1.5 border-r border-white/10 text-amber-200">
-                              {sr.meta || ''}
-                            </td>
-                            <td className="px-2 py-1.5 border-r border-white/10 text-pink-300">
-                              {sr.prodTotalSup}
-                            </td>
-                            <td className="px-2 py-1.5 border-r border-white/10 text-emerald-300">
-                              {sr.isSubMetric ? '' : sr.prodTotalNs}
-                            </td>
-                            <td
-                              className={`px-2 py-1.5 border-r border-white/10 ${
-                                sr.isSubMetric
-                                  ? ''
-                                  : sr.diferencia === 0
-                                  ? 'text-emerald-300'
-                                  : sr.diferencia > 0
-                                  ? 'text-[#00f2fe]'
-                                  : 'text-rose-400'
-                              }`}
-                            >
-                              {sr.isSubMetric ? '' : sr.diferencia}
-                            </td>
-                            <td
-                              className={`px-2 py-1 bg-orange-500/10 ${
-                                parsedSupervisor.isDualC1C2 ? 'border-r border-white/10' : ''
-                              }`}
-                            >
-                              {sr.lineKey ? (
-                                <input
-                                  type="number"
-                                  disabled={isReadOnlyBackup}
-                                  value={lineAlmacenVal}
-                                  placeholder="0"
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    setFaltaAlmacenByLine((prev) => ({
-                                      ...prev,
-                                      [lineAlmacenKey]: val,
-                                    }));
-                                  }}
-                                  onBlur={(e) =>
-                                    commitFaltaAlmacenForLine(sr.lineKey!, e.target.value)
-                                  }
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      commitFaltaAlmacenForLine(
-                                        sr.lineKey!,
-                                        (e.target as HTMLInputElement).value
-                                      );
-                                      (e.target as HTMLInputElement).blur();
-                                    }
-                                  }}
-                                  className="w-16 px-1.5 py-0.5 text-center rounded bg-[#12161f] border border-orange-400/50 focus:border-orange-300 text-orange-300 font-mono font-black outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                                />
-                              ) : sr.isSubTotal || sr.isGrandTotal ? (
-                                <span className="text-orange-300 font-black">
-                                  {sr.faltaAlmacen}
-                                </span>
-                              ) : (
-                                ''
-                              )}
-                            </td>
-                            {parsedSupervisor.isDualC1C2 && (
-                              <td className="px-2.5 py-1.5 bg-indigo-500/10 text-[10px] font-black text-indigo-200 whitespace-nowrap">
-                                {sr.extraSVal || ''}
-                              </td>
-                            )}
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-
-                {parsedSupervisor.isDualC1C2 ? (
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    {renderDualMiniTable(parsedSupervisor.c1Title, visibleC1Orders)}
-                    {renderDualMiniTable(parsedSupervisor.c2Title, visibleC2Orders)}
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#0d1017]">
-                    <table className="w-full text-center text-xs font-mono border-collapse">
-                      <thead>
-                        <tr className="bg-[#121722] text-[10px] font-black uppercase border-b border-white/10">
-                          <th className="py-2 px-2.5 w-12 text-gray-400">Imprimir</th>
-                          <th className="py-2 px-2 text-gray-400">#</th>
-                          <th
-                            colSpan={4}
-                            className="py-2 px-3 bg-blue-600/25 text-blue-200 border-x border-white/10"
-                          >
-                            DATOS QUE VAN PARA EL SHIPPING
-                          </th>
-                          <th
-                            colSpan={4}
-                            className="py-2 px-3 bg-cyan-600/20 text-[#00f2fe]"
-                          >
-                            {parsedSupervisor.title}
-                          </th>
-                        </tr>
-                        <tr className="bg-[#0f141e] text-[10px] font-bold uppercase text-gray-400 border-b border-white/10">
-                          <th className="py-2 px-2.5">Imp.</th>
-                          <th className="py-2 px-2">Orden</th>
-                          <th className="py-2 px-2.5 border-l border-white/10">PO</th>
-                          <th className="py-2 px-2.5">QTY</th>
-                          <th className="py-2 px-2.5">STYLE</th>
-                          <th className="py-2 px-2.5 border-r border-white/10">COLOR</th>
-                          <th className="py-2 px-2.5">CONTRATO</th>
-                          <th className="py-2 px-2.5">REPORTADO</th>
-                          <th className="py-2 px-2.5">ED</th>
-                          <th className="py-2 px-2.5">PC</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-white/5">
-                        {visibleSingleOrders.map((r) => (
-                          <tr
-                            key={r.id}
-                            className={
-                              r.isPcZero
-                                ? 'bg-emerald-500/10 hover:bg-emerald-500/15'
-                                : 'hover:bg-white/5'
-                            }
-                          >
-                            <td className="py-2 px-2.5">
-                              <input
-                                type="checkbox"
-                                checked={!hiddenOrderIds[r.id]}
-                                onChange={() =>
-                                  setHiddenOrderIds((prev) => ({
-                                    ...prev,
-                                    [r.id]: !prev[r.id],
-                                  }))
-                                }
-                                className="accent-[#00f2fe] cursor-pointer"
-                              />
-                            </td>
-                            <td className="py-2 px-2 text-gray-400 font-bold">{r.orderNo}</td>
-                            <td className="py-2 px-2.5 border-l border-white/10 font-black text-white">
-                              {r.shippingPo}
-                            </td>
-                            <td className="py-2 px-2.5 text-gray-200">{r.shippingQty}</td>
-                            <td className="py-2 px-2.5 font-bold text-gray-200">
-                              {r.shippingStyle}
-                            </td>
-                            <td className="py-2 px-2.5 border-r border-white/10 text-gray-300">
-                              {r.shippingColor}
-                            </td>
-                            <td className="py-2 px-2.5 font-black text-[#00f2fe]">
-                              {r.contrato}
-                            </td>
-                            <td className="py-2 px-2.5 text-emerald-300 font-bold">
-                              {r.reportado || '0'}
-                            </td>
-                            <td className="py-2 px-2.5 text-gray-300">{r.ed || '0'}</td>
-                            <td className="py-2 px-2.5">
-                              {r.isPcZero ? (
-                                <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-emerald-500 text-black font-black text-[11px]">
-                                  0
-                                </span>
-                              ) : (
-                                <span className="font-black text-amber-300">{r.pcRaw}</span>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="py-10 text-center text-xs text-gray-500">
-                No se pudo cargar la hoja del supervisor ({supervisorTabName}).
-              </div>
-            )}
-
-            {/* Galería de Capturas de Pantalla Múltiples (Ctrl + V) */}
-            <div
-              tabIndex={0}
-              onPaste={handlePasteScreenshot}
-              className="rounded-2xl border-2 border-dashed border-[#00f2fe]/40 hover:border-[#00f2fe] focus:border-[#39ff14] bg-[#0d1017] p-4 transition-colors outline-none space-y-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-black uppercase text-[#00f2fe]">
-                  <ClipboardPaste className="w-4 h-4" />
-                  <span>
-                    Capturas de Pantalla ({supervisorTabName}) — Haz clic aquí y presiona Ctrl + V
-                    para agregar una o varias fotos ({activeScreenshotsList.length})
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/*"
-                    multiple
-                    onChange={handleFileUploadScreenshot}
-                    className="hidden"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-gray-200 border border-white/10 text-xs font-bold cursor-pointer"
-                  >
-                    <ImageIcon className="w-3.5 h-3.5 text-[#00f2fe]" />
-                    <span>Subir Imagen(es)</span>
-                  </button>
-
-                  {activeScreenshotsList.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleClearAllScreenshots}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40 text-xs font-bold cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Quitar Todas ({activeScreenshotsList.length})</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {activeScreenshotsList.length > 0 ? (
-                <div
-                  className={`grid gap-4 ${
-                    activeScreenshotsList.length > 1 ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'
-                  }`}
-                >
-                  {activeScreenshotsList.map((item) => (
-                    <div
-                      key={item.id}
-                      className="rounded-xl overflow-hidden border border-white/15 bg-[#12161f] p-2.5 space-y-2"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <input
-                          type="text"
-                          value={item.label}
-                          onChange={(e) => updateScreenshotLabel(item.id, e.target.value)}
-                          placeholder="Etiqueta (ej. CELDA 1, CELDA 2)..."
-                          className="px-2.5 py-1 rounded-lg bg-[#0d1017] border border-white/15 focus:border-[#00f2fe] text-xs font-black uppercase text-[#00f2fe] outline-none flex-1"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => removeSingleScreenshot(item.id)}
-                          title="Eliminar esta captura"
-                          className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                      <div className="rounded-lg overflow-hidden bg-white p-2 flex justify-center">
-                        <img
-                          src={item.dataUrl}
-                          alt={item.label}
-                          className="max-h-[300px] w-auto object-contain"
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="py-6 text-center text-xs text-gray-400">
-                  Haz clic dentro de este recuadro y presiona{' '}
-                  <kbd className="px-2 py-0.5 rounded bg-white/10 text-white font-mono">
-                    Ctrl + V
-                  </kbd>{' '}
-                  para pegar la captura de <strong>CELDA 1</strong> y luego vuelve a presionar{' '}
-                  <kbd className="px-2 py-0.5 rounded bg-white/10 text-white font-mono">
-                    Ctrl + V
-                  </kbd>{' '}
-                  para agregar la captura de <strong>CELDA 2</strong>. Todas saldrán juntas al
-                  imprimir.
-                </div>
-              )}
-            </div>
-          </div>
+          {/* PANEL DE HOJA DEL SUPERVISOR + CAPTURAS CTRL+V */}
+          <CuadreFSupervisorPanel
+            parsedSupervisor={parsedSupervisor}
+            supervisorTabName={supervisorTabName}
+            selectedLine={selectedLine}
+            selectedFileId={selectedFileId}
+            isReadOnlyBackup={isReadOnlyBackup}
+            loadingSupervisor={loadingSupervisor}
+            hideZeroPcRows={hideZeroPcRows}
+            setHideZeroPcRows={setHideZeroPcRows}
+            hiddenOrderIds={hiddenOrderIds}
+            setHiddenOrderIds={setHiddenOrderIds}
+            visibleC1Orders={visibleC1Orders}
+            visibleC2Orders={visibleC2Orders}
+            visibleSingleOrders={visibleSingleOrders}
+            totalOrdersCount={totalOrdersCount}
+            visibleOrdersCount={visibleOrdersCount}
+            zeroPcCount={zeroPcCount}
+            faltaAlmacenByLine={faltaAlmacenByLine}
+            setFaltaAlmacenByLine={setFaltaAlmacenByLine}
+            getAlmacenKeyForLine={getAlmacenKeyForLine}
+            commitFaltaAlmacenForLine={commitFaltaAlmacenForLine}
+            activeScreenshotsList={activeScreenshotsList}
+            onPasteScreenshot={handlePasteScreenshot}
+            onFileUploadScreenshot={handleFileUploadScreenshot}
+            onUpdateScreenshotLabel={updateScreenshotLabel}
+            onRemoveSingleScreenshot={removeSingleScreenshot}
+            onClearAllScreenshots={handleClearAllScreenshots}
+            onOpenPrintModal={() => setIsPrintModalOpen(true)}
+            onRefreshSupervisor={() =>
+              loadSupervisorSheet(selectedLine, selectedFileId, false)
+            }
+          />
         </div>
       )}
 
-      {/* VISTA 2: PESTAÑAS DE RESUMEN (RG, RG/DIA, VALIDACIÓN, ETC.) */}
+      {/* VISTA 2: PESTAÑAS DE RESUMEN */}
       {activeView !== 'DIAS_LINEAS' && activeView !== 'MODO_CUADRE' && (
         <div className="bg-[#12161f] border border-[#00f2fe]/25 rounded-2xl p-4 md:p-5 shadow-lg space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
@@ -4968,7 +3238,15 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
               <button
                 type="button"
-                onClick={executeNativePrintSummaryTab}
+                onClick={() =>
+                  printCuadreFSummaryTab({
+                    filteredSummaryRows,
+                    activeView,
+                    activeFileName,
+                    authenticatedUser,
+                    onBlockedPopup: handleBlockedPopup,
+                  })
+                }
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs transition-all cursor-pointer shadow-[0_0_12px_rgba(0,242,254,0.25)]"
               >
                 <Printer className="w-3.5 h-3.5" />
@@ -5049,7 +3327,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         </div>
       )}
 
-      {/* MODAL DE IMPRESIÓN ESTILO INVENTARIO */}
+      {/* MODAL DE IMPRESIÓN */}
       {isPrintModalOpen && parsedSupervisor && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
           <div className="bg-[#12161f] border border-[#00f2fe]/45 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
@@ -5074,7 +3352,23 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             <div className="space-y-2.5">
               <button
                 type="button"
-                onClick={() => executeNativePrintSupervisor('filtered')}
+                onClick={() => {
+                  setIsPrintModalOpen(false);
+                  printCuadreFSupervisor({
+                    mode: 'filtered',
+                    parsedSupervisor,
+                    supervisorTabName,
+                    selectedDay,
+                    authenticatedUser,
+                    visibleC1Orders,
+                    visibleC2Orders,
+                    visibleSingleOrders,
+                    visibleOrdersCount,
+                    totalOrdersCount,
+                    activeScreenshotsList,
+                    onBlockedPopup: handleBlockedPopup,
+                  });
+                }}
                 className="w-full p-3.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/50 text-left flex items-center justify-between transition-all cursor-pointer"
               >
                 <div>
@@ -5092,7 +3386,23 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
               <button
                 type="button"
-                onClick={() => executeNativePrintSupervisor('all')}
+                onClick={() => {
+                  setIsPrintModalOpen(false);
+                  printCuadreFSupervisor({
+                    mode: 'all',
+                    parsedSupervisor,
+                    supervisorTabName,
+                    selectedDay,
+                    authenticatedUser,
+                    visibleC1Orders,
+                    visibleC2Orders,
+                    visibleSingleOrders,
+                    visibleOrdersCount,
+                    totalOrdersCount,
+                    activeScreenshotsList,
+                    onBlockedPopup: handleBlockedPopup,
+                  });
+                }}
                 className="w-full p-3.5 rounded-xl bg-[#0d1017] hover:bg-white/5 border border-white/15 text-left flex items-center justify-between transition-all cursor-pointer"
               >
                 <div>
