@@ -29,9 +29,18 @@ import {
   Printer,
   MapPin,
   ArrowUp,
-  ArrowDown
+  ArrowDown,
+  History
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
+import {
+  NewsoftCsvBatchModals,
+  NewsoftCsvCandidateItem,
+  NewsoftCsvClosedBatchLog,
+  NewsoftCsvFailedItem,
+  NewsoftCsvScopeChoice,
+  openNewsoftBatchPreviewWindow,
+} from './inventory/NewsoftCsvBatchModals';
 
 interface SheetRowItem {
   rowNumber: number;
@@ -266,6 +275,7 @@ const CSV_URL =
 const MASTER_PIN = '030621';
 const MAX_ARCHIVE_BATCH = 50;
 const MAX_NEWSOFT_CSV_BATCH = 100;
+const NEWSOFT_CLOSED_BATCHES_CACHE_KEY = 'nave6_newsoft_csv_closed_batches_v1';
 const DIGITADO_META_CACHE_KEY = 'nave6_digitado_meta_v1';
 const ACTIVITY_LOG_CACHE_KEY = 'nave6_season_activity_v1';
 const LOTES_CACHE_KEY = 'nave6_lotes_activos_cache_v1';
@@ -412,6 +422,33 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const [archivingZeroRows, setArchivingZeroRows] = useState<boolean>(false);
   const [exportingNewsoftCsv, setExportingNewsoftCsv] = useState<boolean>(false);
   const [isNewsoftCsvModalOpen, setIsNewsoftCsvModalOpen] = useState<boolean>(false);
+  const [newsoftProgressState, setNewsoftProgressState] = useState<{
+    active: boolean;
+    done: boolean;
+    processed: number;
+    total: number;
+    closedCount: number;
+    failedCount: number;
+    alcanceLabel: string;
+    fileName: string;
+  } | null>(null);
+  const [newsoftFailedItemsModal, setNewsoftFailedItemsModal] = useState<
+    NewsoftCsvFailedItem[] | null
+  >(null);
+  const [isNewsoftHistoryModalOpen, setIsNewsoftHistoryModalOpen] = useState<boolean>(false);
+  const [reopeningBatchId, setReopeningBatchId] = useState<string | null>(null);
+  const [closedCsvBatches, setClosedCsvBatches] = useState<NewsoftCsvClosedBatchLog[]>(() => {
+    try {
+      const saved = localStorage.getItem(NEWSOFT_CLOSED_BATCHES_CACHE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignorar
+    }
+    return [];
+  });
   const [notification, setNotification] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const [digitadoMetaMap, setDigitadoMetaMap] = useState<Record<string, DigitadoMeta>>(() => {
@@ -619,12 +656,14 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         sendingSlackRow !== null ||
         archivingZeroRows ||
         exportingNewsoftCsv ||
+        newsoftProgressState !== null ||
         unlockTargetRow !== null ||
         archiveZeroTargets !== null ||
         restoringInProgress ||
         isNewItemModalOpen ||
         isTabPrintModalOpen ||
         isNewsoftCsvModalOpen ||
+        isNewsoftHistoryModalOpen ||
         claimingLote ||
         releasingLoteId !== null
     );
@@ -640,12 +679,14 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     sendingSlackRow,
     archivingZeroRows,
     exportingNewsoftCsv,
+    newsoftProgressState,
     unlockTargetRow,
     archiveZeroTargets,
     restoringInProgress,
     isNewItemModalOpen,
     isTabPrintModalOpen,
     isNewsoftCsvModalOpen,
+    isNewsoftHistoryModalOpen,
     claimingLote,
     releasingLoteId
   ]);
@@ -2779,20 +2820,90 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     return filteredItems.slice(start, start + pageSize);
   }, [filteredItems, currentPage, pageSize]);
 
-  // Artículos elegibles en Validados OK para descarga CSV NewSoft (solo Diferencia = 0 y sin candado)
+  // Historial de Lotes CSV Cerrados (localStorage + Supabase)
+  const persistClosedCsvBatches = useCallback(
+    async (nextBatches: NewsoftCsvClosedBatchLog[]) => {
+      const trimmed = nextBatches.slice(0, 60);
+      setClosedCsvBatches(trimmed);
+      try {
+        localStorage.setItem(NEWSOFT_CLOSED_BATCHES_CACHE_KEY, JSON.stringify(trimmed));
+      } catch {
+        // Ignorar
+      }
+      try {
+        if (supabase) {
+          await supabase.from('boombah_announcements').upsert({
+            id: 'global_nave6_newsoft_csv_batches',
+            message: JSON.stringify(trimmed),
+            active: true,
+            priority: 'AVISO',
+            updated_by: activeUserLabel,
+            updated_at: new Date().toISOString(),
+          });
+        }
+      } catch {
+        // Ignorar
+      }
+    },
+    [activeUserLabel]
+  );
+
+  useEffect(() => {
+    (async () => {
+      try {
+        if (!supabase) return;
+        const { data } = await supabase
+          .from('boombah_announcements')
+          .select('message')
+          .eq('id', 'global_nave6_newsoft_csv_batches')
+          .maybeSingle();
+        if (data?.message) {
+          const parsed = JSON.parse(data.message);
+          if (Array.isArray(parsed)) {
+            setClosedCsvBatches(parsed);
+            localStorage.setItem(NEWSOFT_CLOSED_BATCHES_CACHE_KEY, JSON.stringify(parsed));
+          }
+        }
+      } catch {
+        // Ignorar
+      }
+    })();
+  }, []);
+
+  const userActiveLotesForCsv = useMemo(() => {
+    const sesionActiva = operadorNombre.trim().toLowerCase();
+    return parsedLotesActivos
+      .filter((l) => l.usuario.trim().toLowerCase() === sesionActiva)
+      .map((l) => ({
+        id: l.id,
+        lote: l.lote,
+        eligibleCount: l.matchedRows.filter(
+          (r) => r.validado && !r.candado && tieneDiferenciaCero(r) && r.codigo.trim() !== ''
+        ).length,
+      }));
+  }, [parsedLotesActivos, operadorNombre]);
+
+  const availableLocationsForCsv = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of items) {
+      if (!r.validado || r.candado || r.enRevision) continue;
+      if (!tieneDiferenciaCero(r) || !r.codigo.trim()) continue;
+      const ubi = (r.ubicacion || '-').trim().toUpperCase() || '-';
+      map.set(ubi, (map.get(ubi) || 0) + 1);
+    }
+    return Array.from(map.entries())
+      .map(([ubicacion, eligibleCount]) => ({ ubicacion, eligibleCount }))
+      .sort((a, b) =>
+        a.ubicacion.localeCompare(b.ubicacion, undefined, { numeric: true, sensitivity: 'base' })
+      );
+  }, [items]);
+
   const eligibleNewsoftPageRows = useMemo(() => {
     if (filterStatus !== 'OK') return [];
     return paginatedItems
       .filter((r) => r.validado && !r.candado && tieneDiferenciaCero(r) && r.codigo.trim() !== '')
       .slice(0, MAX_NEWSOFT_CSV_BATCH);
   }, [filterStatus, paginatedItems]);
-
-  const eligibleNewsoftTabRows = useMemo(() => {
-    if (filterStatus !== 'OK') return [];
-    return filteredItems
-      .filter((r) => r.validado && !r.candado && tieneDiferenciaCero(r) && r.codigo.trim() !== '')
-      .slice(0, MAX_NEWSOFT_CSV_BATCH);
-  }, [filterStatus, filteredItems]);
 
   const totalEligibleNewsoftInTab = useMemo(() => {
     if (filterStatus !== 'OK') return 0;
@@ -2801,23 +2912,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     ).length;
   }, [filterStatus, filteredItems]);
 
-  // Descarga CSV (CODIGO_ARTICULO, CANTIDAD) y cierra automáticamente los descargados (Col I + Col O)
-  const handleExportNewsoftCsvAndClose = async (scope: 'CURRENT_PAGE' | 'FULL_TAB') => {
-    setIsNewsoftCsvModalOpen(false);
-    if (exportingNewsoftCsv) return;
-
-    const candidates =
-      scope === 'CURRENT_PAGE' ? eligibleNewsoftPageRows : eligibleNewsoftTabRows;
-
-    if (candidates.length === 0) {
-      setNotification({
-        type: 'error',
-        text: 'No hay artículos Validados OK con Diferencia = 0 disponibles para descargar.'
-      });
-      return;
-    }
-
-    // 1. Generar y descargar archivo CSV exacto para NewSoft (CODIGO_ARTICULO, CANTIDAD)
+  const triggerCsvFileDownload = (rows: { codigo: string; cantidad: number }[], fileName: string) => {
     const escapeCsvField = (val: string | number) => {
       const str = String(val ?? '').trim();
       if (str.includes(',') || str.includes('"') || str.includes('\n')) {
@@ -2825,85 +2920,43 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       }
       return str;
     };
-
     const csvLines = [
       'CODIGO_ARTICULO,CANTIDAD',
-      ...candidates.map(
-        (r) => `${escapeCsvField(r.codigo.trim())},${Number(r.newsoft) || 0}`
-      ),
+      ...rows.map((r) => `${escapeCsvField(r.codigo)},${Number(r.cantidad) || 0}`),
     ];
-
-    const csvContent = csvLines.join('\r\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const now = new Date();
-    const fechaStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
-      now.getDate()
-    ).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(
-      now.getMinutes()
-    ).padStart(2, '0')}`;
-
+    const blob = new Blob([csvLines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `carga_inventario_${fechaStr}.csv`);
+    link.setAttribute('download', fileName);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+  };
 
-    // 2. Marcar como Cerrados (Col I = TRUE) y Digitados (Col O = TRUE) para evitar duplicados
+  // Orden seguro: 1) Cierra primero en Google Sheets -> 2) Descarga CSV solo con los confirmados -> 3) Abre Vista Previa + Aviso ¡LISTO!
+  const executeCloseAndDownloadCandidates = async (
+    candidates: SheetRowItem[],
+    alcanceLabel: string
+  ) => {
+    if (exportingNewsoftCsv || candidates.length === 0) return;
+
     setExportingNewsoftCsv(true);
-    const fechaHoraLabel = now.toLocaleString('es-DO', {
-      day: '2-digit',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
+    setNewsoftProgressState({
+      active: true,
+      done: false,
+      processed: 0,
+      total: candidates.length,
+      closedCount: 0,
+      failedCount: 0,
+      alcanceLabel,
+      fileName: '',
     });
 
-    const targetMap = new Map<number, SheetRowItem>();
-    const overridesMap = getOverridesMap();
-    const overrideExpires = Date.now() + 25000;
-
-    candidates.forEach((row) => {
-      const comentarioFinal = limpiarEtiquetaRevision(row.comentario);
-      const closedRow: SheetRowItem = {
-        ...row,
-        candado: true,
-        digitado: true,
-        enRevision: false,
-        comentario: comentarioFinal,
-      };
-      targetMap.set(row.rowNumber, closedRow);
-      if (row.codigo) {
-        overridesMap.set(row.codigo.trim().toUpperCase(), {
-          item: closedRow,
-          expiresAt: overrideExpires,
-        });
-      }
-    });
-
-    setAndCacheItems((prev) =>
-      prev.map((it) => targetMap.get(it.rowNumber) || it)
-    );
-
-    const nextMetaMap = { ...digitadoMetaMap };
-    candidates.forEach((row) => {
-      nextMetaMap[`${row.rowNumber}_${row.codigo}`] = {
-        usuario: activeUserLabel,
-        fechaHora: fechaHoraLabel,
-        timestamp: Date.now(),
-      };
-    });
-    persistDigitadoMeta(nextMetaMap);
-
-    setNotification({
-      type: 'success',
-      text: `CSV descargado (${candidates.length} artículo(s)). Cerrando registros en Google Sheets para evitar duplicados...`
-    });
-
-    let closedOkCount = 0;
-    let failedCount = 0;
-    const chunkSize = 5;
+    const confirmedClosed: SheetRowItem[] = [];
+    const failedList: NewsoftCsvFailedItem[] = [];
+    const chunkSize = 3;
 
     try {
       for (let i = 0; i < candidates.length; i += chunkSize) {
@@ -2928,39 +2981,227 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                   serverVersionRef.current = res.version;
                   cachedDesgloseVersion = res.version;
                 }
-                return true;
+                return { ok: true as const, row };
               }
-              return false;
-            } catch {
-              return false;
+              return {
+                ok: false as const,
+                row,
+                motivo: String(res?.error || 'No respondió o ya estaba cerrado'),
+              };
+            } catch (err: any) {
+              return {
+                ok: false as const,
+                row,
+                motivo: err?.message || 'Timeout de red al cerrar',
+              };
             }
           })
         );
 
-        results.forEach((ok) => {
-          if (ok) closedOkCount++;
-          else failedCount++;
+        results.forEach((r) => {
+          if (r.ok) {
+            confirmedClosed.push(r.row);
+          } else {
+            failedList.push({
+              rowNumber: r.row.rowNumber,
+              codigo: r.row.codigo,
+              item: r.row.item,
+              ubicacion: r.row.ubicacion,
+              cantidad: Number(r.row.newsoft) || 0,
+              motivo: r.motivo,
+            });
+          }
+        });
+
+        setNewsoftProgressState((prev) =>
+          prev
+            ? {
+                ...prev,
+                processed: Math.min(i + chunk.length, candidates.length),
+                closedCount: confirmedClosed.length,
+                failedCount: failedList.length,
+              }
+            : null
+        );
+      }
+
+      const now = new Date();
+      const fechaStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+        2,
+        '0'
+      )}-${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(
+        2,
+        '0'
+      )}${String(now.getMinutes()).padStart(2, '0')}`;
+      const fileName = `carga_inventario_${fechaStr}.csv`;
+
+      if (confirmedClosed.length > 0) {
+        const fechaHoraLabel = now.toLocaleString('es-DO', {
+          day: '2-digit',
+          month: 'short',
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+
+        const closedMap = new Map<number, SheetRowItem>();
+        const overridesMap = getOverridesMap();
+        const overrideExpires = Date.now() + 25000;
+
+        confirmedClosed.forEach((row) => {
+          const closedRow: SheetRowItem = {
+            ...row,
+            candado: true,
+            digitado: true,
+            enRevision: false,
+            comentario: limpiarEtiquetaRevision(row.comentario),
+          };
+          closedMap.set(row.rowNumber, closedRow);
+          if (row.codigo) {
+            overridesMap.set(row.codigo.trim().toUpperCase(), {
+              item: closedRow,
+              expiresAt: overrideExpires,
+            });
+          }
+        });
+
+        setAndCacheItems((prev) => prev.map((it) => closedMap.get(it.rowNumber) || it));
+
+        const nextMetaMap = { ...digitadoMetaMap };
+        confirmedClosed.forEach((row) => {
+          nextMetaMap[`${row.rowNumber}_${row.codigo}`] = {
+            usuario: activeUserLabel,
+            fechaHora: fechaHoraLabel,
+            timestamp: Date.now(),
+          };
+        });
+        persistDigitadoMeta(nextMetaMap);
+
+        // Descargar CSV SOLO con los confirmados cerrados
+        triggerCsvFileDownload(
+          confirmedClosed.map((r) => ({
+            codigo: r.codigo.trim(),
+            cantidad: Number(r.newsoft) || 0,
+          })),
+          fileName
+        );
+
+        // Guardar lote en Historial persistente
+        const newBatchLog: NewsoftCsvClosedBatchLog = {
+          id: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          fechaHora: fechaHoraLabel,
+          timestamp: Date.now(),
+          usuario: activeUserLabel,
+          alcanceLabel,
+          fileName,
+          totalItems: confirmedClosed.length,
+          totalCantidad: confirmedClosed.reduce(
+            (acc, r) => acc + (Number(r.newsoft) || 0),
+            0
+          ),
+          items: confirmedClosed.map((r) => ({
+            rowNumber: r.rowNumber,
+            codigo: r.codigo,
+            item: r.item,
+            cantidad: Number(r.newsoft) || 0,
+            ubicacion: r.ubicacion,
+          })),
+        };
+        persistClosedCsvBatches([newBatchLog, ...closedCsvBatches]);
+
+        recordOperatorActivity('CERRADO', confirmedClosed[0], confirmedClosed.length);
+
+        // Abrir ventana de Vista Previa de los artículos trabajados
+        openNewsoftBatchPreviewWindow({
+          closedRows: confirmedClosed as NewsoftCsvCandidateItem[],
+          usuario: activeUserLabel,
+          alcanceLabel,
+          fileName,
         });
       }
 
-      if (candidates[0]) {
-        recordOperatorActivity('CERRADO', candidates[0], candidates.length);
-      }
+      setNewsoftProgressState({
+        active: true,
+        done: true,
+        processed: candidates.length,
+        total: candidates.length,
+        closedCount: confirmedClosed.length,
+        failedCount: failedList.length,
+        alcanceLabel,
+        fileName: confirmedClosed.length > 0 ? fileName : '',
+      });
 
-      if (failedCount === 0) {
-        setNotification({
-          type: 'success',
-          text: `CSV de NewSoft descargado y ${closedOkCount} artículo(s) cerrados con candado y marcados como Digitados.`
-        });
-      } else {
-        setNotification({
-          type: 'error',
-          text: `CSV descargado: se cerraron ${closedOkCount} artículo(s), pero ${failedCount} no respondieron. Pulsa Actualizar para verificar.`
-        });
-        await fetchSheetData(true, true);
+      if (failedList.length > 0) {
+        setNewsoftFailedItemsModal(failedList);
       }
     } finally {
       setExportingNewsoftCsv(false);
+    }
+  };
+
+  const handleConfirmNewsoftChoice = async (choice: NewsoftCsvScopeChoice) => {
+    setIsNewsoftCsvModalOpen(false);
+    let candidates: SheetRowItem[] = [];
+    let alcanceLabel = '';
+
+    if (choice.type === 'ACTIVE_LOTE') {
+      const loteObj = parsedLotesActivos.find((l) => l.id === choice.loteId);
+      candidates = (loteObj?.matchedRows || [])
+        .filter((r) => r.validado && !r.candado && tieneDiferenciaCero(r) && r.codigo.trim() !== '')
+        .slice(0, MAX_NEWSOFT_CSV_BATCH);
+      alcanceLabel = `Lote: ${choice.loteLabel}`;
+    } else if (choice.type === 'LOCATION') {
+      const targetUbi = choice.ubicacion.trim().toUpperCase();
+      candidates = items
+        .filter(
+          (r) =>
+            r.validado &&
+            !r.candado &&
+            !r.enRevision &&
+            tieneDiferenciaCero(r) &&
+            r.codigo.trim() !== '' &&
+            ((r.ubicacion || '-').trim().toUpperCase() || '-') === targetUbi
+        )
+        .slice(0, MAX_NEWSOFT_CSV_BATCH);
+      alcanceLabel = `Ubicación: ${targetUbi}`;
+    } else {
+      candidates = eligibleNewsoftPageRows;
+      alcanceLabel = `Página ${currentPage} de ${totalPages} (${pageSize} por pág.)`;
+    }
+
+    await executeCloseAndDownloadCandidates(candidates, alcanceLabel);
+  };
+
+  const handleReopenBatchWithPin = async (
+    batch: NewsoftCsvClosedBatchLog,
+    pin: string
+  ): Promise<boolean> => {
+    if (pin.trim() !== MASTER_PIN) return false;
+    setReopeningBatchId(batch.id);
+    try {
+      const rowSet = new Set(batch.items.map((it) => it.rowNumber));
+      for (let i = 0; i < batch.items.length; i += 3) {
+        const chunk = batch.items.slice(i, i + 3);
+        await Promise.all(
+          chunk.map((it) =>
+            postSheetRowGAS('UPDATE_ITEM', {
+              rowNumber: it.rowNumber,
+              codigo: it.codigo,
+              colI: false,
+              forceUnlock: true,
+            }).catch(() => null)
+          )
+        );
+      }
+      setAndCacheItems((prev) =>
+        prev.map((row) => (rowSet.has(row.rowNumber) ? { ...row, candado: false } : row))
+      );
+      setNotification({
+        type: 'success',
+        text: `Se reabrieron ${batch.totalItems} artículo(s) del lote ${batch.fileName}.`,
+      });
+      return true;
+    } finally {
+      setReopeningBatchId(null);
     }
   };
 
@@ -3710,24 +3951,36 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                     </button>
 
                     {filterStatus === 'OK' && (
-                      <button
-                        type="button"
-                        disabled={exportingNewsoftCsv || totalEligibleNewsoftInTab === 0}
-                        onClick={() => setIsNewsoftCsvModalOpen(true)}
-                        title="Descargar CSV (CODIGO_ARTICULO, CANTIDAD) para cargar en NewSoft y cerrar automáticamente los descargados (solo Diferencia = 0)"
-                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500 text-emerald-300 hover:text-black border border-emerald-400/50 text-[11px] font-black transition-all cursor-pointer shadow-[0_0_12px_rgba(16,185,129,0.2)] disabled:opacity-40 disabled:cursor-not-allowed"
-                      >
-                        {exportingNewsoftCsv ? (
-                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Download className="w-3.5 h-3.5" />
-                        )}
-                        <span>
-                          {exportingNewsoftCsv
-                            ? 'Cerrando en Sheets...'
-                            : `Descargar CSV NewSoft y Cerrar (${totalEligibleNewsoftInTab.toLocaleString()})`}
-                        </span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          disabled={exportingNewsoftCsv || totalEligibleNewsoftInTab === 0}
+                          onClick={() => setIsNewsoftCsvModalOpen(true)}
+                          title="Elegir Lote, Ubicación u Hoja actual para cerrar en Sheets y descargar CSV (CODIGO_ARTICULO, CANTIDAD)"
+                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500 text-emerald-300 hover:text-black border border-emerald-400/50 text-[11px] font-black transition-all cursor-pointer shadow-[0_0_12px_rgba(16,185,129,0.2)] disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          {exportingNewsoftCsv ? (
+                            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {exportingNewsoftCsv
+                              ? 'Cerrando en Sheets...'
+                              : `Descargar CSV NewSoft y Cerrar (${totalEligibleNewsoftInTab.toLocaleString()})`}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setIsNewsoftHistoryModalOpen(true)}
+                          title="Ver lotes cerrados por CSV, volver a descargar CSV o reabrir un lote"
+                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500 text-cyan-300 hover:text-black border border-cyan-400/45 text-[11px] font-black transition-all cursor-pointer"
+                        >
+                          <History className="w-3.5 h-3.5" />
+                          <span>Lotes CSV Cerrados ({closedCsvBatches.length})</span>
+                        </button>
+                      </>
                     )}
 
                     <button
@@ -4302,90 +4555,43 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         </div>
       </div>
 
-      {/* Modal de Descarga CSV para Carga en NewSoft (y Cierre Automático) */}
-      {isNewsoftCsvModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm">
-          <div className="bg-[#12161f] border border-emerald-400/50 rounded-2xl p-5 max-w-md w-full space-y-4 shadow-[0_0_30px_rgba(16,185,129,0.25)]">
-            <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
-              <div className="flex items-center gap-2 text-emerald-300 font-black text-xs uppercase tracking-wider">
-                <Download className="w-4 h-4" />
-                <span>Descargar CSV Carga NewSoft</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsNewsoftCsvModalOpen(false)}
-                className="text-gray-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="text-xs text-gray-300 space-y-2">
-              <p>
-                Genera el archivo <code className="text-emerald-300 font-mono">carga_inventario.csv</code>{' '}
-                con las columnas <strong className="text-white">CODIGO_ARTICULO</strong> y{' '}
-                <strong className="text-white">CANTIDAD</strong> (Total Balance Disponible Newsoft).
-              </p>
-              <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg p-2">
-                Solo incluye artículos <strong>Validados OK con Diferencia = 0</strong> (máx.{' '}
-                <strong>{MAX_NEWSOFT_CSV_BATCH}</strong> por lote) y los{' '}
-                <strong>cerrará automáticamente con candado (Col I) y Digitado (Col O)</strong> para
-                que no se vuelvan a tomar.
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              <button
-                type="button"
-                onClick={() => handleExportNewsoftCsvAndClose('CURRENT_PAGE')}
-                disabled={eligibleNewsoftPageRows.length === 0}
-                className="w-full p-3 rounded-xl bg-[#0d1017] hover:bg-emerald-500/15 border border-white/10 hover:border-emerald-400/50 flex items-center justify-between text-left transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                <div>
-                  <div className="text-xs font-black text-white">Página Actual (Dif = 0)</div>
-                  <div className="text-[11px] text-gray-400">
-                    Página {currentPage} de {totalPages} (máx. {MAX_NEWSOFT_CSV_BATCH})
-                  </div>
-                </div>
-                <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 font-mono font-black text-xs">
-                  {eligibleNewsoftPageRows.length.toLocaleString()}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleExportNewsoftCsvAndClose('FULL_TAB')}
-                disabled={eligibleNewsoftTabRows.length === 0}
-                className="w-full p-3 rounded-xl bg-[#0d1017] hover:bg-[#00f2fe]/15 border border-white/10 hover:border-[#00f2fe]/50 flex items-center justify-between text-left transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                <div>
-                  <div className="text-xs font-black text-white">
-                    Lote Validados OK (Dif = 0)
-                  </div>
-                  <div className="text-[11px] text-gray-400">
-                    {totalEligibleNewsoftInTab > MAX_NEWSOFT_CSV_BATCH
-                      ? `Primeros ${MAX_NEWSOFT_CSV_BATCH} de ${totalEligibleNewsoftInTab.toLocaleString()} elegibles`
-                      : 'Todos los elegibles en Validados OK'}
-                  </div>
-                </div>
-                <span className="px-2.5 py-1 rounded-lg bg-[#00f2fe]/20 text-[#00f2fe] font-mono font-black text-xs">
-                  {eligibleNewsoftTabRows.length.toLocaleString()}
-                </span>
-              </button>
-            </div>
-
-            <div className="pt-1 text-right">
-              <button
-                type="button"
-                onClick={() => setIsNewsoftCsvModalOpen(false)}
-                className="px-4 py-1.5 rounded-lg border border-white/10 text-xs font-bold text-gray-400 hover:text-white cursor-pointer"
-              >
-                Cancelar
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Modales de Descarga CSV NewSoft (Confirmación Obligatoria, Progreso ¡LISTO!, No Cerrados e Historial) */}
+      <NewsoftCsvBatchModals
+        maxBatchSize={MAX_NEWSOFT_CSV_BATCH}
+        isSelectModalOpen={isNewsoftCsvModalOpen}
+        onCloseSelectModal={() => setIsNewsoftCsvModalOpen(false)}
+        userActiveLotes={userActiveLotesForCsv}
+        availableLocations={availableLocationsForCsv}
+        currentPage={currentPage}
+        totalPages={totalPages}
+        pageSize={pageSize}
+        currentPageEligibleCount={eligibleNewsoftPageRows.length}
+        onConfirmExecute={handleConfirmNewsoftChoice}
+        progressState={newsoftProgressState}
+        onCloseProgressModal={() => setNewsoftProgressState(null)}
+        failedItemsModal={newsoftFailedItemsModal}
+        onCloseFailedModal={() => setNewsoftFailedItemsModal(null)}
+        onRetryFailedItems={(failedList) => {
+          setNewsoftFailedItemsModal(null);
+          const retryRows = items.filter((it) =>
+            failedList.some((f) => f.rowNumber === it.rowNumber)
+          );
+          if (retryRows.length > 0) {
+            executeCloseAndDownloadCandidates(retryRows, 'Reintento de artículos no cerrados');
+          }
+        }}
+        isHistoryModalOpen={isNewsoftHistoryModalOpen}
+        onCloseHistoryModal={() => setIsNewsoftHistoryModalOpen(false)}
+        closedBatches={closedCsvBatches}
+        onRedownloadBatchCsv={(batch) =>
+          triggerCsvFileDownload(
+            batch.items.map((it) => ({ codigo: it.codigo, cantidad: it.cantidad })),
+            batch.fileName
+          )
+        }
+        onReopenBatchWithPin={handleReopenBatchWithPin}
+        reopeningBatchId={reopeningBatchId}
+      />
 
       {/* Modal de Impresión de la Pestaña Activa */}
       {isTabPrintModalOpen && (
