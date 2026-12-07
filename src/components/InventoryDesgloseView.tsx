@@ -1,17 +1,17 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { 
-  FileSpreadsheet, 
-  Search, 
-  RefreshCw, 
-  CheckCircle2, 
-  Clock, 
-  ChevronLeft, 
-  ChevronRight, 
+import {
+  FileSpreadsheet,
+  Search,
+  RefreshCw,
+  CheckCircle2,
+  Clock,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   ChevronDown,
-  Lock, 
+  Lock,
   Unlock,
-  ExternalLink, 
+  ExternalLink,
   X,
   KeyRound,
   AlertCircle,
@@ -103,6 +103,14 @@ interface UserColorTheme {
   badgeBorder: string;
   badgeText: string;
 }
+
+interface OverrideCacheEntry {
+  item: SheetRowItem;
+  expiresAt: number;
+}
+
+type OverridesCacheMap = Map<string, OverrideCacheEntry>;
+type DeletedCodesCacheMap = Map<string, number>;
 
 type DesgloseFilterTab = 'ALL' | 'PENDIENTE' | 'OK' | 'REVISION' | 'CERRADO' | 'NAVE7' | 'ENCERO';
 
@@ -214,6 +222,21 @@ function escapeHtml(text: string | number): string {
     .replace(/"/g, '&quot;');
 }
 
+function toBoolFlag(val: unknown): boolean {
+  if (val === true || val === 1) return true;
+  if (val === false || val === 0 || val === null || val === undefined) return false;
+  const norm = String(val).trim().toUpperCase();
+  return norm === 'TRUE' || norm === 'VERDADERO' || norm === 'OK' || norm === '1' || norm === 'SI' || norm === 'SÍ';
+}
+
+function toCleanNumber(val: unknown): number {
+  if (typeof val === 'number') return isNaN(val) ? 0 : val;
+  if (val === null || val === undefined || val === '') return 0;
+  const cleaned = String(val).replace(/[^0-9.-]+/g, '');
+  const parsed = parseFloat(cleaned);
+  return isNaN(parsed) ? 0 : parsed;
+}
+
 function parseLoteTarget(loteText: string): { qty: number | null; locationFilter: string | null } {
   const clean = loteText.trim().toUpperCase();
   if (!clean) return { qty: null, locationFilter: null };
@@ -313,19 +336,42 @@ async function updateSheetRowGAS(params: Record<string, string>): Promise<any> {
   }
 
   return new Promise((resolve, reject) => {
-    const cb = 'gas_desg_cb_' + Math.round(100000 * Math.random());
+    const cb = 'gas_desg_cb_' + Math.round(1000000 * Math.random());
     const script = document.createElement('script');
+    let settled = false;
+
+    const cleanup = () => {
+      try {
+        delete (window as any)[cb];
+      } catch {
+        (window as any)[cb] = undefined;
+      }
+      if (script.parentNode) {
+        script.parentNode.removeChild(script);
+      }
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('Tiempo de espera agotado al conectar con Google Apps Script.'));
+    }, 25000);
 
     (window as any)[cb] = (data: any) => {
-      delete (window as any)[cb];
-      if (document.body.contains(script)) document.body.removeChild(script);
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cleanup();
       resolve(data);
     };
 
     script.src = `${url}&callback=${cb}`;
     script.onerror = () => {
-      delete (window as any)[cb];
-      if (document.body.contains(script)) document.body.removeChild(script);
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cleanup();
       reject(new Error('No se pudo conectar con Google Apps Script.'));
     };
     document.body.appendChild(script);
@@ -507,17 +553,17 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const serverVersionRef = useRef<string>(cachedDesgloseVersion);
   const lastCsvFetchAtRef = useRef<number>(0);
   const deferredCsvTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const recentOverridesRef = useRef>(new Map());
-  const recentDeletedCodesRef = useRef>(new Map());
+  const recentOverridesRef = useRef<OverridesCacheMap>(new Map());
+  const recentDeletedCodesRef = useRef<DeletedCodesCacheMap>(new Map());
 
-  const getOverridesMap = () => {
+  const getOverridesMap = (): OverridesCacheMap => {
     if (!recentOverridesRef.current || typeof recentOverridesRef.current.set !== 'function') {
       recentOverridesRef.current = new Map();
     }
     return recentOverridesRef.current;
   };
 
-  const getDeletedMap = () => {
+  const getDeletedMap = (): DeletedCodesCacheMap => {
     if (!recentDeletedCodesRef.current || typeof recentDeletedCodesRef.current.set !== 'function') {
       recentDeletedCodesRef.current = new Map();
     }
@@ -525,17 +571,22 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   };
 
   const itemsRef = useRef<SheetRowItem[]>(items);
-  useEffect(() => { itemsRef.current = items; }, [items]);
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
 
-  const setAndCacheItems = useCallback((updater: SheetRowItem[] | ((prev: SheetRowItem[]) => SheetRowItem[])) => {
-    setItems((prev) => {
-      const next = typeof updater === 'function' ? updater(prev) : updater;
-      if (next.length > 0) {
-        cachedDesgloseItems = next;
-      }
-      return next;
-    });
-  }, []);
+  const setAndCacheItems = useCallback(
+    (updater: SheetRowItem[] | ((prev: SheetRowItem[]) => SheetRowItem[])) => {
+      setItems((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        if (next.length > 0) {
+          cachedDesgloseItems = next;
+        }
+        return next;
+      });
+    },
+    []
+  );
 
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
@@ -555,22 +606,22 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   useEffect(() => {
     isBusyRef.current = Boolean(
       editingNsRow !== null ||
-      editingAlmacenRow !== null ||
-      editingSalidaRow !== null ||
-      editingNave7Row !== null ||
-      editingUbicacionRow !== null ||
-      editingCommentRow !== null ||
-      updatingRow !== null ||
-      updatingDigitadoRow !== null ||
-      sendingSlackRow !== null ||
-      archivingZeroRows ||
-      unlockTargetRow !== null ||
-      archiveZeroTargets !== null ||
-      restoringInProgress ||
-      isNewItemModalOpen ||
-      isTabPrintModalOpen ||
-      claimingLote ||
-      releasingLoteId !== null
+        editingAlmacenRow !== null ||
+        editingSalidaRow !== null ||
+        editingNave7Row !== null ||
+        editingUbicacionRow !== null ||
+        editingCommentRow !== null ||
+        updatingRow !== null ||
+        updatingDigitadoRow !== null ||
+        sendingSlackRow !== null ||
+        archivingZeroRows ||
+        unlockTargetRow !== null ||
+        archiveZeroTargets !== null ||
+        restoringInProgress ||
+        isNewItemModalOpen ||
+        isTabPrintModalOpen ||
+        claimingLote ||
+        releasingLoteId !== null
     );
   }, [
     editingNsRow,
@@ -696,7 +747,12 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           item: it
         };
       }
-      if (descNorm && ubiNorm && it.item.trim().toLowerCase() === descNorm && it.ubicacion.trim().toLowerCase() === ubiNorm) {
+      if (
+        descNorm &&
+        ubiNorm &&
+        it.item.trim().toLowerCase() === descNorm &&
+        it.ubicacion.trim().toLowerCase() === ubiNorm
+      ) {
         return {
           reason: `El ítem "${it.item}" en ubicación "${it.ubicacion}" ya existe en la fila #${it.rowNumber} (Cód: ${it.codigo}).`,
           item: it
@@ -733,7 +789,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     if (!silent || itemsRef.current.length === 0) setLoading(true);
 
     try {
-      let parsedItems: SheetRowItem[] = [];
+      const parsedItems: SheetRowItem[] = [];
       const currentTs = Date.now();
       const overridesMap = getOverridesMap();
       const deletedMap = getDeletedMap();
@@ -745,6 +801,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         if (currentTs > exp) deletedMap.delete(key);
       });
 
+      let fallbackErrorMsg = '';
+
       try {
         const res = await fetch(`${CSV_URL}&t=${now}`, { cache: 'no-store' });
         if (res.ok) {
@@ -754,34 +812,29 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             for (let i = 3; i < allRows.length; i++) {
               const cols = allRows[i];
               if (!cols || cols.length < 3) continue;
-              
-              const rawValidado = (cols[0] || '').toUpperCase();
-              const isValid = rawValidado === 'TRUE' || rawValidado === 'VERDADERO' || rawValidado === 'OK' || rawValidado === '1';
 
-              const rawCandado = (cols[8] || '').toUpperCase();
-              const isLocked = rawCandado === 'TRUE' || rawCandado === 'VERDADERO' || rawCandado === 'OK' || rawCandado === '1';
+              const isValid = toBoolFlag(cols[0]);
+              const isLocked = toBoolFlag(cols[8]);
+              const isDigitado = toBoolFlag(cols[14]);
 
-              const rawDigitado = (cols[14] || '').toUpperCase();
-              const isDigitado = rawDigitado === 'TRUE' || rawDigitado === 'VERDADERO' || rawDigitado === 'OK' || rawDigitado === '1';
-
-              const codigo = cols[1] || '';
-              const itemName = cols[2] || '';
+              const codigo = (cols[1] || '').trim();
+              const itemName = (cols[2] || '').trim();
               if (!itemName && !codigo) continue;
 
               if (codigo.toUpperCase() === 'COMENTARIO' || itemName.toUpperCase() === 'COMENTARIO') continue;
 
-              const codeKey = codigo.trim().toUpperCase();
+              const codeKey = codigo.toUpperCase();
               if (codeKey && deletedMap.has(codeKey)) continue;
 
-              const nsVal = parseFloat(cols[3]?.replace(/[^0-9.-]+/g, '')) || 0;
-              const almacenEVal = parseFloat(cols[4]?.replace(/[^0-9.-]+/g, '')) || 0;
-              const salidaGVal = parseFloat(cols[6]?.replace(/[^0-9.-]+/g, '')) || 0;
-              const nave7NVal = parseFloat(cols[13]?.replace(/[^0-9.-]+/g, '')) || 0;
-              
-              const newsoftKVal = parseFloat(cols[10]?.replace(/[^0-9.-]+/g, ''));
-              const finalNewsoftVal = !isNaN(newsoftKVal) ? newsoftKVal : ((almacenEVal - salidaGVal) + nave7NVal);
+              const nsVal = toCleanNumber(cols[3]);
+              const almacenEVal = toCleanNumber(cols[4]);
+              const salidaGVal = toCleanNumber(cols[6]);
+              const nave7NVal = toCleanNumber(cols[13]);
 
-              const difVal = cols[5] !== undefined && cols[5] !== '' ? cols[5] : (finalNewsoftVal - nsVal);
+              const rawNewsoft = cols[10] !== undefined && cols[10] !== '' ? parseFloat(cols[10].replace(/[^0-9.-]+/g, '')) : NaN;
+              const finalNewsoftVal = !isNaN(rawNewsoft) ? rawNewsoft : (almacenEVal - salidaGVal) + nave7NVal;
+
+              const difVal = cols[5] !== undefined && cols[5] !== '' ? cols[5] : finalNewsoftVal - nsVal;
               const ubicacion = cols[7] || cols[6] || '-';
               const comentario = cols[11] || '';
 
@@ -818,69 +871,165 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           }
         }
       } catch {
-        // Fallback automático a Apps Script si el CSV falla
+        // Fallback automático a Apps Script si el CSV falla o es bloqueado por CORS/permisos
       }
 
       if (parsedItems.length === 0) {
         try {
           const gasRes = await updateSheetRowGAS({ action: 'GET_ALL_ITEMS_COMPACT' });
-          if (gasRes && gasRes.success && Array.isArray(gasRes.rows)) {
+          const rawRows: any[] | null =
+            gasRes && Array.isArray(gasRes.rows)
+              ? gasRes.rows
+              : gasRes && Array.isArray(gasRes.items)
+              ? gasRes.items
+              : gasRes && Array.isArray(gasRes.data)
+              ? gasRes.data
+              : null;
+
+          if (gasRes && (gasRes.success !== false) && rawRows) {
             if (gasRes.version) {
-              serverVersionRef.current = gasRes.version;
-              cachedDesgloseVersion = gasRes.version;
+              serverVersionRef.current = String(gasRes.version);
+              cachedDesgloseVersion = String(gasRes.version);
             }
-            for (let idx = 0; idx < gasRes.rows.length; idx++) {
-              const r = gasRes.rows[idx] || [];
-              const codigo = String(r[1] || '').trim();
-              const itemName = String(r[2] || '').trim();
-              if (!codigo && !itemName) continue;
-              if (codigo.toUpperCase() === 'COMENTARIO' || itemName.toUpperCase() === 'COMENTARIO') continue;
 
-              const codeKey = codigo.toUpperCase();
-              if (codeKey && deletedMap.has(codeKey)) continue;
+            for (let idx = 0; idx < rawRows.length; idx++) {
+              const entry = rawRows[idx];
+              if (!entry) continue;
 
-              const isValid = r[0] === 1 || r[0] === true;
-              const isLocked = r[8] === 1 || r[8] === true;
-              const isDigitado = r[11] === 1 || r[11] === true;
-              const comentario = String(r[9] || '');
-              const enRevision = isValid && !isLocked && /\[REVISIÓN/i.test(comentario);
-              const nsVal = Number(r[3]) || 0;
-              const almacenEVal = Number(r[4]) || 0;
-              const salidaGVal = Number(r[6]) || 0;
-              const nave7NVal = Number(r[10]) || 0;
-              const finalNewsoftVal = (almacenEVal - salidaGVal) + nave7NVal;
+              let builtItem: SheetRowItem | null = null;
 
-              let builtItem: SheetRowItem = {
-                rowNumber: idx + 4,
-                validado: isValid,
-                candado: isLocked,
-                digitado: isDigitado,
-                enRevision,
-                codigo,
-                item: itemName,
-                ns: nsVal,
-                almacen: almacenEVal,
-                salida: salidaGVal,
-                nave7: nave7NVal,
-                newsoft: finalNewsoftVal,
-                dif: r[5] !== undefined && r[5] !== '' ? r[5] : (finalNewsoftVal - nsVal),
-                ubicacion: String(r[7] || '-'),
-                comentario
-              };
+              if (Array.isArray(entry)) {
+                const r = entry;
+                const codigo = String(r[1] ?? '').trim();
+                const itemName = String(r[2] ?? '').trim();
+                if (!codigo && !itemName) continue;
+                if (codigo.toUpperCase() === 'COMENTARIO' || itemName.toUpperCase() === 'COMENTARIO') continue;
 
-              const override = codeKey ? overridesMap.get(codeKey) : undefined;
-              if (override && currentTs <= override.expiresAt) {
+                const codeKey = codigo.toUpperCase();
+                if (codeKey && deletedMap.has(codeKey)) continue;
+
+                if (r.length >= 15) {
+                  // Formato de fila completa (A..O)
+                  const isValid = toBoolFlag(r[0]);
+                  const isLocked = toBoolFlag(r[8]);
+                  const isDigitado = toBoolFlag(r[14]);
+                  const comentario = String(r[11] ?? '');
+                  const enRevision = isValid && !isLocked && /\[REVISIÓN/i.test(comentario);
+                  const nsVal = toCleanNumber(r[3]);
+                  const almacenEVal = toCleanNumber(r[4]);
+                  const salidaGVal = toCleanNumber(r[6]);
+                  const nave7NVal = toCleanNumber(r[13]);
+                  const finalNewsoftVal = (almacenEVal - salidaGVal) + nave7NVal;
+
+                  builtItem = {
+                    rowNumber: idx + 4,
+                    validado: isValid,
+                    candado: isLocked,
+                    digitado: isDigitado,
+                    enRevision,
+                    codigo,
+                    item: itemName,
+                    ns: nsVal,
+                    almacen: almacenEVal,
+                    salida: salidaGVal,
+                    nave7: nave7NVal,
+                    newsoft: finalNewsoftVal,
+                    dif: r[5] !== undefined && r[5] !== '' ? r[5] : finalNewsoftVal - nsVal,
+                    ubicacion: String(r[7] || '-'),
+                    comentario
+                  };
+                } else {
+                  // Formato compacto estándar de GET_ALL_ITEMS_COMPACT (12 columnas)
+                  const isValid = toBoolFlag(r[0]);
+                  const isLocked = toBoolFlag(r[8]);
+                  const isDigitado = toBoolFlag(r[11]);
+                  const comentario = String(r[9] ?? '');
+                  const enRevision = isValid && !isLocked && /\[REVISIÓN/i.test(comentario);
+                  const nsVal = toCleanNumber(r[3]);
+                  const almacenEVal = toCleanNumber(r[4]);
+                  const salidaGVal = toCleanNumber(r[6]);
+                  const nave7NVal = toCleanNumber(r[10]);
+                  const finalNewsoftVal = (almacenEVal - salidaGVal) + nave7NVal;
+                  const explicitRowNum = typeof r[12] === 'number' && r[12] >= 4 ? r[12] : idx + 4;
+
+                  builtItem = {
+                    rowNumber: explicitRowNum,
+                    validado: isValid,
+                    candado: isLocked,
+                    digitado: isDigitado,
+                    enRevision,
+                    codigo,
+                    item: itemName,
+                    ns: nsVal,
+                    almacen: almacenEVal,
+                    salida: salidaGVal,
+                    nave7: nave7NVal,
+                    newsoft: finalNewsoftVal,
+                    dif: r[5] !== undefined && r[5] !== '' ? r[5] : finalNewsoftVal - nsVal,
+                    ubicacion: String(r[7] || '-'),
+                    comentario
+                  };
+                }
+              } else if (typeof entry === 'object') {
+                const codigo = String(entry.codigo ?? entry.colB_Codigo ?? '').trim();
+                const itemName = String(entry.item ?? entry.colC_Item ?? '').trim();
+                if (!codigo && !itemName) continue;
+                if (codigo.toUpperCase() === 'COMENTARIO' || itemName.toUpperCase() === 'COMENTARIO') continue;
+
+                const codeKey = codigo.toUpperCase();
+                if (codeKey && deletedMap.has(codeKey)) continue;
+
+                const isValid = toBoolFlag(entry.validado ?? entry.colA_Validado);
+                const isLocked = toBoolFlag(entry.candado ?? entry.colI_Candado);
+                const isDigitado = toBoolFlag(entry.digitado ?? entry.colO_Digitado);
+                const comentario = String(entry.comentario ?? entry.colL_Comentario ?? '');
+                const enRevision = isValid && !isLocked && /\[REVISIÓN/i.test(comentario);
+                const nsVal = toCleanNumber(entry.ns ?? entry.colD_NetSuite);
+                const almacenEVal = toCleanNumber(entry.almacen ?? entry.colE_Newsoft);
+                const salidaGVal = toCleanNumber(entry.salida ?? entry.colG_Salida);
+                const nave7NVal = toCleanNumber(entry.nave7 ?? entry.colN_Nave7);
+                const finalNewsoftVal =
+                  entry.newsoft !== undefined
+                    ? toCleanNumber(entry.newsoft)
+                    : (almacenEVal - salidaGVal) + nave7NVal;
+                const rawDif = entry.dif ?? entry.colF_Diferencia;
+
                 builtItem = {
-                  ...override.item,
-                  rowNumber: builtItem.rowNumber,
+                  rowNumber: Number(entry.rowNumber) || idx + 4,
+                  validado: isValid,
+                  candado: isLocked,
+                  digitado: isDigitado,
+                  enRevision,
+                  codigo,
+                  item: itemName,
+                  ns: nsVal,
+                  almacen: almacenEVal,
+                  salida: salidaGVal,
+                  nave7: nave7NVal,
+                  newsoft: finalNewsoftVal,
+                  dif: rawDif !== undefined && rawDif !== '' ? rawDif : finalNewsoftVal - nsVal,
+                  ubicacion: String(entry.ubicacion ?? entry.colH_Ubicacion ?? '-'),
+                  comentario
                 };
               }
 
-              parsedItems.push(builtItem);
+              if (builtItem) {
+                const codeKey = builtItem.codigo.trim().toUpperCase();
+                const override = codeKey ? overridesMap.get(codeKey) : undefined;
+                if (override && currentTs <= override.expiresAt) {
+                  builtItem = {
+                    ...override.item,
+                    rowNumber: builtItem.rowNumber,
+                  };
+                }
+                parsedItems.push(builtItem);
+              }
             }
+          } else if (gasRes?.error) {
+            fallbackErrorMsg = String(gasRes.error);
           }
-        } catch {
-          // Silencioso
+        } catch (gasErr: any) {
+          fallbackErrorMsg = gasErr?.message || 'No se pudo obtener respuesta de Apps Script.';
         }
       }
 
@@ -891,6 +1040,19 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         itemsRef.current = parsedItems;
         setItems(parsedItems);
         setLastSync(syncLabel);
+      } else if (!silent && itemsRef.current.length === 0 && fallbackErrorMsg) {
+        setNotification({
+          type: 'error',
+          text: `No se pudieron cargar los registros de PROGRESO: ${fallbackErrorMsg}`
+        });
+      }
+    } catch (err: any) {
+      console.error('[InventoryDesgloseView] Error en fetchSheetData:', err);
+      if (!silent && itemsRef.current.length === 0) {
+        setNotification({
+          type: 'error',
+          text: 'Error al cargar datos del Desglose Operativo: ' + (err?.message || 'Error inesperado.')
+        });
       }
     } finally {
       isFetchingCsvRef.current = false;
@@ -1870,8 +2032,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             expiresAt: Date.now() + 12000,
           });
         }
-        setAndCacheItems(prev =>
-          prev.map(it => (it.rowNumber === row.rowNumber ? patched : it))
+        setAndCacheItems((prev) =>
+          prev.map((it) => (it.rowNumber === row.rowNumber ? patched : it))
         );
         recordOperatorActivity('EDICION', row, nuevoNs);
         setNotification({
@@ -1921,8 +2083,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             expiresAt: Date.now() + 12000,
           });
         }
-        setAndCacheItems(prev =>
-          prev.map(it => (it.rowNumber === row.rowNumber ? patched : it))
+        setAndCacheItems((prev) =>
+          prev.map((it) => (it.rowNumber === row.rowNumber ? patched : it))
         );
         recordOperatorActivity('EDICION', row, nuevoAlmacen);
         setNotification({
@@ -1972,8 +2134,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             expiresAt: Date.now() + 12000,
           });
         }
-        setAndCacheItems(prev =>
-          prev.map(it => (it.rowNumber === row.rowNumber ? patched : it))
+        setAndCacheItems((prev) =>
+          prev.map((it) => (it.rowNumber === row.rowNumber ? patched : it))
         );
         recordOperatorActivity('EDICION', row, nuevaSalida);
         setNotification({
@@ -2023,8 +2185,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             expiresAt: Date.now() + 12000,
           });
         }
-        setAndCacheItems(prev =>
-          prev.map(it => (it.rowNumber === row.rowNumber ? patched : it))
+        setAndCacheItems((prev) =>
+          prev.map((it) => (it.rowNumber === row.rowNumber ? patched : it))
         );
         recordOperatorActivity('EDICION', row, nuevaNave7);
         setNotification({
@@ -2072,8 +2234,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             expiresAt: Date.now() + 12000,
           });
         }
-        setAndCacheItems(prev =>
-          prev.map(it => (it.rowNumber === row.rowNumber ? patched : it))
+        setAndCacheItems((prev) =>
+          prev.map((it) => (it.rowNumber === row.rowNumber ? patched : it))
         );
         recordOperatorActivity('EDICION', { ...row, ubicacion: nuevaUbicacion });
         setNotification({
@@ -2125,8 +2287,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           });
         }
 
-        setAndCacheItems(prev =>
-          prev.map(it => (it.rowNumber === row.rowNumber ? patched : it))
+        setAndCacheItems((prev) =>
+          prev.map((it) => (it.rowNumber === row.rowNumber ? patched : it))
         );
 
         recordOperatorActivity('EDICION', { ...row, comentario: nuevoComentario });
@@ -2314,7 +2476,11 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     }
   };
 
-  const toggleCandadoFila = async (row: SheetRowItem, nuevoEstadoCandado: boolean, conPinAutorizado = false) => {
+  const toggleCandadoFila = async (
+    row: SheetRowItem,
+    nuevoEstadoCandado: boolean,
+    conPinAutorizado = false
+  ) => {
     if (nuevoEstadoCandado && !tieneDiferenciaCero(row)) {
       setNotification({
         type: 'error',
@@ -2383,8 +2549,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           });
         }
 
-        setAndCacheItems(prev =>
-          prev.map(it => (it.rowNumber === row.rowNumber ? patched : it))
+        setAndCacheItems((prev) =>
+          prev.map((it) => (it.rowNumber === row.rowNumber ? patched : it))
         );
 
         if (nuevoEstadoCandado) {
@@ -2495,7 +2661,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         it.codigo.toLowerCase().includes(searchTerm.toLowerCase()) ||
         it.ubicacion.toLowerCase().includes(searchTerm.toLowerCase()) ||
         it.comentario.toLowerCase().includes(searchTerm.toLowerCase());
-      
+
       if (!matchSearch) return false;
       if (filterStatus === 'PENDIENTE') return !it.validado && !it.candado;
       if (filterStatus === 'OK') return it.validado && !it.candado && !it.enRevision;
@@ -2592,6 +2758,12 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   );
 
   const totalPages = Math.ceil(filteredItems.length / pageSize) || 1;
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
 
   useEffect(() => {
     setInputPage(String(currentPage));
@@ -3191,7 +3363,10 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
               <select
                 value={pageSize}
-                onChange={(e) => { setPageSize(Number(e.target.value)); setCurrentPage(1); }}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setCurrentPage(1);
+                }}
                 className="bg-[#0d1017] border border-white/10 text-xs text-gray-300 rounded-xl px-2.5 py-1.5 outline-none font-bold cursor-pointer"
               >
                 <option value={25}>25 por pág.</option>
@@ -3394,440 +3569,464 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5 font-medium">
-              {paginatedItems.map((row) => {
-                const isDifCero = tieneDiferenciaCero(row);
-                const isRowUpdating = updatingRow === row.rowNumber;
-                const isDigitadoUpdating = updatingDigitadoRow === row.rowNumber;
-                const isSendingSlack = sendingSlackRow === row.rowNumber;
-                const isEditingNs = editingNsRow === row.rowNumber;
-                const isEditingAlmacen = editingAlmacenRow === row.rowNumber;
-                const isEditingSalida = editingSalidaRow === row.rowNumber;
-                const isEditingNave7 = editingNave7Row === row.rowNumber;
-                const isEditingUbicacion = editingUbicacionRow === row.rowNumber;
-                const isEditingComment = editingCommentRow === row.rowNumber;
-                const matchedLote = getMatchLoteForRow(row);
-                const digitadoMeta = digitadoMetaMap[`${row.rowNumber}_${row.codigo}`];
+              {paginatedItems.length === 0 ? (
+                <tr>
+                  <td colSpan={14} className="py-16 text-center text-gray-400 text-xs">
+                    {loading ? (
+                      <div className="inline-flex items-center gap-2 text-[#00f2fe] font-bold">
+                        <RefreshCw className="w-4 h-4 animate-spin" />
+                        <span>Sincronizando inventario de Nave 6...</span>
+                      </div>
+                    ) : (
+                      <span>No hay artículos para mostrar con los filtros actuales.</span>
+                    )}
+                  </td>
+                </tr>
+              ) : (
+                paginatedItems.map((row) => {
+                  const isDifCero = tieneDiferenciaCero(row);
+                  const isRowUpdating = updatingRow === row.rowNumber;
+                  const isDigitadoUpdating = updatingDigitadoRow === row.rowNumber;
+                  const isSendingSlack = sendingSlackRow === row.rowNumber;
+                  const isEditingNs = editingNsRow === row.rowNumber;
+                  const isEditingAlmacen = editingAlmacenRow === row.rowNumber;
+                  const isEditingSalida = editingSalidaRow === row.rowNumber;
+                  const isEditingNave7 = editingNave7Row === row.rowNumber;
+                  const isEditingUbicacion = editingUbicacionRow === row.rowNumber;
+                  const isEditingComment = editingCommentRow === row.rowNumber;
+                  const matchedLote = getMatchLoteForRow(row);
+                  const digitadoMeta = digitadoMetaMap[`${row.rowNumber}_${row.codigo}`];
 
-                return (
-                  <tr
-                    key={row.rowNumber}
-                    ref={(el) => { rowRefs.current[row.rowNumber] = el; }}
-                    className={`transition-colors ${
-                      highlightedRowNum === row.rowNumber
-                        ? 'bg-[#00f2fe]/15 ring-1 ring-[#00f2fe]/50'
-                        : row.enRevision
-                        ? 'bg-orange-500/5 hover:bg-orange-500/10'
-                        : 'hover:bg-white/5'
-                    }`}
-                  >
-                    <td className="py-2.5 px-3">
-                      {row.validado && row.candado ? (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-black text-rose-400 bg-rose-500/10 px-2 py-0.5 rounded border border-rose-500/30">
-                          <ShieldCheck className="w-3 h-3" /> Cerrado
-                        </span>
-                      ) : row.enRevision ? (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-black text-orange-300 bg-orange-500/15 px-2 py-0.5 rounded border border-orange-500/40">
-                          <AlertTriangle className="w-3 h-3" /> Revisión
-                        </span>
-                      ) : row.validado ? (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-black text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">
-                          <CheckCircle2 className="w-3 h-3" /> OK
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-black text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/30">
-                          <Clock className="w-3 h-3" /> Pendiente
-                        </span>
-                      )}
-                    </td>
-
-                    <td className="py-2.5 px-3 text-center">
-                      <div className="inline-flex flex-col items-center justify-center">
-                        <button
-                          type="button"
-                          disabled={isDigitadoUpdating}
-                          onClick={() => handleToggleDigitado(row)}
-                          title={
-                            row.digitado
-                              ? digitadoMeta
-                                ? `Digitado por ${digitadoMeta.usuario} • ${digitadoMeta.fechaHora} (Clic para desmarcar)`
-                                : 'Digitado en Newsoft (Clic para desmarcar)'
-                              : 'Marcar como Digitado en Newsoft (Col O)'
-                          }
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all cursor-pointer ${
-                            isDigitadoUpdating
-                              ? 'bg-white/10 border-white/20 text-gray-400 cursor-wait'
-                              : row.digitado
-                              ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200 hover:bg-cyan-500/30'
-                              : 'bg-white/5 border-white/15 text-gray-400 hover:border-cyan-400/50 hover:text-cyan-200'
-                          }`}
-                        >
-                          {isDigitadoUpdating ? (
-                            <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#00f2fe]" />
-                          ) : (
-                            <input
-                              type="checkbox"
-                              checked={row.digitado}
-                              readOnly
-                              className="w-3.5 h-3.5 accent-[#00f2fe] pointer-events-none rounded"
-                            />
-                          )}
-                          <span>{row.digitado ? 'Digitado' : 'Marcar'}</span>
-                        </button>
-                        {row.digitado && digitadoMeta && (
-                          <span className="text-[9px] font-mono text-cyan-300/80 mt-0.5 max-w-[125px] truncate">
-                            {getInitials(digitadoMeta.usuario)} • {digitadoMeta.fechaHora}
+                  return (
+                    <tr
+                      key={row.rowNumber}
+                      ref={(el) => {
+                        rowRefs.current[row.rowNumber] = el;
+                      }}
+                      className={`transition-colors ${
+                        highlightedRowNum === row.rowNumber
+                          ? 'bg-[#00f2fe]/15 ring-1 ring-[#00f2fe]/50'
+                          : row.enRevision
+                          ? 'bg-orange-500/5 hover:bg-orange-500/10'
+                          : 'hover:bg-white/5'
+                      }`}
+                    >
+                      <td className="py-2.5 px-3">
+                        {row.validado && row.candado ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-black text-rose-400 bg-rose-500/10 px-2 py-0.5 rounded border border-rose-500/30">
+                            <ShieldCheck className="w-3 h-3" /> Cerrado
+                          </span>
+                        ) : row.enRevision ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-black text-orange-300 bg-orange-500/15 px-2 py-0.5 rounded border border-orange-500/40">
+                            <AlertTriangle className="w-3 h-3" /> Revisión
+                          </span>
+                        ) : row.validado ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-black text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">
+                            <CheckCircle2 className="w-3 h-3" /> OK
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-black text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/30">
+                            <Clock className="w-3 h-3" /> Pendiente
                           </span>
                         )}
-                      </div>
-                    </td>
+                      </td>
 
-                    <td className="py-2.5 px-3 text-center">
-                      {row.validado ? (
-                        <div className="inline-flex items-center justify-center">
+                      <td className="py-2.5 px-3 text-center">
+                        <div className="inline-flex flex-col items-center justify-center">
                           <button
                             type="button"
-                            disabled={isRowUpdating || (!row.candado && !isDifCero)}
-                            onClick={() => toggleCandadoFila(row, !row.candado)}
+                            disabled={isDigitadoUpdating}
+                            onClick={() => handleToggleDigitado(row)}
                             title={
-                              row.candado
-                                ? 'Cerrado (Clic para desbloquear con PIN 030621)'
-                                : isDifCero
-                                ? 'Activar Candado (Cerrar ítem y marcar Digitado automáticamente)'
-                                : 'Requiere Diferencia = 0 para cerrar candado'
+                              row.digitado
+                                ? digitadoMeta
+                                  ? `Digitado por ${digitadoMeta.usuario} • ${digitadoMeta.fechaHora} (Clic para desmarcar)`
+                                  : 'Digitado en Newsoft (Clic para desmarcar)'
+                                : 'Marcar como Digitado en Newsoft (Col O)'
                             }
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all ${
-                              isRowUpdating
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all cursor-pointer ${
+                              isDigitadoUpdating
                                 ? 'bg-white/10 border-white/20 text-gray-400 cursor-wait'
-                                : row.candado
-                                ? 'bg-rose-500/20 border-rose-500/40 text-rose-300 hover:bg-rose-500/30 cursor-pointer'
-                                : isDifCero
-                                ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500 hover:text-black cursor-pointer'
-                                : 'bg-white/5 border-white/10 text-gray-600 cursor-not-allowed opacity-50'
+                                : row.digitado
+                                ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200 hover:bg-cyan-500/30'
+                                : 'bg-white/5 border-white/15 text-gray-400 hover:border-cyan-400/50 hover:text-cyan-200'
                             }`}
                           >
-                            {isRowUpdating ? (
-                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                            ) : row.candado ? (
-                              <>
-                                <Lock className="w-3.5 h-3.5" />
-                                <span>Cerrado</span>
-                              </>
+                            {isDigitadoUpdating ? (
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#00f2fe]" />
                             ) : (
-                              <>
-                                <input
-                                  type="checkbox"
-                                  checked={false}
-                                  readOnly
-                                  disabled={!isDifCero}
-                                  className="w-3.5 h-3.5 accent-amber-400 pointer-events-none"
-                                />
-                                <span>Cerrar</span>
-                              </>
+                              <input
+                                type="checkbox"
+                                checked={row.digitado}
+                                readOnly
+                                className="w-3.5 h-3.5 accent-[#00f2fe] pointer-events-none rounded"
+                              />
                             )}
+                            <span>{row.digitado ? 'Digitado' : 'Marcar'}</span>
                           </button>
-                        </div>
-                      ) : (
-                        <span className="text-[10px] text-gray-600 font-mono">—</span>
-                      )}
-                    </td>
-
-                    <td className="py-2.5 px-3 font-mono font-bold text-gray-300">{row.codigo}</td>
-                    <td className="py-2.5 px-3 text-white font-bold">{row.item}</td>
-
-                    <td className="py-2.5 px-3 text-right font-mono">
-                      {isEditingNs ? (
-                        <input
-                          type="number"
-                          autoFocus
-                          value={editingNsValue}
-                          onChange={(e) => setEditingNsValue(e.target.value)}
-                          onBlur={() => handleSaveNetSuite(row)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleSaveNetSuite(row);
-                            if (e.key === 'Escape') setEditingNsRow(null);
-                          }}
-                          className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-indigo-400 rounded-lg outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                        />
-                      ) : (
-                        <div
-                          onClick={() => {
-                            if (!row.candado && !isRowUpdating) {
-                              setEditingNsRow(row.rowNumber);
-                              setEditingNsValue(String(row.ns));
-                            }
-                          }}
-                          title={row.candado ? 'Bloqueado con candado' : 'Clic para editar Cantidad NetSuite'}
-                          className={`inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg transition-colors ${
-                            row.candado
-                              ? 'text-gray-400 cursor-default'
-                              : 'text-gray-200 hover:bg-indigo-500/15 hover:text-indigo-300 cursor-pointer group'
-                          }`}
-                        >
-                          <span>{row.ns.toLocaleString()}</span>
-                          {!row.candado && (
-                            <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100 text-indigo-400 transition-opacity" />
+                          {row.digitado && digitadoMeta && (
+                            <span className="text-[9px] font-mono text-cyan-300/80 mt-0.5 max-w-[125px] truncate">
+                              {getInitials(digitadoMeta.usuario)} • {digitadoMeta.fechaHora}
+                            </span>
                           )}
                         </div>
-                      )}
-                    </td>
+                      </td>
 
-                    <td className="py-2.5 px-3 text-right font-mono font-bold">
-                      {isEditingAlmacen ? (
-                        <input
-                          type="number"
-                          autoFocus
-                          value={editingAlmacenValue}
-                          onChange={(e) => setEditingAlmacenValue(e.target.value)}
-                          onBlur={() => handleSaveAlmacen(row)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleSaveAlmacen(row);
-                            if (e.key === 'Escape') setEditingAlmacenRow(null);
-                          }}
-                          className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-emerald-400 rounded-lg outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                        />
-                      ) : (
-                        <div
-                          onClick={() => {
-                            if (!row.candado && !isRowUpdating) {
-                              setEditingAlmacenRow(row.rowNumber);
-                              setEditingAlmacenValue(String(row.almacen));
-                            }
-                          }}
-                          title={row.candado ? 'Bloqueado con candado' : 'Clic para editar Cantidad Inventario (Col E)'}
-                          className={`inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg transition-colors ${
-                            row.candado
-                              ? 'text-emerald-400/60 cursor-default'
-                              : 'text-emerald-300 hover:bg-emerald-500/15 cursor-pointer group'
-                          }`}
-                        >
-                          <span>{row.almacen.toLocaleString()}</span>
-                          {!row.candado && (
-                            <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100 text-emerald-400 transition-opacity" />
-                          )}
-                        </div>
-                      )}
-                    </td>
+                      <td className="py-2.5 px-3 text-center">
+                        {row.validado ? (
+                          <div className="inline-flex items-center justify-center">
+                            <button
+                              type="button"
+                              disabled={isRowUpdating || (!row.candado && !isDifCero)}
+                              onClick={() => toggleCandadoFila(row, !row.candado)}
+                              title={
+                                row.candado
+                                  ? 'Cerrado (Clic para desbloquear con PIN 030621)'
+                                  : isDifCero
+                                  ? 'Activar Candado (Cerrar ítem y marcar Digitado automáticamente)'
+                                  : 'Requiere Diferencia = 0 para cerrar candado'
+                              }
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all ${
+                                isRowUpdating
+                                  ? 'bg-white/10 border-white/20 text-gray-400 cursor-wait'
+                                  : row.candado
+                                  ? 'bg-rose-500/20 border-rose-500/40 text-rose-300 hover:bg-rose-500/30 cursor-pointer'
+                                  : isDifCero
+                                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500 hover:text-black cursor-pointer'
+                                  : 'bg-white/5 border-white/10 text-gray-600 cursor-not-allowed opacity-50'
+                              }`}
+                            >
+                              {isRowUpdating ? (
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                              ) : row.candado ? (
+                                <>
+                                  <Lock className="w-3.5 h-3.5" />
+                                  <span>Cerrado</span>
+                                </>
+                              ) : (
+                                <>
+                                  <input
+                                    type="checkbox"
+                                    checked={false}
+                                    readOnly
+                                    disabled={!isDifCero}
+                                    className="w-3.5 h-3.5 accent-amber-400 pointer-events-none"
+                                  />
+                                  <span>Cerrar</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-[10px] text-gray-600 font-mono">—</span>
+                        )}
+                      </td>
 
-                    <td className="py-2.5 px-3 text-right font-mono">
-                      {isEditingSalida ? (
-                        <input
-                          type="number"
-                          autoFocus
-                          value={editingSalidaValue}
-                          onChange={(e) => setEditingSalidaValue(e.target.value)}
-                          onBlur={() => handleSaveSalida(row)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleSaveSalida(row);
-                            if (e.key === 'Escape') setEditingSalidaRow(null);
-                          }}
-                          className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-rose-400 rounded-lg outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                        />
-                      ) : (
-                        <div
-                          onClick={() => {
-                            if (!row.candado && !isRowUpdating) {
-                              setEditingSalidaRow(row.rowNumber);
-                              setEditingSalidaValue(String(row.salida));
-                            }
-                          }}
-                          title={row.candado ? 'Bloqueado con candado' : 'Clic para editar Salida (Col G)'}
-                          className={`inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg transition-colors ${
-                            row.candado
-                              ? 'text-gray-400 cursor-default'
-                              : row.salida > 0
-                              ? 'text-rose-300 hover:bg-rose-500/15 cursor-pointer group font-bold'
-                              : 'text-gray-400 hover:bg-rose-500/15 hover:text-rose-300 cursor-pointer group'
-                          }`}
-                        >
-                          <span>{row.salida.toLocaleString()}</span>
-                          {!row.candado && (
-                            <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100 text-rose-400 transition-opacity" />
-                          )}
-                        </div>
-                      )}
-                    </td>
+                      <td className="py-2.5 px-3 font-mono font-bold text-gray-300">{row.codigo}</td>
+                      <td className="py-2.5 px-3 text-white font-bold">{row.item}</td>
 
-                    <td className="py-2.5 px-3 text-right font-mono">
-                      {isEditingNave7 ? (
-                        <input
-                          type="number"
-                          autoFocus
-                          value={editingNave7Value}
-                          onChange={(e) => setEditingNave7Value(e.target.value)}
-                          onBlur={() => handleSaveNave7(row)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleSaveNave7(row);
-                            if (e.key === 'Escape') setEditingNave7Row(null);
-                          }}
-                          className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-purple-400 rounded-lg outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                        />
-                      ) : (
-                        <div
-                          onClick={() => {
-                            if (!row.candado && !isRowUpdating) {
-                              setEditingNave7Row(row.rowNumber);
-                              setEditingNave7Value(String(row.nave7));
-                            }
-                          }}
-                          title={row.candado ? 'Bloqueado con candado' : 'Clic para editar Nave 7 (Col N)'}
-                          className={`inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg transition-colors ${
-                            row.candado
-                              ? 'text-gray-400 cursor-default'
-                              : row.nave7 > 0
-                              ? 'text-purple-300 hover:bg-purple-500/15 cursor-pointer group font-bold'
-                              : 'text-gray-400 hover:bg-purple-500/15 hover:text-purple-300 cursor-pointer group'
-                          }`}
-                        >
-                          <span>{row.nave7.toLocaleString()}</span>
-                          {!row.candado && (
-                            <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100 text-purple-400 transition-opacity" />
-                          )}
-                        </div>
-                      )}
-                    </td>
+                      <td className="py-2.5 px-3 text-right font-mono">
+                        {isEditingNs ? (
+                          <input
+                            type="number"
+                            autoFocus
+                            value={editingNsValue}
+                            onChange={(e) => setEditingNsValue(e.target.value)}
+                            onBlur={() => handleSaveNetSuite(row)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleSaveNetSuite(row);
+                              if (e.key === 'Escape') setEditingNsRow(null);
+                            }}
+                            className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-indigo-400 rounded-lg outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          />
+                        ) : (
+                          <div
+                            onClick={() => {
+                              if (!row.candado && !isRowUpdating) {
+                                setEditingNsRow(row.rowNumber);
+                                setEditingNsValue(String(row.ns));
+                              }
+                            }}
+                            title={row.candado ? 'Bloqueado con candado' : 'Clic para editar Cantidad NetSuite'}
+                            className={`inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg transition-colors ${
+                              row.candado
+                                ? 'text-gray-400 cursor-default'
+                                : 'text-gray-200 hover:bg-indigo-500/15 hover:text-indigo-300 cursor-pointer group'
+                            }`}
+                          >
+                            <span>{row.ns.toLocaleString()}</span>
+                            {!row.candado && (
+                              <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100 text-indigo-400 transition-opacity" />
+                            )}
+                          </div>
+                        )}
+                      </td>
 
-                    <td className="py-2.5 px-3 text-right font-mono font-bold">
-                      {matchedLote ? (
-                        <span
-                          title={`Tomado por ${matchedLote.usuario} (${matchedLote.lote})`}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg border font-black ${matchedLote.theme.badgeBg} ${matchedLote.theme.badgeBorder} ${matchedLote.theme.badgeText}`}
-                        >
-                          <span>{row.newsoft.toLocaleString()}</span>
-                          <span className="text-[10px] opacity-90">({matchedLote.initials})</span>
-                        </span>
-                      ) : (
-                        <span className="text-[#00f2fe]">{row.newsoft.toLocaleString()}</span>
-                      )}
-                    </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-bold">
+                        {isEditingAlmacen ? (
+                          <input
+                            type="number"
+                            autoFocus
+                            value={editingAlmacenValue}
+                            onChange={(e) => setEditingAlmacenValue(e.target.value)}
+                            onBlur={() => handleSaveAlmacen(row)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleSaveAlmacen(row);
+                              if (e.key === 'Escape') setEditingAlmacenRow(null);
+                            }}
+                            className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-emerald-400 rounded-lg outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          />
+                        ) : (
+                          <div
+                            onClick={() => {
+                              if (!row.candado && !isRowUpdating) {
+                                setEditingAlmacenRow(row.rowNumber);
+                                setEditingAlmacenValue(String(row.almacen));
+                              }
+                            }}
+                            title={row.candado ? 'Bloqueado con candado' : 'Clic para editar Cantidad Inventario (Col E)'}
+                            className={`inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg transition-colors ${
+                              row.candado
+                                ? 'text-emerald-400/60 cursor-default'
+                                : 'text-emerald-300 hover:bg-emerald-500/15 cursor-pointer group'
+                            }`}
+                          >
+                            <span>{row.almacen.toLocaleString()}</span>
+                            {!row.candado && (
+                              <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100 text-emerald-400 transition-opacity" />
+                            )}
+                          </div>
+                        )}
+                      </td>
 
-                    <td className="py-2.5 px-3 text-right font-mono">
-                      {typeof row.dif === 'number' && row.dif > 0 ? (
-                        <span className="text-amber-400 font-bold">+{row.dif}</span>
-                      ) : typeof row.dif === 'number' && row.dif < 0 ? (
-                        <span className="text-rose-400 font-bold">{row.dif}</span>
-                      ) : typeof row.dif === 'string' && (row.dif.includes('Restar') || row.dif.includes('Agregar') || row.dif.includes('No')) ? (
-                        <span className="text-rose-400 font-bold text-[10px] bg-rose-500/10 px-1.5 py-0.5 rounded border border-rose-500/20">
-                          {row.dif}
-                        </span>
-                      ) : (
-                        <span className="text-emerald-400 font-bold">0</span>
-                      )}
-                    </td>
+                      <td className="py-2.5 px-3 text-right font-mono">
+                        {isEditingSalida ? (
+                          <input
+                            type="number"
+                            autoFocus
+                            value={editingSalidaValue}
+                            onChange={(e) => setEditingSalidaValue(e.target.value)}
+                            onBlur={() => handleSaveSalida(row)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleSaveSalida(row);
+                              if (e.key === 'Escape') setEditingSalidaRow(null);
+                            }}
+                            className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-rose-400 rounded-lg outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          />
+                        ) : (
+                          <div
+                            onClick={() => {
+                              if (!row.candado && !isRowUpdating) {
+                                setEditingSalidaRow(row.rowNumber);
+                                setEditingSalidaValue(String(row.salida));
+                              }
+                            }}
+                            title={row.candado ? 'Bloqueado con candado' : 'Clic para editar Salida (Col G)'}
+                            className={`inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg transition-colors ${
+                              row.candado
+                                ? 'text-gray-400 cursor-default'
+                                : row.salida > 0
+                                ? 'text-rose-300 hover:bg-rose-500/15 cursor-pointer group font-bold'
+                                : 'text-gray-400 hover:bg-rose-500/15 hover:text-rose-300 cursor-pointer group'
+                            }`}
+                          >
+                            <span>{row.salida.toLocaleString()}</span>
+                            {!row.candado && (
+                              <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100 text-rose-400 transition-opacity" />
+                            )}
+                          </div>
+                        )}
+                      </td>
 
-                    <td className="py-2.5 px-3 font-mono font-bold">
-                      {isEditingUbicacion ? (
-                        <input
-                          type="text"
-                          autoFocus
-                          value={editingUbicacionValue}
-                          onChange={(e) => setEditingUbicacionValue(e.target.value.toUpperCase())}
-                          onBlur={() => handleSaveUbicacion(row)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleSaveUbicacion(row);
-                            if (e.key === 'Escape') setEditingUbicacionRow(null);
-                          }}
-                          placeholder="Ej. G-15-1"
-                          className="w-24 px-2 py-1 font-bold text-white uppercase bg-[#0d1017] border border-amber-400 rounded-lg outline-none"
-                        />
-                      ) : (
-                        <div
-                          onClick={() => {
-                            if (!row.candado && !isRowUpdating) {
-                              setEditingUbicacionRow(row.rowNumber);
-                              setEditingUbicacionValue(row.ubicacion === '-' ? '' : row.ubicacion);
-                            }
-                          }}
-                          title={row.candado ? 'Bloqueado con candado' : 'Clic para editar Ubicación (Col H)'}
-                          className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg transition-colors ${
-                            row.candado
-                              ? 'text-gray-400 cursor-default'
-                              : 'text-gray-300 hover:bg-amber-500/15 hover:text-amber-300 cursor-pointer group'
-                          }`}
-                        >
-                          <span>{row.ubicacion}</span>
-                          {!row.candado && (
-                            <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100 text-amber-400 transition-opacity" />
-                          )}
-                        </div>
-                      )}
-                    </td>
+                      <td className="py-2.5 px-3 text-right font-mono">
+                        {isEditingNave7 ? (
+                          <input
+                            type="number"
+                            autoFocus
+                            value={editingNave7Value}
+                            onChange={(e) => setEditingNave7Value(e.target.value)}
+                            onBlur={() => handleSaveNave7(row)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleSaveNave7(row);
+                              if (e.key === 'Escape') setEditingNave7Row(null);
+                            }}
+                            className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-purple-400 rounded-lg outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          />
+                        ) : (
+                          <div
+                            onClick={() => {
+                              if (!row.candado && !isRowUpdating) {
+                                setEditingNave7Row(row.rowNumber);
+                                setEditingNave7Value(String(row.nave7));
+                              }
+                            }}
+                            title={row.candado ? 'Bloqueado con candado' : 'Clic para editar Nave 7 (Col N)'}
+                            className={`inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg transition-colors ${
+                              row.candado
+                                ? 'text-gray-400 cursor-default'
+                                : row.nave7 > 0
+                                ? 'text-purple-300 hover:bg-purple-500/15 cursor-pointer group font-bold'
+                                : 'text-gray-400 hover:bg-purple-500/15 hover:text-purple-300 cursor-pointer group'
+                            }`}
+                          >
+                            <span>{row.nave7.toLocaleString()}</span>
+                            {!row.candado && (
+                              <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100 text-purple-400 transition-opacity" />
+                            )}
+                          </div>
+                        )}
+                      </td>
 
-                    <td className="py-2.5 px-3 text-gray-300 text-[11px] min-w-[200px] max-w-[280px]">
-                      {isEditingComment ? (
-                        <input
-                          type="text"
-                          autoFocus
-                          value={editingCommentValue}
-                          onChange={(e) => setEditingCommentValue(e.target.value)}
-                          onBlur={() => handleSaveComment(row)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleSaveComment(row);
-                            if (e.key === 'Escape') setEditingCommentRow(null);
-                          }}
-                          placeholder="Escribir comentario..."
-                          className="w-full px-2 py-1 text-xs text-white bg-[#0d1017] border border-amber-400 rounded-lg outline-none"
-                        />
-                      ) : (
-                        <div
-                          onClick={() => {
-                            if (!row.candado && !isRowUpdating) {
-                              setEditingCommentRow(row.rowNumber);
-                              setEditingCommentValue(row.comentario);
-                            }
-                          }}
-                          title={row.candado ? 'Bloqueado con candado' : (row.comentario ? `${row.comentario} (Clic para editar)` : 'Clic para agregar comentario')}
-                          className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg transition-colors ${
-                            row.candado
-                              ? 'text-gray-400 cursor-default'
-                              : row.enRevision
-                              ? 'text-orange-300 hover:bg-orange-500/15 cursor-pointer group font-semibold'
-                              : 'hover:bg-amber-500/15 hover:text-amber-200 cursor-pointer group'
-                          }`}
-                        >
-                          <span className="truncate">
-                            {row.comentario || <span className="text-gray-600">—</span>}
+                      <td className="py-2.5 px-3 text-right font-mono font-bold">
+                        {matchedLote ? (
+                          <span
+                            title={`Tomado por ${matchedLote.usuario} (${matchedLote.lote})`}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg border font-black ${matchedLote.theme.badgeBg} ${matchedLote.theme.badgeBorder} ${matchedLote.theme.badgeText}`}
+                          >
+                            <span>{row.newsoft.toLocaleString()}</span>
+                            <span className="text-[10px] opacity-90">({matchedLote.initials})</span>
                           </span>
-                          {!row.candado && (
-                            <Edit2 className="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-100 text-amber-400 transition-opacity" />
-                          )}
-                        </div>
-                      )}
-                    </td>
+                        ) : (
+                          <span className="text-[#00f2fe]">{row.newsoft.toLocaleString()}</span>
+                        )}
+                      </td>
 
-                    <td className="py-2.5 px-3 text-center">
-                      <div className="inline-flex items-center justify-center gap-1.5">
-                        {!isDifCero && (
+                      <td className="py-2.5 px-3 text-right font-mono">
+                        {typeof row.dif === 'number' && row.dif > 0 ? (
+                          <span className="text-amber-400 font-bold">+{row.dif}</span>
+                        ) : typeof row.dif === 'number' && row.dif < 0 ? (
+                          <span className="text-rose-400 font-bold">{row.dif}</span>
+                        ) : typeof row.dif === 'string' &&
+                          (row.dif.includes('Restar') || row.dif.includes('Agregar') || row.dif.includes('No')) ? (
+                          <span className="text-rose-400 font-bold text-[10px] bg-rose-500/10 px-1.5 py-0.5 rounded border border-rose-500/20">
+                            {row.dif}
+                          </span>
+                        ) : (
+                          <span className="text-emerald-400 font-bold">0</span>
+                        )}
+                      </td>
+
+                      <td className="py-2.5 px-3 font-mono font-bold">
+                        {isEditingUbicacion ? (
+                          <input
+                            type="text"
+                            autoFocus
+                            value={editingUbicacionValue}
+                            onChange={(e) => setEditingUbicacionValue(e.target.value.toUpperCase())}
+                            onBlur={() => handleSaveUbicacion(row)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleSaveUbicacion(row);
+                              if (e.key === 'Escape') setEditingUbicacionRow(null);
+                            }}
+                            placeholder="Ej. G-15-1"
+                            className="w-24 px-2 py-1 font-bold text-white uppercase bg-[#0d1017] border border-amber-400 rounded-lg outline-none"
+                          />
+                        ) : (
+                          <div
+                            onClick={() => {
+                              if (!row.candado && !isRowUpdating) {
+                                setEditingUbicacionRow(row.rowNumber);
+                                setEditingUbicacionValue(row.ubicacion === '-' ? '' : row.ubicacion);
+                              }
+                            }}
+                            title={row.candado ? 'Bloqueado con candado' : 'Clic para editar Ubicación (Col H)'}
+                            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg transition-colors ${
+                              row.candado
+                                ? 'text-gray-400 cursor-default'
+                                : 'text-gray-300 hover:bg-amber-500/15 hover:text-amber-300 cursor-pointer group'
+                            }`}
+                          >
+                            <span>{row.ubicacion}</span>
+                            {!row.candado && (
+                              <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100 text-amber-400 transition-opacity" />
+                            )}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-2.5 px-3 text-gray-300 text-[11px] min-w-[200px] max-w-[280px]">
+                        {isEditingComment ? (
+                          <input
+                            type="text"
+                            autoFocus
+                            value={editingCommentValue}
+                            onChange={(e) => setEditingCommentValue(e.target.value)}
+                            onBlur={() => handleSaveComment(row)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleSaveComment(row);
+                              if (e.key === 'Escape') setEditingCommentRow(null);
+                            }}
+                            placeholder="Escribir comentario..."
+                            className="w-full px-2 py-1 text-xs text-white bg-[#0d1017] border border-amber-400 rounded-lg outline-none"
+                          />
+                        ) : (
+                          <div
+                            onClick={() => {
+                              if (!row.candado && !isRowUpdating) {
+                                setEditingCommentRow(row.rowNumber);
+                                setEditingCommentValue(row.comentario);
+                              }
+                            }}
+                            title={
+                              row.candado
+                                ? 'Bloqueado con candado'
+                                : row.comentario
+                                ? `${row.comentario} (Clic para editar)`
+                                : 'Clic para agregar comentario'
+                            }
+                            className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg transition-colors ${
+                              row.candado
+                                ? 'text-gray-400 cursor-default'
+                                : row.enRevision
+                                ? 'text-orange-300 hover:bg-orange-500/15 cursor-pointer group font-semibold'
+                                : 'hover:bg-amber-500/15 hover:text-amber-200 cursor-pointer group'
+                            }`}
+                          >
+                            <span className="truncate">
+                              {row.comentario || <span className="text-gray-600">—</span>}
+                            </span>
+                            {!row.candado && (
+                              <Edit2 className="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-100 text-amber-400 transition-opacity" />
+                            )}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-2.5 px-3 text-center">
+                        <div className="inline-flex items-center justify-center gap-1.5">
+                          {!isDifCero && (
+                            <button
+                              type="button"
+                              disabled={isSendingSlack}
+                              onClick={() => handleSendSlackAlert(row)}
+                              title="Reportar este descuadre en Slack (#alerta-inventario-nave-6) y mover a Revisión"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#4A154B]/60 hover:bg-[#611f69] text-purple-200 hover:text-white border border-purple-400/30 text-[11px] font-bold transition-all cursor-pointer disabled:opacity-50"
+                            >
+                              {isSendingSlack ? (
+                                <RefreshCw className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Send className="w-3 h-3" />
+                              )}
+                              <span>Alertar</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
-                            disabled={isSendingSlack}
-                            onClick={() => handleSendSlackAlert(row)}
-                            title="Reportar este descuadre en Slack (#alerta-inventario-nave-6) y mover a Revisión"
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#4A154B]/60 hover:bg-[#611f69] text-purple-200 hover:text-white border border-purple-400/30 text-[11px] font-bold transition-all cursor-pointer disabled:opacity-50"
+                            disabled={archivingZeroRows}
+                            onClick={() => handlePromptArchiveZero([row])}
+                            title="Eliminar de PROGRESO y guardar respaldo en el Google Sheet externo de Papelera (requiere PIN 030621)"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-700/60 hover:bg-rose-600 text-slate-200 hover:text-white border border-slate-500/40 hover:border-rose-400 text-[11px] font-bold transition-all cursor-pointer disabled:opacity-50"
                           >
-                            {isSendingSlack ? (
-                              <RefreshCw className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <Send className="w-3 h-3" />
-                            )}
-                            <span>Alertar</span>
+                            <Trash2 className="w-3 h-3" />
+                            <span>Papelera</span>
                           </button>
-                        )}
-
-                        <button
-                          type="button"
-                          disabled={archivingZeroRows}
-                          onClick={() => handlePromptArchiveZero([row])}
-                          title="Eliminar de PROGRESO y guardar respaldo en el Google Sheet externo de Papelera (requiere PIN 030621)"
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-700/60 hover:bg-rose-600 text-slate-200 hover:text-white border border-slate-500/40 hover:border-rose-400 text-[11px] font-bold transition-all cursor-pointer disabled:opacity-50"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                          <span>Papelera</span>
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>
@@ -3871,7 +4070,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
             <div className="flex items-center gap-1">
               <button
-                onClick={() => setCurrentPage(p => Math.max(p - 1, 1))}
+                onClick={() => setCurrentPage((p) => Math.max(p - 1, 1))}
                 disabled={currentPage === 1}
                 className="p-1.5 rounded-lg border border-white/10 hover:bg-white/5 disabled:opacity-30 disabled:cursor-not-allowed text-white transition-all cursor-pointer"
                 title="Página anterior"
@@ -3879,7 +4078,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 <ChevronLeft className="w-4 h-4" />
               </button>
               <button
-                onClick={() => setCurrentPage(p => Math.min(p + 1, totalPages))}
+                onClick={() => setCurrentPage((p) => Math.min(p + 1, totalPages))}
                 disabled={currentPage === totalPages}
                 className="p-1.5 rounded-lg border border-white/10 hover:bg-white/5 disabled:opacity-30 disabled:cursor-not-allowed text-white transition-all cursor-pointer"
                 title="Página siguiente"
@@ -4259,7 +4458,10 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                     maxLength={6}
                     placeholder="PIN 030621"
                     value={restorePinInput}
-                    onChange={(e) => { setRestorePinInput(e.target.value); setRestorePinError(false); }}
+                    onChange={(e) => {
+                      setRestorePinInput(e.target.value);
+                      setRestorePinError(false);
+                    }}
                     onKeyDown={(e) => e.key === 'Enter' && handleConfirmRestoreTrash()}
                     className="w-28 px-2.5 py-1 text-center font-mono text-white bg-[#0d1017] border border-amber-400/50 rounded-lg outline-none"
                     autoFocus
@@ -4275,7 +4477,11 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => { setRestoringTrashItem(null); setRestorePinInput(''); setRestorePinError(false); }}
+                    onClick={() => {
+                      setRestoringTrashItem(null);
+                      setRestorePinInput('');
+                      setRestorePinError(false);
+                    }}
                     className="px-2.5 py-1 rounded-lg border border-white/15 text-gray-300 hover:text-white cursor-pointer"
                   >
                     Cancelar
@@ -4351,7 +4557,13 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               <span className="text-xs font-black uppercase text-[#00f2fe] flex items-center gap-2">
                 <Lock className="w-4 h-4 text-amber-400" /> Acceso Protegido
               </span>
-              <button onClick={() => { setIsPinModalOpen(false); setPinInput(''); }} className="text-gray-400 hover:text-white cursor-pointer">
+              <button
+                onClick={() => {
+                  setIsPinModalOpen(false);
+                  setPinInput('');
+                }}
+                className="text-gray-400 hover:text-white cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -4360,7 +4572,10 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               type="password"
               maxLength={6}
               value={pinInput}
-              onChange={(e) => { setPinInput(e.target.value); setPinError(false); }}
+              onChange={(e) => {
+                setPinInput(e.target.value);
+                setPinError(false);
+              }}
               placeholder="••••"
               className="w-full text-center text-2xl tracking-[0.4em] py-2.5 rounded-xl bg-[#0d1017] border border-white/20 text-white focus:border-[#00f2fe] outline-none"
               onKeyDown={(e) => e.key === 'Enter' && handleVerifyPin()}
@@ -4368,10 +4583,19 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             />
             {pinError && <p className="text-xs text-rose-400 font-bold text-center">Contraseña incorrecta.</p>}
             <div className="flex gap-2 justify-end pt-2">
-              <button onClick={() => { setIsPinModalOpen(false); setPinInput(''); }} className="px-4 py-2 rounded-xl border border-white/10 text-xs font-bold text-gray-300 cursor-pointer">
+              <button
+                onClick={() => {
+                  setIsPinModalOpen(false);
+                  setPinInput('');
+                }}
+                className="px-4 py-2 rounded-xl border border-white/10 text-xs font-bold text-gray-300 cursor-pointer"
+              >
                 Cancelar
               </button>
-              <button onClick={handleVerifyPin} className="px-5 py-2 bg-[#00f2fe] text-[#0b0e14] font-black rounded-xl text-xs cursor-pointer">
+              <button
+                onClick={handleVerifyPin}
+                className="px-5 py-2 bg-[#00f2fe] text-[#0b0e14] font-black rounded-xl text-xs cursor-pointer"
+              >
                 Abrir Documento
               </button>
             </div>
@@ -4388,7 +4612,11 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 <KeyRound className="w-4 h-4" /> Desbloquear Candado (Col I)
               </span>
               <button
-                onClick={() => { setUnlockTargetRow(null); setUnlockPinInput(''); setUnlockPinError(false); }}
+                onClick={() => {
+                  setUnlockTargetRow(null);
+                  setUnlockPinInput('');
+                  setUnlockPinError(false);
+                }}
                 className="text-gray-400 hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -4404,7 +4632,10 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               type="password"
               maxLength={6}
               value={unlockPinInput}
-              onChange={(e) => { setUnlockPinInput(e.target.value); setUnlockPinError(false); }}
+              onChange={(e) => {
+                setUnlockPinInput(e.target.value);
+                setUnlockPinError(false);
+              }}
               placeholder="••••••"
               className="w-full text-center text-xl tracking-[0.4em] py-2.5 rounded-xl bg-[#0d1017] border border-rose-500/40 text-white focus:border-rose-400 outline-none font-mono"
               onKeyDown={(e) => e.key === 'Enter' && handleConfirmarDesbloqueo()}
@@ -4419,7 +4650,11 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
             <div className="flex gap-2 justify-end pt-2">
               <button
-                onClick={() => { setUnlockTargetRow(null); setUnlockPinInput(''); setUnlockPinError(false); }}
+                onClick={() => {
+                  setUnlockTargetRow(null);
+                  setUnlockPinInput('');
+                  setUnlockPinError(false);
+                }}
                 className="px-4 py-2 rounded-xl border border-white/10 text-xs font-bold text-gray-300 hover:bg-white/5 cursor-pointer"
               >
                 Cancelar
@@ -4445,7 +4680,11 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 <Archive className="w-4 h-4" /> Mover a Papelera Externa (Máx. {MAX_ARCHIVE_BATCH})
               </span>
               <button
-                onClick={() => { setArchiveZeroTargets(null); setArchiveZeroPinInput(''); setArchiveZeroPinError(false); }}
+                onClick={() => {
+                  setArchiveZeroTargets(null);
+                  setArchiveZeroPinInput('');
+                  setArchiveZeroPinError(false);
+                }}
                 className="text-gray-400 hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -4477,7 +4716,10 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               type="password"
               maxLength={6}
               value={archiveZeroPinInput}
-              onChange={(e) => { setArchiveZeroPinInput(e.target.value); setArchiveZeroPinError(false); }}
+              onChange={(e) => {
+                setArchiveZeroPinInput(e.target.value);
+                setArchiveZeroPinError(false);
+              }}
               placeholder="••••••"
               className="w-full text-center text-xl tracking-[0.4em] py-2.5 rounded-xl bg-[#0d1017] border border-amber-500/40 text-white focus:border-amber-400 outline-none font-mono"
               onKeyDown={(e) => e.key === 'Enter' && handleConfirmArchiveZero()}
@@ -4492,7 +4734,11 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
             <div className="flex gap-2 justify-end pt-2">
               <button
-                onClick={() => { setArchiveZeroTargets(null); setArchiveZeroPinInput(''); setArchiveZeroPinError(false); }}
+                onClick={() => {
+                  setArchiveZeroTargets(null);
+                  setArchiveZeroPinInput('');
+                  setArchiveZeroPinError(false);
+                }}
                 className="px-4 py-2 rounded-xl border border-white/10 text-xs font-bold text-gray-300 hover:bg-white/5 cursor-pointer"
               >
                 Cancelar
