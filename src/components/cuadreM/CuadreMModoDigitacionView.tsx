@@ -1,0 +1,904 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  X,
+  Search,
+  RefreshCw,
+  Plus,
+  Trash2,
+  ArrowUp,
+  ArrowDown,
+  AlertTriangle,
+  Database,
+  Keyboard,
+  Layers,
+  Calendar,
+} from 'lucide-react';
+import {
+  DIAS_SEMANA,
+  LINEAS_PRODUCCION,
+  SUPERVISOR_TAB_BY_LINE,
+  DiaSemana,
+  LineaProduccion,
+  CuadreLineRow,
+  CuadreLineBlock,
+  POValidationStatus,
+  roundCleanM,
+  detectsTeamSpirit,
+  detectsSharedComment,
+  parsePriorWeekCapture,
+  normalizeModuleCode,
+} from './cuadreMTypes';
+
+interface CuadreMModoDigitacionViewProps {
+  weekData: Partial<Record<DiaSemana, Record<string, CuadreLineBlock>>>;
+  selectedDay: DiaSemana;
+  onSelectDay: (day: DiaSemana) => void;
+  selectedLine: LineaProduccion;
+  onSelectLine: (line: LineaProduccion) => void;
+  draftCells: Record<string, string>;
+  setDraftCells: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  isReadOnlyBackup: boolean;
+  loadingDay: boolean;
+  pendingSyncCount: number;
+  isRowActionLoading: boolean;
+  effectiveSumReportadoByLine: Record<string, number>;
+  weeklyValidation: {
+    statusByPO: Map<string, POValidationStatus>;
+    alertCountByLine: Record<string, number>;
+  };
+  isOrderExcludedFromReport: (lineKey: LineaProduccion, ordenRaw: string) => boolean;
+  commitCellChange: (
+    row: CuadreLineRow,
+    field: 'orden' | 'reportado' | 'comentario',
+    rawInputValue: string,
+    targetLine?: LineaProduccion,
+    targetDay?: DiaSemana
+  ) => void;
+  onInsertRows: (
+    anchorRowNumber: number,
+    position: 'above' | 'below',
+    countToInsert: number
+  ) => Promise<void>;
+  onDeleteRows: (rowsToRemove: number[]) => Promise<void>;
+  onRefresh: () => void;
+  onClose: () => void;
+}
+
+export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps> = ({
+  weekData,
+  selectedDay,
+  onSelectDay,
+  selectedLine,
+  onSelectLine,
+  draftCells,
+  setDraftCells,
+  isReadOnlyBackup,
+  loadingDay,
+  pendingSyncCount,
+  isRowActionLoading,
+  effectiveSumReportadoByLine,
+  weeklyValidation,
+  isOrderExcludedFromReport,
+  commitCellChange,
+  onInsertRows,
+  onDeleteRows,
+  onRefresh,
+  onClose,
+}) => {
+  const [searchTerm, setSearchTerm] = useState<string>('');
+  const [showEmptyRows, setShowEmptyRows] = useState<boolean>(true);
+  const [selectedRows, setSelectedRows] = useState<number[]>([]);
+  const [insertCount, setInsertCount] = useState<number>(1);
+  const [insertPosition, setInsertPosition] = useState<'above' | 'below'>('above');
+  const [anchorRow, setAnchorRow] = useState<number>(2);
+
+  const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  useEffect(() => {
+    setSelectedRows([]);
+  }, [selectedDay, selectedLine]);
+
+  const linesData = useMemo(() => weekData[selectedDay] || {}, [weekData, selectedDay]);
+  const currentLineBlock = linesData[selectedLine];
+  const isGlobalSearch = searchTerm.trim().length > 0;
+  const supervisorTabName = SUPERVISOR_TAB_BY_LINE[selectedLine];
+
+  const visibleRows = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (q) {
+      const matches: (CuadreLineRow & { moduleKey: LineaProduccion })[] = [];
+      for (const lineKey of LINEAS_PRODUCCION) {
+        const blk = linesData[lineKey];
+        if (!blk) continue;
+        for (const r of blk.rows) {
+          const ordenKey = `${selectedDay}_${lineKey}_${r.rowNumber}_orden`;
+          const comKey = `${selectedDay}_${lineKey}_${r.rowNumber}_comentario`;
+          const effOrden = (
+            draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
+          ).trim();
+          const effCom = (
+            draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario
+          ).trim();
+          if (
+            effOrden === '' &&
+            r.estilo === '' &&
+            r.color === '' &&
+            r.reportado === 0 &&
+            r.capturado === 0 &&
+            effCom === ''
+          ) {
+            continue;
+          }
+          if (
+            effOrden.toLowerCase().includes(q) ||
+            r.estilo.toLowerCase().includes(q) ||
+            r.color.toLowerCase().includes(q) ||
+            effCom.toLowerCase().includes(q) ||
+            lineKey.toLowerCase().includes(q)
+          ) {
+            matches.push({ ...r, moduleKey: lineKey });
+          }
+        }
+      }
+      return matches;
+    }
+
+    if (!currentLineBlock) return [];
+    return currentLineBlock.rows
+      .filter((r) => {
+        const ordenKey = `${selectedDay}_${selectedLine}_${r.rowNumber}_orden`;
+        const effOrden = (
+          draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
+        ).trim();
+        if (!showEmptyRows && r.isEmpty && effOrden === '') return false;
+        return true;
+      })
+      .map((r) => ({ ...r, moduleKey: selectedLine }));
+  }, [currentLineBlock, linesData, showEmptyRows, searchTerm, draftCells, selectedDay, selectedLine]);
+
+  // Flujo: Orden -> Enter -> Reportado -> Enter -> Comentario -> Enter -> Siguiente Orden
+  const focusNextStep = (
+    rowIndex: number,
+    currentField: 'orden' | 'reportado' | 'comentario'
+  ) => {
+    const currentRow = visibleRows[rowIndex];
+    if (!currentRow) return;
+
+    if (currentField === 'orden') {
+      const el = inputRefs.current[`${currentRow.moduleKey}_${currentRow.rowNumber}_reportado`];
+      if (el) {
+        el.focus();
+        el.select();
+      }
+    } else if (currentField === 'reportado') {
+      const el = inputRefs.current[`${currentRow.moduleKey}_${currentRow.rowNumber}_comentario`];
+      if (el) {
+        el.focus();
+        el.select();
+      }
+    } else {
+      const nextRow = visibleRows[rowIndex + 1];
+      if (nextRow) {
+        const el = inputRefs.current[`${nextRow.moduleKey}_${nextRow.rowNumber}_orden`];
+        if (el) {
+          el.focus();
+          el.select();
+        }
+      }
+    }
+  };
+
+  const handleVerticalArrow = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    rowIndex: number,
+    field: 'orden' | 'reportado' | 'comentario'
+  ) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const targetIdx = e.key === 'ArrowDown' ? rowIndex + 1 : rowIndex - 1;
+    const targetRow = visibleRows[targetIdx];
+    if (!targetRow) return;
+    e.preventDefault();
+    const el = inputRefs.current[`${targetRow.moduleKey}_${targetRow.rowNumber}_${field}`];
+    if (el) {
+      el.focus();
+      el.select();
+    }
+  };
+
+  const effectiveAnchor =
+    selectedRows.length > 0 ? selectedRows[selectedRows.length - 1] : anchorRow;
+
+  const dayTotalCap = useMemo(() => {
+    let total = 0;
+    for (const l of LINEAS_PRODUCCION) {
+      const blk = linesData[l];
+      if (blk) {
+        total += blk.rows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0);
+      }
+    }
+    return roundCleanM(total);
+  }, [linesData]);
+
+  const dayTotalRep = useMemo(() => {
+    let total = 0;
+    for (const l of LINEAS_PRODUCCION) {
+      total += effectiveSumReportadoByLine[l] || 0;
+    }
+    return roundCleanM(total);
+  }, [effectiveSumReportadoByLine]);
+
+  return (
+    <div className="fixed inset-0 z-50 bg-white text-slate-900 flex flex-col cuadre-led-frame">
+      {/* Barra Superior Fija */}
+      <div className="bg-slate-950 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 border-b-2 border-cyan-400">
+        <div className="flex items-center gap-3">
+          <div className="p-2 rounded-xl bg-cyan-500/20 border border-cyan-400/50 text-cyan-300">
+            <Keyboard className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm md:text-base font-black uppercase tracking-wide">
+                MODO DIGITACIÓN • CUADRE M (7.0)
+              </h2>
+              {pendingSyncCount > 0 || isRowActionLoading ? (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400 text-amber-300 text-[10px] font-mono font-black">
+                  <RefreshCw className="w-3 h-3 animate-spin" />
+                  Guardando ({pendingSyncCount})...
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[10px] font-mono font-black">
+                  ✓ Sincronizado
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-300">
+              Flujo rápido: <strong>Orden</strong> → <kbd className="px-1 bg-slate-800 rounded">Enter</kbd> →{' '}
+              <strong>Reportado</strong> → <kbd className="px-1 bg-slate-800 rounded">Enter</kbd> →{' '}
+              <strong>Comentario</strong> → <kbd className="px-1 bg-slate-800 rounded">Enter</kbd> →{' '}
+              <strong>Siguiente Fila</strong>
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="hidden sm:flex items-center gap-3 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-mono">
+            <span>
+              Día {selectedDay}: <strong className="text-pink-400">Rep {dayTotalRep.toLocaleString()}</strong>
+            </span>
+            <span className="text-slate-600">|</span>
+            <span>
+              <strong className="text-emerald-400">Cap {dayTotalCap.toLocaleString()}</strong>
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-600 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingDay ? 'animate-spin text-cyan-400' : ''}`} />
+            <span>Actualizar</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+            <span>Salir (Esc)</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Controles de Días, Líneas, Búsqueda e Inserción */}
+      <div className="bg-slate-100 border-b border-slate-300 px-4 py-2.5 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1 bg-white p-1 rounded-xl border border-slate-300 shadow-xs">
+            <span className="inline-flex items-center gap-1 px-2 text-[10px] font-black uppercase text-slate-500">
+              <Calendar className="w-3.5 h-3.5 text-slate-700" />
+              Día:
+            </span>
+            {DIAS_SEMANA.map((dia) => (
+              <button
+                key={dia}
+                type="button"
+                onClick={() => onSelectDay(dia)}
+                className={`px-3 py-1 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                  selectedDay === dia
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {dia}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {!isGlobalSearch && (
+              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-300 text-xs font-bold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showEmptyRows}
+                  onChange={(e) => setShowEmptyRows(e.target.checked)}
+                  className="accent-slate-900"
+                />
+                <span>Filas vacías</span>
+              </label>
+            )}
+
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Buscar PO en todas las líneas..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="pl-8 pr-7 py-1.5 rounded-xl bg-white border border-slate-300 focus:border-slate-900 text-xs text-slate-900 font-semibold outline-none w-64"
+              />
+              {isGlobalSearch && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-800 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {!isGlobalSearch && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-[11px] font-black uppercase text-slate-600 mr-1">
+                <Layers className="w-3.5 h-3.5 text-cyan-600" />
+                Línea:
+              </span>
+              {LINEAS_PRODUCCION.map((lineKey) => {
+                const blk = linesData[lineKey];
+                const totalCap = blk
+                  ? roundCleanM(blk.rows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0))
+                  : 0;
+                const totalRep = effectiveSumReportadoByLine[lineKey] || 0;
+                const isSel = selectedLine === lineKey;
+                const alerts = weeklyValidation.alertCountByLine[lineKey] || 0;
+
+                return (
+                  <button
+                    key={lineKey}
+                    type="button"
+                    onClick={() => onSelectLine(lineKey)}
+                    className={`px-3 py-1.5 rounded-xl border text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer ${
+                      alerts > 0
+                        ? isSel
+                          ? 'bg-rose-600 border-rose-700 text-white'
+                          : 'bg-rose-100 border-rose-400 text-rose-800 hover:bg-rose-200'
+                        : isSel
+                        ? 'bg-cyan-600 border-cyan-700 text-white shadow-xs'
+                        : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    <span>{lineKey}</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${
+                        isSel ? 'bg-black/25 text-white' : 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      Cap {totalCap} / Rep {totalRep}
+                    </span>
+                    {alerts > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-rose-700 text-white font-mono text-[9px]">
+                        {alerts} REV
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {!isReadOnlyBackup && (
+              <div className="flex flex-wrap items-center gap-1.5 bg-white px-2.5 py-1 rounded-xl border border-slate-300 text-xs">
+                <span className="text-[10px] font-black uppercase text-slate-500">Insertar</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={insertCount}
+                  onChange={(e) =>
+                    setInsertCount(Math.max(1, Math.min(20, Number(e.target.value) || 1)))
+                  }
+                  className="w-11 px-1 py-0.5 text-center rounded border border-slate-300 font-mono font-bold text-slate-900"
+                />
+                <select
+                  value={insertPosition}
+                  onChange={(e) => setInsertPosition(e.target.value as 'above' | 'below')}
+                  className="px-2 py-0.5 rounded border border-slate-300 font-bold text-slate-800 cursor-pointer"
+                >
+                  <option value="above">Arriba de</option>
+                  <option value="below">Abajo de</option>
+                </select>
+                <span className="text-[10px] font-black uppercase text-slate-500">fila #</span>
+                <input
+                  type="number"
+                  min={2}
+                  max={98}
+                  value={effectiveAnchor}
+                  onChange={(e) => {
+                    setAnchorRow(Math.max(2, Math.min(98, Number(e.target.value) || 2)));
+                    setSelectedRows([]);
+                  }}
+                  className="w-11 px-1 py-0.5 text-center rounded border border-slate-300 font-mono font-bold text-slate-900"
+                />
+                <button
+                  type="button"
+                  disabled={isRowActionLoading}
+                  onClick={() => onInsertRows(effectiveAnchor, insertPosition, insertCount)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-black cursor-pointer disabled:opacity-40"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Agregar</span>
+                </button>
+                {selectedRows.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={isRowActionLoading}
+                    onClick={() => {
+                      const toDel = [...selectedRows];
+                      setSelectedRows([]);
+                      onDeleteRows(toDel);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-black cursor-pointer disabled:opacity-40"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Eliminar ({selectedRows.length})</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Tabla Amplia Tipo Hoja de Cálculo */}
+      <div className="flex-1 overflow-auto bg-white">
+        {loadingDay ? (
+          <div className="py-24 text-center text-sm font-bold text-slate-500 flex items-center justify-center gap-2">
+            <RefreshCw className="w-5 h-5 animate-spin text-cyan-600" />
+            <span>Cargando filas de {selectedLine}...</span>
+          </div>
+        ) : (
+          <table className="w-full text-left text-xs border-collapse">
+            <thead className="sticky top-0 z-10 bg-slate-900 text-white uppercase text-[11px] font-black">
+              <tr>
+                {!isGlobalSearch && !isReadOnlyBackup && (
+                  <th className="py-2.5 px-2.5 text-center w-10 border-r border-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={
+                        visibleRows.length > 0 && selectedRows.length === visibleRows.length
+                      }
+                      onChange={(e) =>
+                        setSelectedRows(
+                          e.target.checked ? visibleRows.map((r) => r.rowNumber) : []
+                        )
+                      }
+                      className="accent-rose-500 cursor-pointer"
+                    />
+                  </th>
+                )}
+                <th className="py-2.5 px-2.5 text-center w-14 border-r border-slate-700">Fila</th>
+                <th className="py-2.5 px-3 w-28 border-r border-slate-700">Línea</th>
+                <th className="py-2.5 px-3 w-40 border-r border-slate-700 text-amber-300">
+                  Capturado En (PO_NS)
+                </th>
+                <th className="py-2.5 px-3 min-w-[230px] border-r border-slate-700 text-cyan-300">
+                  1. Orden (Col B)
+                </th>
+                <th className="py-2.5 px-3 w-28 border-r border-slate-700">Estilo</th>
+                <th className="py-2.5 px-3 w-24 border-r border-slate-700">Color</th>
+                <th className="py-2.5 px-3 w-32 text-right border-r border-slate-700 text-emerald-300">
+                  2. Reportado (Col E)
+                </th>
+                <th className="py-2.5 px-3 w-28 text-right border-r border-slate-700">Pide</th>
+                <th className="py-2.5 px-3 w-28 text-right border-r border-slate-700">Capturado</th>
+                <th className="py-2.5 px-3 min-w-[240px] border-r border-slate-700 text-purple-300">
+                  3. Comentario (Col H)
+                </th>
+                {!isGlobalSearch && !isReadOnlyBackup && (
+                  <th className="py-2.5 px-2 text-center w-24">Filas</th>
+                )}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {visibleRows.length === 0 ? (
+                <tr>
+                  <td colSpan={12} className="py-16 text-center text-sm text-slate-500">
+                    No hay filas para mostrar en {selectedLine} ({selectedDay}).
+                  </td>
+                </tr>
+              ) : (
+                visibleRows.map((row, rowIndex) => {
+                  const rowModule = row.moduleKey;
+                  const ordenKey = `${selectedDay}_${rowModule}_${row.rowNumber}_orden`;
+                  const repKey = `${selectedDay}_${rowModule}_${row.rowNumber}_reportado`;
+                  const comKey = `${selectedDay}_${rowModule}_${row.rowNumber}_comentario`;
+
+                  const ordenDisplay =
+                    draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : row.orden;
+                  const repDisplay =
+                    draftCells[repKey] !== undefined
+                      ? draftCells[repKey]
+                      : row.reportado === 0 && row.orden === ''
+                      ? ''
+                      : String(row.reportado);
+                  const comDisplay =
+                    draftCells[comKey] !== undefined ? draftCells[comKey] : row.comentario;
+
+                  const priorWeekInfo = parsePriorWeekCapture(comDisplay);
+                  const normalizedOrden = ordenDisplay.trim().toUpperCase();
+                  const isExcluded = isOrderExcludedFromReport(rowModule, normalizedOrden);
+                  const poStatus = normalizedOrden
+                    ? weeklyValidation.statusByPO.get(normalizedOrden)
+                    : undefined;
+
+                  const isRowTS = Boolean(
+                    poStatus?.isTeamSpirit ||
+                      detectsTeamSpirit(ordenDisplay, comDisplay, row.estilo)
+                  );
+                  const isRowSharedPO = Boolean(
+                    detectsSharedComment(comDisplay) || poStatus?.isSharedPO
+                  );
+
+                  const missingInDb = Boolean(
+                    normalizedOrden &&
+                      !priorWeekInfo.isPrior &&
+                      !isExcluded &&
+                      !isRowTS &&
+                      Number(row.pide) === 0
+                  );
+
+                  const capturedNorm = row.capturadoEn
+                    ? normalizeModuleCode(row.capturadoEn)
+                    : '';
+                  const hasModuleMismatch = Boolean(
+                    !priorWeekInfo.isPrior &&
+                      !isExcluded &&
+                      !isRowSharedPO &&
+                      normalizedOrden &&
+                      capturedNorm &&
+                      capturedNorm !== rowModule
+                  );
+
+                  const hasRedAlert = Boolean(
+                    !priorWeekInfo.isPrior &&
+                      !isExcluded &&
+                      poStatus &&
+                      (poStatus.isSameDayDuplicateInActiveDay || poStatus.isOverPide)
+                  );
+
+                  const cuadraOk =
+                    !priorWeekInfo.isPrior &&
+                    !isExcluded &&
+                    !hasRedAlert &&
+                    !hasModuleMismatch &&
+                    !missingInDb &&
+                    row.reportado > 0 &&
+                    row.reportado === row.capturado;
+
+                  const isSelected = selectedRows.includes(row.rowNumber);
+
+                  return (
+                    <tr
+                      key={`${rowModule}_${row.rowNumber}`}
+                      className={`transition-colors ${
+                        isExcluded
+                          ? 'bg-slate-200/70 opacity-65'
+                          : priorWeekInfo.isPrior
+                          ? 'bg-purple-50'
+                          : hasRedAlert
+                          ? 'bg-rose-100/85'
+                          : hasModuleMismatch
+                          ? 'bg-amber-100/80'
+                          : isSelected
+                          ? 'bg-amber-50'
+                          : cuadraOk
+                          ? 'bg-emerald-50/90'
+                          : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      {!isGlobalSearch && !isReadOnlyBackup && (
+                        <td className="py-1.5 px-2.5 text-center border-r border-slate-200">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => {
+                              setAnchorRow(row.rowNumber);
+                              setSelectedRows((prev) =>
+                                prev.includes(row.rowNumber)
+                                  ? prev.filter((n) => n !== row.rowNumber)
+                                  : [...prev, row.rowNumber]
+                              );
+                            }}
+                            className="accent-rose-600 cursor-pointer"
+                          />
+                        </td>
+                      )}
+
+                      <td className="py-1.5 px-2.5 text-center font-mono font-bold text-slate-500 border-r border-slate-200">
+                        #{row.rowNumber}
+                      </td>
+
+                      <td className="py-1.5 px-3 font-mono font-black border-r border-slate-200">
+                        <span className="px-2 py-0.5 rounded bg-slate-900 text-cyan-300 text-[10px]">
+                          {rowModule}
+                        </span>
+                      </td>
+
+                      <td className="py-1.5 px-3 font-mono font-bold border-r border-slate-200">
+                        {priorWeekInfo.isPrior ? (
+                          <span className="px-2 py-0.5 rounded bg-purple-200 text-purple-900 text-[10px] font-black">
+                            Semana Anterior
+                          </span>
+                        ) : row.capturadoEn ? (
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-black ${
+                              hasModuleMismatch
+                                ? 'bg-amber-400 text-black'
+                                : 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                            }`}
+                          >
+                            {row.capturadoEn}
+                          </span>
+                        ) : normalizedOrden ? (
+                          <span className="text-[11px] text-slate-400 italic">Sin captura PO_NS</span>
+                        ) : (
+                          <span className="text-slate-300">—</span>
+                        )}
+                      </td>
+
+                      {/* 1. ORDEN */}
+                      <td className="py-1.5 px-3 border-r border-slate-200">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            ref={(el) => {
+                              inputRefs.current[`${rowModule}_${row.rowNumber}_orden`] = el;
+                            }}
+                            type="text"
+                            disabled={isReadOnlyBackup}
+                            value={ordenDisplay}
+                            placeholder="+ Orden..."
+                            onChange={(e) =>
+                              setDraftCells((prev) => ({
+                                ...prev,
+                                [ordenKey]: e.target.value.toUpperCase(),
+                              }))
+                            }
+                            onBlur={(e) => {
+                              const val = e.target.value;
+                              setDraftCells((prev) => {
+                                const next = { ...prev };
+                                delete next[ordenKey];
+                                return next;
+                              });
+                              commitCellChange(row, 'orden', val, rowModule);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                const val = (e.target as HTMLInputElement).value;
+                                setDraftCells((prev) => {
+                                  const next = { ...prev };
+                                  delete next[ordenKey];
+                                  return next;
+                                });
+                                commitCellChange(row, 'orden', val, rowModule);
+                                focusNextStep(rowIndex, 'orden');
+                              } else {
+                                handleVerticalArrow(e, rowIndex, 'orden');
+                              }
+                            }}
+                            className={`w-36 px-2.5 py-1.5 rounded-lg border-2 font-mono text-xs font-black uppercase outline-none transition-colors ${
+                              hasRedAlert
+                                ? 'bg-rose-50 border-rose-500 text-rose-900'
+                                : hasModuleMismatch
+                                ? 'bg-amber-50 border-amber-500 text-amber-900'
+                                : 'bg-white border-slate-300 focus:border-slate-950 focus:bg-cyan-50/50 text-slate-950'
+                            }`}
+                          />
+
+                          {hasRedAlert && poStatus && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-black uppercase shrink-0">
+                              <AlertTriangle className="w-3 h-3" />
+                              {poStatus.isOverPide
+                                ? `Exceso ${poStatus.totalReportadoWeek}/${poStatus.maxPide}`
+                                : 'Repetido'}
+                            </span>
+                          )}
+                          {!hasRedAlert && isRowTS && (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-100 border border-sky-300 text-sky-800 text-[9px] font-black uppercase shrink-0">
+                              Team Spirit
+                            </span>
+                          )}
+                          {!hasRedAlert && !isRowTS && isRowSharedPO && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-100 border border-indigo-300 text-indigo-800 text-[9px] font-black uppercase shrink-0">
+                              PO Compartido
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      <td className="py-1.5 px-3 font-bold text-slate-800 border-r border-slate-200">
+                        {row.estilo || '—'}
+                      </td>
+
+                      <td className="py-1.5 px-3 font-mono font-bold text-slate-600 border-r border-slate-200">
+                        {row.color || '—'}
+                      </td>
+
+                      {/* 2. REPORTADO */}
+                      <td className="py-1.5 px-3 text-right border-r border-slate-200">
+                        <input
+                          ref={(el) => {
+                            inputRefs.current[`${rowModule}_${row.rowNumber}_reportado`] = el;
+                          }}
+                          type="number"
+                          disabled={isReadOnlyBackup}
+                          value={repDisplay}
+                          placeholder="0"
+                          onChange={(e) =>
+                            setDraftCells((prev) => ({ ...prev, [repKey]: e.target.value }))
+                          }
+                          onBlur={(e) => {
+                            const val = e.target.value;
+                            setDraftCells((prev) => {
+                              const next = { ...prev };
+                              delete next[repKey];
+                              return next;
+                            });
+                            commitCellChange(row, 'reportado', val, rowModule);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              const val = (e.target as HTMLInputElement).value;
+                              setDraftCells((prev) => {
+                                const next = { ...prev };
+                                delete next[repKey];
+                                return next;
+                              });
+                              commitCellChange(row, 'reportado', val, rowModule);
+                              focusNextStep(rowIndex, 'reportado');
+                            } else {
+                              handleVerticalArrow(e, rowIndex, 'reportado');
+                            }
+                          }}
+                          className={`w-24 px-2.5 py-1.5 text-right rounded-lg border-2 font-mono text-xs font-black outline-none transition-colors [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
+                            isExcluded || priorWeekInfo.isPrior
+                              ? 'bg-slate-100 border-slate-300 text-slate-400 line-through'
+                              : 'bg-white border-emerald-400 focus:border-slate-950 focus:bg-emerald-50 text-emerald-900'
+                          }`}
+                        />
+                      </td>
+
+                      <td className="py-1.5 px-3 text-right font-mono font-bold text-slate-700 border-r border-slate-200">
+                        {missingInDb ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 border border-amber-400 text-amber-900 text-[9px] font-black uppercase">
+                            <Database className="w-3 h-3" />
+                            Act. DB Contratos
+                          </span>
+                        ) : (
+                          row.pide.toLocaleString()
+                        )}
+                      </td>
+
+                      <td className="py-1.5 px-3 text-right font-mono font-black text-slate-950 border-r border-slate-200">
+                        {row.capturado.toLocaleString()}
+                      </td>
+
+                      {/* 3. COMENTARIO */}
+                      <td className="py-1.5 px-3 border-r border-slate-200">
+                        <input
+                          ref={(el) => {
+                            inputRefs.current[`${rowModule}_${row.rowNumber}_comentario`] = el;
+                          }}
+                          type="text"
+                          disabled={isReadOnlyBackup}
+                          value={comDisplay}
+                          placeholder="Nota / Comentario..."
+                          onChange={(e) =>
+                            setDraftCells((prev) => ({ ...prev, [comKey]: e.target.value }))
+                          }
+                          onBlur={(e) => {
+                            const val = e.target.value;
+                            setDraftCells((prev) => {
+                              const next = { ...prev };
+                              delete next[comKey];
+                              return next;
+                            });
+                            commitCellChange(row, 'comentario', val, rowModule);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              const val = (e.target as HTMLInputElement).value;
+                              setDraftCells((prev) => {
+                                const next = { ...prev };
+                                delete next[comKey];
+                                return next;
+                              });
+                              commitCellChange(row, 'comentario', val, rowModule);
+                              focusNextStep(rowIndex, 'comentario');
+                            } else {
+                              handleVerticalArrow(e, rowIndex, 'comentario');
+                            }
+                          }}
+                          className="w-full min-w-[200px] px-2.5 py-1.5 rounded-lg bg-white border-2 border-slate-300 focus:border-slate-950 focus:bg-purple-50/50 text-xs font-semibold text-slate-900 outline-none"
+                        />
+                      </td>
+
+                      {!isGlobalSearch && !isReadOnlyBackup && (
+                        <td className="py-1.5 px-2 text-center">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={isRowActionLoading}
+                              onClick={() => onInsertRows(row.rowNumber, 'above', 1)}
+                              title={`Insertar 1 fila arriba de #${row.rowNumber}`}
+                              className="p-1 rounded bg-slate-100 hover:bg-slate-300 text-slate-700 cursor-pointer"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isRowActionLoading}
+                              onClick={() => onInsertRows(row.rowNumber, 'below', 1)}
+                              title={`Insertar 1 fila abajo de #${row.rowNumber}`}
+                              className="p-1 rounded bg-slate-100 hover:bg-slate-300 text-slate-700 cursor-pointer"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isRowActionLoading}
+                              onClick={() => onDeleteRows([row.rowNumber])}
+                              title={`Eliminar fila #${row.rowNumber}`}
+                              className="p-1 rounded bg-rose-50 hover:bg-rose-200 text-rose-700 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      {/* Pie informativo */}
+      <div className="bg-slate-950 text-slate-300 px-4 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2 border-t border-slate-800">
+        <span>
+          Hoja Supervisor asociada: <strong className="text-white">{supervisorTabName}</strong> •{' '}
+          Mostrando <strong className="text-cyan-300">{visibleRows.length}</strong> filas
+        </span>
+        <span>
+          Usa <strong>↑ / ↓</strong> para moverte entre filas o <strong>Esc</strong> para volver a la vista general
+        </span>
+      </div>
+    </div>
+  );
+};
