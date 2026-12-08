@@ -23,6 +23,7 @@ import {
   Database,
   GitCompare,
   Sparkles,
+  Keyboard,
 } from 'lucide-react';
 import {
   MASTER_CUADRE_M_SHEET_URL,
@@ -62,6 +63,7 @@ import {
   printCuadreMSummaryTab,
 } from './cuadreM/cuadreMPrintUtils';
 import { CuadreMModoCuadreView } from './cuadreM/CuadreMModoCuadreView';
+import { CuadreMModoDigitacionView } from './cuadreM/CuadreMModoDigitacionView';
 import { CuadreMMatchView } from './cuadreM/CuadreMMatchView';
 import { CuadreMSupervisorPanel } from './cuadreM/CuadreMSupervisorPanel';
 
@@ -71,6 +73,7 @@ interface CuadreMViewProps {
 
 export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) => {
   const [activeView, setActiveView] = useState<VistaCuadreM>('DIAS_LINEAS');
+  const [isModoDigitacionOpen, setIsModoDigitacionOpen] = useState<boolean>(false);
   const [selectedDay, setSelectedDay] = useState<DiaSemana>('LUNES');
   const [selectedLine, setSelectedLine] = useState<LineaProduccion>('CUSTOM');
   const [lineSubMode, setLineSubMode] = useState<SubModoLineaM>('CAPTURA');
@@ -1753,7 +1756,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         </div>
       )}
 
-      {/* Selector de Módulo / Pestaña Principal del Libro + Botón Modo Cuadre */}
+      {/* Selector de Módulo / Pestaña Principal del Libro + Botón Modo Cuadre + Botón Modo Digitación */}
       <div className="flex flex-wrap items-center gap-1.5 bg-[#12161f] p-2 rounded-2xl border border-white/10">
         <button
           type="button"
@@ -1766,6 +1769,15 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         >
           <Calendar className="w-3.5 h-3.5" />
           <span>Captura Diaria (7 Líneas)</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setIsModoDigitacionOpen(true)}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wide transition-all cursor-pointer bg-cyan-500/20 hover:bg-cyan-400 text-cyan-300 hover:text-slate-950 border border-cyan-400/50"
+        >
+          <Keyboard className="w-3.5 h-3.5" />
+          <span>Modo Digitación</span>
         </button>
 
         <button
@@ -1797,6 +1809,31 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           </button>
         ))}
       </div>
+
+      {/* PANTALLA COMPLETA: MODO DIGITACIÓN */}
+      {isModoDigitacionOpen && (
+        <CuadreMModoDigitacionView
+          weekData={weekData}
+          selectedDay={selectedDay}
+          onSelectDay={setSelectedDay}
+          selectedLine={selectedLine}
+          onSelectLine={setSelectedLine}
+          draftCells={draftCells}
+          setDraftCells={setDraftCells}
+          isReadOnlyBackup={isReadOnlyBackup}
+          loadingDay={loadingDay}
+          pendingSyncCount={pendingSyncCount}
+          isRowActionLoading={isRowActionLoading}
+          effectiveSumReportadoByLine={effectiveSumReportadoByLine}
+          weeklyValidation={weeklyValidation}
+          isOrderExcludedFromReport={isOrderExcludedFromReport}
+          commitCellChange={commitCellChange}
+          onInsertRows={handleInsertRows}
+          onDeleteRows={handleDeleteRows}
+          onRefresh={() => loadWeekData(selectedFileId, false)}
+          onClose={() => setIsModoDigitacionOpen(false)}
+        />
+      )}
 
       {/* VISTA ESPECIAL EN PANTALLA COMPLETA: MODO CUADRE */}
       {activeView === 'MODO_CUADRE' && (
@@ -2164,6 +2201,15 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                     >
                       <FileSpreadsheet className="w-3.5 h-3.5" />
                       <span>Captura Diaria ({selectedLine})</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setIsModoDigitacionOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer bg-cyan-500/15 hover:bg-cyan-400 text-cyan-300 hover:text-slate-950 border border-cyan-400/35"
+                    >
+                      <Keyboard className="w-3.5 h-3.5" />
+                      <span>Abrir en Pantalla Completa</span>
                     </button>
 
                     <button
