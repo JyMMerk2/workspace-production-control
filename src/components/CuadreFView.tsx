@@ -522,7 +522,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     if (activeView === 'DIAS_LINEAS') {
       loadWeekData(selectedFileId, false);
     } else if (activeView === 'MODO_CUADRE') {
-      if (Object.keys(weekData).length === 0) loadWeekData(selectedFileId, false);
+      loadWeekData(selectedFileId, false);
       loadAllSupervisorSheetsForCuadre(selectedFileId, false);
     } else {
       loadSummaryTab(activeView, selectedFileId);
@@ -533,7 +533,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     loadWeekData,
     loadSummaryTab,
     loadAllSupervisorSheetsForCuadre,
-    weekData,
   ]);
 
   useEffect(() => {
