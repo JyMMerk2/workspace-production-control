@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   Search,
@@ -95,11 +96,16 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [onClose]);
 
   useEffect(() => {
@@ -235,10 +241,10 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
     return roundCleanM(total);
   }, [effectiveSumReportadoByLine]);
 
-  return (
-    <div className="fixed inset-0 z-50 bg-white text-slate-900 flex flex-col cuadre-led-frame">
+  return createPortal(
+    <div className="fixed inset-0 w-screen h-dvh z-[9999] bg-white text-slate-900 flex flex-col overflow-hidden cuadre-led-frame">
       {/* Barra Superior Fija */}
-      <div className="bg-slate-950 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 border-b-2 border-cyan-400">
+      <div className="bg-slate-950 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 border-b-2 border-cyan-400 shrink-0">
         <div className="flex items-center gap-3">
           <div className="p-2 rounded-xl bg-cyan-500/20 border border-cyan-400/50 text-cyan-300">
             <Keyboard className="w-5 h-5" />
@@ -300,7 +306,7 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
       </div>
 
       {/* Controles de Días, Líneas, Búsqueda e Inserción */}
-      <div className="bg-slate-100 border-b border-slate-300 px-4 py-2.5 space-y-2">
+      <div className="bg-slate-100 border-b border-slate-300 px-4 py-2.5 space-y-2 shrink-0">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1 bg-white p-1 rounded-xl border border-slate-300 shadow-xs">
             <span className="inline-flex items-center gap-1 px-2 text-[10px] font-black uppercase text-slate-500">
@@ -471,7 +477,7 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
       </div>
 
       {/* Tabla Amplia Tipo Hoja de Cálculo */}
-      <div className="flex-1 overflow-auto bg-white">
+      <div className="flex-1 min-h-0 overflow-auto bg-white">
         {loadingDay ? (
           <div className="py-24 text-center text-sm font-bold text-slate-500 flex items-center justify-center gap-2">
             <RefreshCw className="w-5 h-5 animate-spin text-cyan-600" />
@@ -890,7 +896,7 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
       </div>
 
       {/* Pie informativo */}
-      <div className="bg-slate-950 text-slate-300 px-4 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2 border-t border-slate-800">
+      <div className="bg-slate-950 text-slate-300 px-4 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 shrink-0">
         <span>
           Hoja Supervisor asociada: <strong className="text-white">{supervisorTabName}</strong> •{' '}
           Mostrando <strong className="text-cyan-300">{visibleRows.length}</strong> filas
@@ -899,6 +905,7 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
           Usa <strong>↑ / ↓</strong> para moverte entre filas o <strong>Esc</strong> para volver a la vista general
         </span>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
