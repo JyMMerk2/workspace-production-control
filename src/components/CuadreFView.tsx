@@ -83,7 +83,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   const [readyOrderKeys, setReadyOrderKeys] = useState<Record<string, boolean>>({});
   const [excludedOrderKeys, setExcludedOrderKeys] = useState<Record<string, boolean>>({});
 
-  const [showEmptyRows, setShowEmptyRows] = useState<boolean>(true);
   const [searchTerm, setSearchTerm] = useState<string>('');
 
   const [selectedFileId, setSelectedFileId] = useState<string>('');
@@ -870,7 +869,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         setWeekData((prev) => ({ ...prev, [selectedDay]: res.lines }));
         setDraftCells({});
         setSelectedRowNumbers([]);
-        setShowEmptyRows(true);
         setLastSync(new Date().toLocaleTimeString());
         loadSupervisorSheet(selectedLine, selectedFileId, true);
         setNotification({
@@ -1830,65 +1828,51 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     };
   }, [linesData, effectiveSumReportadoByLine]);
 
-  const currentLineBlock = linesData[selectedLine];
   const isGlobalSearchActive = searchTerm.trim().length > 0;
 
   const visibleLineRows = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
+    if (!q) return [];
 
-    if (q) {
-      const matches: (CuadreFLineRow & { moduleKey: LineaCuadreF })[] = [];
-      for (const lineKey of LINEAS_CUADRE_F) {
-        const blk = linesData[lineKey];
-        if (!blk) continue;
-        for (const r of blk.rows) {
-          const ordenKey = `${selectedDay}_${lineKey}_${r.rowNumber}_orden`;
-          const comKey = `${selectedDay}_${lineKey}_${r.rowNumber}_comentario`;
-          const effectiveOrden = (
-            draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
-          ).trim();
-          const effectiveCom = (
-            draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario
-          ).trim();
-
-          if (
-            effectiveOrden === '' &&
-            r.estilo === '' &&
-            r.color === '' &&
-            r.reportado === 0 &&
-            r.capturado === 0 &&
-            effectiveCom === ''
-          ) {
-            continue;
-          }
-
-          if (
-            effectiveOrden.toLowerCase().includes(q) ||
-            r.estilo.toLowerCase().includes(q) ||
-            r.color.toLowerCase().includes(q) ||
-            effectiveCom.toLowerCase().includes(q) ||
-            lineKey.toLowerCase().includes(q) ||
-            (r.capturadoEn || '').toLowerCase().includes(q)
-          ) {
-            matches.push({ ...r, moduleKey: lineKey });
-          }
-        }
-      }
-      return matches;
-    }
-
-    if (!currentLineBlock) return [];
-    return currentLineBlock.rows
-      .filter((r) => {
-        const ordenKey = `${selectedDay}_${selectedLine}_${r.rowNumber}_orden`;
+    const matches: (CuadreFLineRow & { moduleKey: LineaCuadreF })[] = [];
+    for (const lineKey of LINEAS_CUADRE_F) {
+      const blk = linesData[lineKey];
+      if (!blk) continue;
+      for (const r of blk.rows) {
+        const ordenKey = `${selectedDay}_${lineKey}_${r.rowNumber}_orden`;
+        const comKey = `${selectedDay}_${lineKey}_${r.rowNumber}_comentario`;
         const effectiveOrden = (
           draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
         ).trim();
-        if (!showEmptyRows && r.isEmpty && effectiveOrden === '') return false;
-        return true;
-      })
-      .map((r) => ({ ...r, moduleKey: selectedLine }));
-  }, [currentLineBlock, linesData, showEmptyRows, searchTerm, draftCells, selectedDay, selectedLine]);
+        const effectiveCom = (
+          draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario
+        ).trim();
+
+        if (
+          effectiveOrden === '' &&
+          r.estilo === '' &&
+          r.color === '' &&
+          r.reportado === 0 &&
+          r.capturado === 0 &&
+          effectiveCom === ''
+        ) {
+          continue;
+        }
+
+        if (
+          effectiveOrden.toLowerCase().includes(q) ||
+          r.estilo.toLowerCase().includes(q) ||
+          r.color.toLowerCase().includes(q) ||
+          effectiveCom.toLowerCase().includes(q) ||
+          lineKey.toLowerCase().includes(q) ||
+          (r.capturadoEn || '').toLowerCase().includes(q)
+        ) {
+          matches.push({ ...r, moduleKey: lineKey });
+        }
+      }
+    }
+    return matches;
+  }, [linesData, searchTerm, draftCells, selectedDay]);
 
   const effectiveAnchorRow =
     selectedRowNumbers.length > 0
@@ -1903,9 +1887,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       return rowVals.some((cell) => String(cell || '').toLowerCase().includes(q));
     });
   }, [summaryRows, summarySearchTerm]);
-
-  const showRevColumns = !isGlobalSearchActive && selectedLine === 'CELDA 1';
-  const showFalditasColumn = !isGlobalSearchActive && selectedLine === 'CELDA 2';
 
   return (
     <div className="space-y-4 pb-12">
@@ -2097,13 +2078,13 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           }`}
         >
           <Calendar className="w-3.5 h-3.5" />
-          <span>Captura Diaria (7 Módulos)</span>
+          <span>Panel Supervisor (7 Módulos)</span>
         </button>
 
         <button
           type="button"
           onClick={() => setIsModoDigitacionOpen(true)}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wide transition-all cursor-pointer bg-emerald-500/20 hover:bg-emerald-500 text-emerald-300 hover:text-black border border-emerald-400/50"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wide transition-all cursor-pointer bg-emerald-500/20 hover:bg-emerald-500 text-emerald-300 hover:text-black border border-emerald-400/50 shadow-[0_0_15px_rgba(16,185,129,0.2)]"
         >
           <Keyboard className="w-3.5 h-3.5" />
           <span>Modo Digitación</span>
@@ -2197,7 +2178,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         />
       )}
 
-      {/* VISTA 1: CAPTURA DIARIA POR DÍA Y LÍNEA */}
+      {/* VISTA 1: PANEL DE DÍAS / MÓDULOS + HOJA DEL SUPERVISOR */}
       {activeView === 'DIAS_LINEAS' && (
         <div className="space-y-4">
           {weeklyValidation.activeDayAlerts.length > 0 && (
@@ -2338,18 +2319,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {!isGlobalSearchActive && moduleSubMode === 'CAPTURA' && (
-                  <label className="inline-flex items-center gap-1.5 text-xs text-gray-300 font-bold cursor-pointer bg-[#0d1017] px-3 py-1.5 rounded-xl border border-white/10">
-                    <input
-                      type="checkbox"
-                      checked={showEmptyRows}
-                      onChange={(e) => setShowEmptyRows(e.target.checked)}
-                      className="accent-[#00f2fe]"
-                    />
-                    <span>Mostrar filas vacías</span>
-                  </label>
-                )}
-
                 <button
                   type="button"
                   onClick={() => setIsPrintModalOpen(true)}
@@ -2521,24 +2490,18 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setModuleSubMode('CAPTURA')}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                      onClick={() => {
+                        setModuleSubMode('CAPTURA');
+                        setIsModoDigitacionOpen(true);
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
                         moduleSubMode === 'CAPTURA'
-                          ? 'bg-[#00f2fe] text-[#0b0e14]'
-                          : 'text-gray-400 hover:text-white hover:bg-white/5'
+                          ? 'bg-emerald-500 text-slate-950 shadow-[0_0_12px_rgba(16,185,129,0.35)]'
+                          : 'bg-emerald-500/15 hover:bg-emerald-400 text-emerald-300 hover:text-slate-950 border border-emerald-400/35'
                       }`}
                     >
-                      <FileSpreadsheet className="w-3.5 h-3.5" />
-                      <span>Captura Diaria ({selectedLine})</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setIsModoDigitacionOpen(true)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer bg-emerald-500/15 hover:bg-emerald-400 text-emerald-300 hover:text-slate-950 border border-emerald-400/35"
-                    >
                       <Keyboard className="w-3.5 h-3.5" />
-                      <span>Abrir en Pantalla Completa</span>
+                      <span>Modo Digitación ({selectedLine})</span>
                     </button>
 
                     <button
@@ -2546,7 +2509,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                       onClick={() => setModuleSubMode('MATCH')}
                       className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
                         moduleSubMode === 'MATCH'
-                          ? 'bg-emerald-400 text-[#0b0e14] shadow-[0_0_12px_rgba(52,211,153,0.3)]'
+                          ? 'bg-[#00f2fe] text-[#0b0e14] shadow-[0_0_12px_rgba(0,242,254,0.3)]'
                           : 'text-emerald-300/80 hover:text-emerald-200 hover:bg-emerald-500/10 border border-emerald-500/25'
                       }`}
                     >
@@ -2575,37 +2538,18 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
               </div>
             )}
 
-            {/* SUB-VISTA A: TABLA RÁPIDA DE CAPTURA DIARIA */}
-            {(isGlobalSearchActive || moduleSubMode === 'CAPTURA') && (
+            {/* RESULTADOS DE BÚSQUEDA GLOBAL (solo cuando escribes en el buscador) */}
+            {isGlobalSearchActive && (
               <div className="overflow-x-auto max-h-[52vh] custom-scrollbar border border-white/10 rounded-xl">
                 {loadingDay ? (
                   <div className="py-16 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
                     <RefreshCw className="w-4 h-4 animate-spin text-[#00f2fe]" />
-                    <span>Cargando datos de Cuadre F...</span>
+                    <span>Buscando en Cuadre F...</span>
                   </div>
                 ) : (
                   <table className="w-full text-left text-xs border-collapse">
                     <thead className="sticky top-0 bg-[#0d1017] z-10">
                       <tr className="border-b border-white/10 text-gray-400 font-bold uppercase text-[10px]">
-                        {!isGlobalSearchActive && !isReadOnlyBackup && (
-                          <th className="py-3 px-2 text-center w-9">
-                            <input
-                              type="checkbox"
-                              checked={
-                                visibleLineRows.length > 0 &&
-                                selectedRowNumbers.length === visibleLineRows.length
-                              }
-                              onChange={(e) => {
-                                if (e.target.checked) {
-                                  setSelectedRowNumbers(visibleLineRows.map((r) => r.rowNumber));
-                                } else {
-                                  setSelectedRowNumbers([]);
-                                }
-                              }}
-                              className="accent-rose-500 cursor-pointer"
-                            />
-                          </th>
-                        )}
                         <th className="py-3 px-2.5 text-center w-14">Fila</th>
                         <th className="py-3 px-3">Reportado En</th>
                         <th className="py-3 px-3 text-amber-300">Capturado En (PO_NS)</th>
@@ -2615,28 +2559,14 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                         <th className="py-3 px-3 text-right text-emerald-400">Reportado</th>
                         <th className="py-3 px-3 text-right">Pide</th>
                         <th className="py-3 px-3 text-right">Capturado</th>
-                        {showRevColumns && (
-                          <>
-                            <th className="py-3 px-2.5 text-right text-cyan-300">REV</th>
-                            <th className="py-3 px-2.5 text-right text-cyan-300">FB. REV.</th>
-                          </>
-                        )}
-                        {showFalditasColumn && (
-                          <th className="py-3 px-2.5 text-right text-pink-300">FALDITAS</th>
-                        )}
                         <th className="py-3 px-3 text-purple-300">Comentario</th>
-                        {!isGlobalSearchActive && !isReadOnlyBackup && (
-                          <th className="py-3 px-2 text-center w-28">Insertar / Borrar</th>
-                        )}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/5">
                       {visibleLineRows.length === 0 ? (
                         <tr>
-                          <td colSpan={15} className="py-12 text-center text-xs text-gray-500">
-                            {isGlobalSearchActive
-                              ? `No se encontró "${searchTerm}" en ninguno de los 7 módulos de ${selectedDay}.`
-                              : 'No hay filas para mostrar.'}
+                          <td colSpan={10} className="py-12 text-center text-xs text-gray-500">
+                            No se encontró "{searchTerm}" en ninguno de los 7 módulos de {selectedDay}.
                           </td>
                         </tr>
                       ) : (
@@ -2644,9 +2574,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                           const rowModule = row.moduleKey;
                           const ordenKey = `${selectedDay}_${rowModule}_${row.rowNumber}_orden`;
                           const repKey = `${selectedDay}_${rowModule}_${row.rowNumber}_reportado`;
-                          const revKey = `${selectedDay}_${rowModule}_${row.rowNumber}_rev`;
-                          const fbRevKey = `${selectedDay}_${rowModule}_${row.rowNumber}_fbRev`;
-                          const falditasKey = `${selectedDay}_${rowModule}_${row.rowNumber}_falditas`;
                           const comKey = `${selectedDay}_${rowModule}_${row.rowNumber}_comentario`;
 
                           const ordenDisplay =
@@ -2657,24 +2584,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                               : row.reportado === 0 && row.orden === ''
                               ? ''
                               : String(row.reportado);
-                          const revDisplay =
-                            draftCells[revKey] !== undefined
-                              ? draftCells[revKey]
-                              : row.rev === 0
-                              ? ''
-                              : String(row.rev);
-                          const fbRevDisplay =
-                            draftCells[fbRevKey] !== undefined
-                              ? draftCells[fbRevKey]
-                              : row.fbRev === 0
-                              ? ''
-                              : String(row.fbRev);
-                          const falditasDisplay =
-                            draftCells[falditasKey] !== undefined
-                              ? draftCells[falditasKey]
-                              : row.falditas === 0
-                              ? ''
-                              : String(row.falditas);
                           const comDisplay =
                             draftCells[comKey] !== undefined ? draftCells[comKey] : row.comentario;
 
@@ -2722,248 +2631,74 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                               poStatus &&
                               (poStatus.isSameDayDuplicateInActiveDay || poStatus.isOverPide)
                           );
-                          const isValidMultiDayPartial = Boolean(
-                            !priorWeekInfo.isPrior &&
-                              !isExcludedInCuadre &&
-                              poStatus &&
-                              !hasRedAlert &&
-                              !isRowTS &&
-                              !isRowSharedPO &&
-                              poStatus.isMultiDayValidPartial
-                          );
-
-                          const cuadraOk =
-                            !priorWeekInfo.isPrior &&
-                            !isExcludedInCuadre &&
-                            !hasRedAlert &&
-                            !hasModuleMismatch &&
-                            !missingInContractsDb &&
-                            row.reportado > 0 &&
-                            row.reportado === row.capturado;
-
-                          const isRowSelected = selectedRowNumbers.includes(row.rowNumber);
 
                           return (
                             <tr
                               key={`${rowModule}_${row.rowNumber}`}
                               className={`transition-colors ${
-                                isExcludedInCuadre
-                                  ? 'bg-slate-800/40 opacity-60'
-                                  : priorWeekInfo.isPrior
-                                  ? 'bg-purple-500/10 hover:bg-purple-500/15 border-l-4 border-l-purple-400'
-                                  : hasRedAlert
-                                  ? 'bg-rose-500/20 hover:bg-rose-500/25 border-l-4 border-l-rose-500'
+                                hasRedAlert
+                                  ? 'bg-rose-500/20'
                                   : hasModuleMismatch
-                                  ? 'bg-amber-500/15 hover:bg-amber-500/20 border-l-4 border-l-amber-400'
-                                  : isRowSelected
                                   ? 'bg-amber-500/15'
-                                  : cuadraOk
-                                  ? 'bg-emerald-500/10 hover:bg-emerald-500/15'
                                   : 'hover:bg-white/5'
                               }`}
                             >
-                              {!isGlobalSearchActive && !isReadOnlyBackup && (
-                                <td className="py-1.5 px-2 text-center">
-                                  <input
-                                    type="checkbox"
-                                    checked={isRowSelected}
-                                    onChange={() => toggleSelectRow(row.rowNumber)}
-                                    className="accent-rose-500 cursor-pointer"
-                                  />
-                                </td>
-                              )}
-
-                              <td
-                                className={`py-1.5 px-2.5 text-center font-mono ${
-                                  priorWeekInfo.isPrior
-                                    ? 'text-purple-300 font-black'
-                                    : hasRedAlert
-                                    ? 'text-rose-300 font-black'
-                                    : hasModuleMismatch
-                                    ? 'text-amber-300 font-black'
-                                    : 'text-gray-500'
-                                }`}
-                              >
+                              <td className="py-1.5 px-2.5 text-center font-mono text-gray-400">
                                 #{row.rowNumber}
                               </td>
-
                               <td className="py-1.5 px-3 font-mono font-black">
                                 <span className="px-2 py-0.5 rounded bg-[#00f2fe]/15 border border-[#00f2fe]/35 text-[#00f2fe] text-[10px]">
                                   {rowModule}
                                 </span>
                               </td>
-
                               <td className="py-1.5 px-3 font-mono font-bold">
-                                {priorWeekInfo.isPrior ? (
-                                  <span className="px-2 py-0.5 rounded bg-purple-500/20 border border-purple-400/50 text-purple-200 text-[10px] font-black whitespace-nowrap">
-                                    Semana Anterior
-                                  </span>
-                                ) : isRowSharedPO &&
-                                  poStatus &&
-                                  poStatus.activeDayCapturedBreakdown.length > 0 ? (
-                                  <div className="inline-flex flex-wrap items-center gap-1">
-                                    {poStatus.activeDayCapturedBreakdown.map((item) => (
-                                      <span
-                                        key={item.label}
-                                        className="px-2 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/50 text-indigo-200 text-[10px] font-black whitespace-nowrap"
-                                      >
-                                        {item.label}: {item.qty}
-                                      </span>
-                                    ))}
-                                  </div>
-                                ) : row.capturadoEn ? (
-                                  <div className="inline-flex items-center gap-1.5">
-                                    <span
-                                      className={`px-2 py-0.5 rounded text-[10px] font-black ${
-                                        hasModuleMismatch
-                                          ? 'bg-amber-500 text-black'
-                                          : 'bg-emerald-500/15 border border-emerald-500/35 text-emerald-300'
-                                      }`}
-                                    >
-                                      {row.capturadoEn}
-                                    </span>
-                                    {hasModuleMismatch && (
-                                      <span className="text-[9px] font-black uppercase text-amber-300 whitespace-nowrap">
-                                        ⚠ Revisar módulo
-                                      </span>
-                                    )}
-                                  </div>
-                                ) : normalizedOrden ? (
-                                  <span className="text-[10px] text-gray-500 italic">
-                                    Sin captura PO_NS
-                                  </span>
-                                ) : (
-                                  <span className="text-gray-600">—</span>
-                                )}
+                                {row.capturadoEn || '—'}
                               </td>
-
                               <td className="py-1.5 px-3 font-mono font-bold">
-                                <div className="inline-flex items-center gap-2">
-                                  <input
-                                    ref={(el) => {
-                                      inputRefs.current[`${rowModule}_${row.rowNumber}_orden`] = el;
-                                    }}
-                                    type="text"
-                                    disabled={isReadOnlyBackup}
-                                    value={ordenDisplay}
-                                    placeholder="+ Orden"
-                                    onChange={(e) => {
-                                      const val = e.target.value.toUpperCase();
-                                      setDraftCells((prev) => ({ ...prev, [ordenKey]: val }));
-                                    }}
-                                    onBlur={(e) => {
-                                      const val = e.target.value;
+                                <input
+                                  ref={(el) => {
+                                    inputRefs.current[`${rowModule}_${row.rowNumber}_orden`] = el;
+                                  }}
+                                  type="text"
+                                  disabled={isReadOnlyBackup}
+                                  value={ordenDisplay}
+                                  onChange={(e) =>
+                                    setDraftCells((prev) => ({
+                                      ...prev,
+                                      [ordenKey]: e.target.value.toUpperCase(),
+                                    }))
+                                  }
+                                  onBlur={(e) => {
+                                    const val = e.target.value;
+                                    setDraftCells((prev) => {
+                                      const next = { ...prev };
+                                      delete next[ordenKey];
+                                      return next;
+                                    });
+                                    commitCellChange(row, 'orden', val, rowModule);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      const val = (e.target as HTMLInputElement).value;
                                       setDraftCells((prev) => {
                                         const next = { ...prev };
                                         delete next[ordenKey];
                                         return next;
                                       });
                                       commitCellChange(row, 'orden', val, rowModule);
-                                    }}
-                                    onKeyDown={(e) => {
-                                      if (e.key === 'Enter') {
-                                        e.preventDefault();
-                                        const val = (e.target as HTMLInputElement).value;
-                                        setDraftCells((prev) => {
-                                          const next = { ...prev };
-                                          delete next[ordenKey];
-                                          return next;
-                                        });
-                                        commitCellChange(row, 'orden', val, rowModule);
-                                        focusNextField(rowIndex, 'orden', visibleLineRows);
-                                      }
-                                    }}
-                                    className={`w-32 px-2.5 py-1 rounded-lg border font-mono font-bold uppercase placeholder-gray-600 outline-none transition-colors disabled:opacity-60 ${
-                                      priorWeekInfo.isPrior
-                                        ? 'bg-purple-950/60 border-purple-400/60 text-purple-200'
-                                        : hasRedAlert
-                                        ? 'bg-rose-950/80 border-rose-500 text-rose-200 focus:border-rose-400'
-                                        : hasModuleMismatch
-                                        ? 'bg-amber-950/60 border-amber-400 text-amber-200'
-                                        : 'bg-[#0d1017]/80 border-white/10 focus:border-[#00f2fe] text-[#00f2fe]'
-                                    }`}
-                                  />
-
-                                  {isExcludedInCuadre && (
-                                    <span
-                                      title="Marcada como No Sumar en Modo Cuadre"
-                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/25 border border-rose-400/60 text-rose-200 text-[9px] font-black uppercase shrink-0 whitespace-nowrap"
-                                    >
-                                      <span>No Sumada (Modo Cuadre)</span>
-                                    </span>
-                                  )}
-
-                                  {priorWeekInfo.isPrior && (
-                                    <span
-                                      title="No se suma al total de esta semana porque fue capturado en una semana anterior"
-                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-500/25 border border-purple-400/60 text-purple-200 text-[9px] font-black uppercase shrink-0 whitespace-nowrap"
-                                    >
-                                      <span>{priorWeekInfo.badgeText}</span>
-                                    </span>
-                                  )}
-
-                                  {hasRedAlert && poStatus && (
-                                    <span
-                                      title={poStatus.occurrences
-                                        .map((o) => `${o.day} (${o.line} #${o.rowNumber}: ${o.reportado})`)
-                                        .join(' + ')}
-                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 text-white text-[9px] font-black uppercase shrink-0"
-                                    >
-                                      <AlertTriangle className="w-3 h-3" />
-                                      <span>
-                                        {poStatus.isOverPide
-                                          ? `Exceso (${poStatus.totalReportadoWeek}/${poStatus.maxPide})`
-                                          : `Repetido en ${selectedDay}`}
-                                      </span>
-                                    </span>
-                                  )}
-
-                                  {!priorWeekInfo.isPrior && !hasRedAlert && isRowTS && (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/50 text-sky-300 text-[9px] font-black uppercase shrink-0">
-                                      <span>Team Spirit</span>
-                                    </span>
-                                  )}
-
-                                  {!priorWeekInfo.isPrior &&
-                                    !hasRedAlert &&
-                                    !isRowTS &&
-                                    isRowSharedPO && (
-                                      <span
-                                        title={
-                                          poStatus
-                                            ? `PO Compartido (${poStatus.occurrences
-                                                .map((o) => `${o.day} [${o.line} #${o.rowNumber}: ${o.reportado}]`)
-                                                .join(' + ')}) = ${poStatus.totalReportadoWeek}/${poStatus.maxPide}`
-                                            : 'PO Compartido'
-                                        }
-                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/50 text-indigo-300 text-[9px] font-black uppercase shrink-0"
-                                      >
-                                        <span>
-                                          PO Compartido
-                                          {poStatus && poStatus.maxPide > 0
-                                            ? ` (${poStatus.totalReportadoWeek}/${poStatus.maxPide})`
-                                            : ''}
-                                        </span>
-                                      </span>
-                                    )}
-
-                                  {isValidMultiDayPartial && poStatus && (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[9px] font-black uppercase shrink-0">
-                                      <span>
-                                        Parcial OK ({poStatus.totalReportadoWeek}/{poStatus.maxPide})
-                                      </span>
-                                    </span>
-                                  )}
-                                </div>
+                                      focusNextField(rowIndex, 'orden', visibleLineRows);
+                                    }
+                                  }}
+                                  className="w-32 px-2.5 py-1 rounded-lg border bg-[#0d1017]/80 border-white/10 focus:border-[#00f2fe] text-[#00f2fe] font-mono font-bold uppercase outline-none"
+                                />
                               </td>
-
                               <td className="py-1.5 px-3 font-bold text-white">
                                 {row.estilo || '—'}
                               </td>
                               <td className="py-1.5 px-3 font-mono text-gray-300">
                                 {row.color || '—'}
                               </td>
-
                               <td className="py-1.5 px-3 text-right font-mono font-bold">
                                 <input
                                   ref={(el) => {
@@ -2973,11 +2708,9 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                                   type="number"
                                   disabled={isReadOnlyBackup}
                                   value={repDisplay}
-                                  placeholder="0"
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    setDraftCells((prev) => ({ ...prev, [repKey]: val }));
-                                  }}
+                                  onChange={(e) =>
+                                    setDraftCells((prev) => ({ ...prev, [repKey]: e.target.value }))
+                                  }
                                   onBlur={(e) => {
                                     const val = e.target.value;
                                     setDraftCells((prev) => {
@@ -3000,111 +2733,22 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                                       focusNextField(rowIndex, 'reportado', visibleLineRows);
                                     }
                                   }}
-                                  className={`w-20 px-2 py-1 text-right rounded-lg border font-mono font-bold outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
-                                    isExcludedInCuadre
-                                      ? 'bg-rose-950/40 border-rose-500/50 text-rose-300 line-through opacity-75'
-                                      : priorWeekInfo.isPrior
-                                      ? 'bg-purple-950/40 border-purple-400/50 text-purple-300 line-through opacity-75'
-                                      : 'bg-[#0d1017]/80 border-white/10 focus:border-emerald-400 text-emerald-300'
-                                  }`}
+                                  className="w-20 px-2 py-1 text-right rounded-lg border bg-[#0d1017]/80 border-white/10 focus:border-emerald-400 text-emerald-300 font-mono font-bold outline-none"
                                 />
                               </td>
-
                               <td className="py-1.5 px-3 text-right font-mono text-gray-300">
                                 {missingInContractsDb ? (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[9px] font-black uppercase whitespace-nowrap">
-                                    <Database className="w-3 h-3 shrink-0" />
-                                    <span>Actualizar DATABASE DE CONTRATOS</span>
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[9px] font-black uppercase">
+                                    <Database className="w-3 h-3" />
+                                    <span>Actualizar DATABASE</span>
                                   </span>
                                 ) : (
                                   row.pide.toLocaleString()
                                 )}
                               </td>
-
                               <td className="py-1.5 px-3 text-right font-mono font-black text-white">
                                 {row.capturado.toLocaleString()}
                               </td>
-
-                              {showRevColumns && (
-                                <>
-                                  <td className="py-1.5 px-2.5 text-right font-mono">
-                                    <input
-                                      type="number"
-                                      disabled={isReadOnlyBackup}
-                                      value={revDisplay}
-                                      placeholder="0"
-                                      onChange={(e) =>
-                                        setDraftCells((prev) => ({
-                                          ...prev,
-                                          [revKey]: e.target.value,
-                                        }))
-                                      }
-                                      onBlur={(e) => {
-                                        const val = e.target.value;
-                                        setDraftCells((prev) => {
-                                          const next = { ...prev };
-                                          delete next[revKey];
-                                          return next;
-                                        });
-                                        commitCellChange(row, 'rev', val, rowModule);
-                                      }}
-                                      className="w-16 px-1.5 py-1 text-right rounded-lg bg-[#0d1017]/80 border border-white/10 focus:border-cyan-400 text-cyan-300 font-mono font-bold outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                                    />
-                                  </td>
-                                  <td className="py-1.5 px-2.5 text-right font-mono">
-                                    <input
-                                      type="number"
-                                      disabled={isReadOnlyBackup}
-                                      value={fbRevDisplay}
-                                      placeholder="0"
-                                      onChange={(e) =>
-                                        setDraftCells((prev) => ({
-                                          ...prev,
-                                          [fbRevKey]: e.target.value,
-                                        }))
-                                      }
-                                      onBlur={(e) => {
-                                        const val = e.target.value;
-                                        setDraftCells((prev) => {
-                                          const next = { ...prev };
-                                          delete next[fbRevKey];
-                                          return next;
-                                        });
-                                        commitCellChange(row, 'fbRev', val, rowModule);
-                                      }}
-                                      className="w-16 px-1.5 py-1 text-right rounded-lg bg-[#0d1017]/80 border border-white/10 focus:border-cyan-400 text-cyan-300 font-mono font-bold outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                                    />
-                                  </td>
-                                </>
-                              )}
-
-                              {showFalditasColumn && (
-                                <td className="py-1.5 px-2.5 text-right font-mono">
-                                  <input
-                                    type="number"
-                                    disabled={isReadOnlyBackup}
-                                    value={falditasDisplay}
-                                    placeholder="0"
-                                    onChange={(e) =>
-                                      setDraftCells((prev) => ({
-                                        ...prev,
-                                        [falditasKey]: e.target.value,
-                                      }))
-                                    }
-                                    onBlur={(e) => {
-                                      const val = e.target.value;
-                                      setDraftCells((prev) => {
-                                        const next = { ...prev };
-                                        delete next[falditasKey];
-                                        return next;
-                                      });
-                                      commitCellChange(row, 'falditas', val, rowModule);
-                                    }}
-                                    className="w-16 px-1.5 py-1 text-right rounded-lg bg-[#0d1017]/80 border border-white/10 focus:border-pink-400 text-pink-300 font-mono font-bold outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                                  />
-                                </td>
-                              )}
-
                               <td className="py-1.5 px-3">
                                 <input
                                   ref={(el) => {
@@ -3114,11 +2758,9 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                                   type="text"
                                   disabled={isReadOnlyBackup}
                                   value={comDisplay}
-                                  placeholder="Nota / Comentario..."
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    setDraftCells((prev) => ({ ...prev, [comKey]: val }));
-                                  }}
+                                  onChange={(e) =>
+                                    setDraftCells((prev) => ({ ...prev, [comKey]: e.target.value }))
+                                  }
                                   onBlur={(e) => {
                                     const val = e.target.value;
                                     setDraftCells((prev) => {
@@ -3141,45 +2783,9 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                                       focusNextField(rowIndex, 'comentario', visibleLineRows);
                                     }
                                   }}
-                                  className="w-36 px-2.5 py-1 rounded-lg bg-[#0d1017]/80 border border-white/10 focus:border-purple-400 text-gray-200 text-[11px] placeholder-gray-600 outline-none"
+                                  className="w-36 px-2.5 py-1 rounded-lg bg-[#0d1017]/80 border border-white/10 focus:border-purple-400 text-gray-200 text-[11px] outline-none"
                                 />
                               </td>
-
-                              {!isGlobalSearchActive && !isReadOnlyBackup && (
-                                <td className="py-1.5 px-2 text-center">
-                                  <div className="inline-flex items-center gap-1">
-                                    <button
-                                      type="button"
-                                      disabled={isRowActionLoading}
-                                      onClick={() => handleInsertRows(row.rowNumber, 'above', 1)}
-                                      title={`Insertar 1 fila ARRIBA de #${row.rowNumber}`}
-                                      className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded bg-white/5 hover:bg-[#00f2fe]/20 text-gray-400 hover:text-[#00f2fe] text-[9px] font-black cursor-pointer"
-                                    >
-                                      <Plus className="w-2.5 h-2.5" />
-                                      <ArrowUp className="w-2.5 h-2.5" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={isRowActionLoading}
-                                      onClick={() => handleInsertRows(row.rowNumber, 'below', 1)}
-                                      title={`Insertar 1 fila ABAJO de #${row.rowNumber}`}
-                                      className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded bg-white/5 hover:bg-emerald-500/20 text-gray-400 hover:text-emerald-300 text-[9px] font-black cursor-pointer"
-                                    >
-                                      <Plus className="w-2.5 h-2.5" />
-                                      <ArrowDown className="w-2.5 h-2.5" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={isRowActionLoading}
-                                      onClick={() => handleDeleteRows([row.rowNumber])}
-                                      title={`Eliminar fila #${row.rowNumber}`}
-                                      className="p-1 rounded bg-white/5 hover:bg-rose-500/20 text-gray-400 hover:text-rose-400 cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                </td>
-                              )}
                             </tr>
                           );
                         })
