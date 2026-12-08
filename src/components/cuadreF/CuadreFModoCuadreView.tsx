@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
   FileSpreadsheet,
   RefreshCw,
@@ -83,8 +84,10 @@ export const CuadreFModoCuadreView: React.FC<CuadreFModoCuadreViewProps> = ({
   const [showExcluded, setShowExcluded] = useState<boolean>(true);
   const [hideReady, setHideReady] = useState<boolean>(false);
 
-  // Cerrar pantalla completa con Escape (si no se está escribiendo en un input)
+  // Cerrar pantalla completa con Escape (si no se está escribiendo en un input) y bloquear scroll del body
   useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         const tag = (e.target as HTMLElement)?.tagName;
@@ -96,7 +99,10 @@ export const CuadreFModoCuadreView: React.FC<CuadreFModoCuadreViewProps> = ({
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [onClose]);
 
   const consolidatedData = useMemo(() => {
@@ -302,9 +308,6 @@ export const CuadreFModoCuadreView: React.FC<CuadreFModoCuadreViewProps> = ({
     // 3. Filtrar órdenes pendientes aplicando la regla de TS (Team Spirit)
     const pendingOrders: ModoCuadreConsolidatedOrderF[] = [];
     orderMap.forEach((entry) => {
-      // Regla TS: si es Team Spirit y ya tiene captura (totalCapturado > 0 o módulo en PO_NS),
-      // NO se pone como pendiente aunque se haya reportado más de lo que pide ese PO.
-      // Solo se pone como pendiente si sigue en 0.
       if (entry.isTeamSpirit) {
         const hasAnyCapture =
           entry.totalCapturado > 0 || entry.capturadoEnList.length > 0;
@@ -624,8 +627,8 @@ export const CuadreFModoCuadreView: React.FC<CuadreFModoCuadreViewProps> = ({
     printWin.document.close();
   };
 
-  return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-white text-slate-950 cuadre-led-frame p-4 md:p-6">
+  return createPortal(
+    <div className="fixed inset-0 w-screen h-dvh z-[9999] overflow-y-auto bg-white text-slate-950 cuadre-led-frame p-4 md:p-6">
       <div className="max-w-[1750px] mx-auto space-y-4 pb-10">
         {/* Encabezado Modo Cuadre en Pantalla Completa */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-slate-300 pb-3.5">
@@ -1293,6 +1296,7 @@ export const CuadreFModoCuadreView: React.FC<CuadreFModoCuadreViewProps> = ({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
