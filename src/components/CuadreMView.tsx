@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import {
   MASTER_CUADRE_M_SHEET_URL,
+  MASTER_DB_LOCAL_CACHE_KEY_M,
   DIAS_SEMANA,
   LINEAS_PRODUCCION,
   SUPERVISOR_TAB_BY_LINE,
@@ -38,6 +39,7 @@ import {
   LineaProduccion,
   VistaCuadreM,
   SubModoLineaM,
+  MasterCatalogPayloadM,
   CuadreLineRow,
   CuadreLineBlock,
   BackupFileItem,
@@ -55,6 +57,8 @@ import {
   detectsSharedComment,
   parsePriorWeekCapture,
   normalizeModuleCode,
+  evaluateMasterPoNsM,
+  callMasterDbWebAppM,
   callCuadreMGAS,
 } from './cuadreM/cuadreMTypes';
 import {
@@ -66,72 +70,64 @@ import { CuadreMModoDigitacionView } from './cuadreM/CuadreMModoDigitacionView';
 import { CuadreMMatchView } from './cuadreM/CuadreMMatchView';
 import { CuadreMSupervisorPanel } from './cuadreM/CuadreMSupervisorPanel';
 
-const MASTER_DB_WEBAPP_URL_M =
-  'https://script.google.com/macros/s/AKfycbzIN0kQZWVPQbi8vq9vTJ5lLq9VLBq6ArC_daYSqMiDvQClFHdX4Qc5AslB3A-ghdlXqQ/exec';
-const MASTER_DB_LOCAL_CACHE_KEY_M = 'boombah_master_db_catalog_m_v1';
+const WEEK_DATA_CACHE_PREFIX_M = 'boombah_cuadrem_week_cache_v1_';
+const SUPERVISOR_CACHE_PREFIX_M = 'boombah_cuadrem_sup_cache_v1_';
 
-const PO_NS_M_COL_IDX_BY_LINE: Record<LineaProduccion, number> = {
-  BB1: 0,    // Col J
-  BB2: 1,    // Col K
-  CUSTOM: 2, // Col L
-  SP1: 3,    // Col M
-  SP2: 4,    // Col N
-  UBL3: 5,   // Col O
-  UBL4: 6,   // Col P
-};
-
-interface MasterCatalogPayloadM {
-  contracts: Record<string, [string, string, number]>;
-  poNsF?: Record<string, number[]>;
-  poNsM: Record<string, number[]>;
-}
-
-async function callMasterDbWebAppM(params: Record<string, string>): Promise<any> {
-  const url = new URL(MASTER_DB_WEBAPP_URL_M);
-  Object.entries(params).forEach(([k, v]) => {
-    if (v !== undefined && v !== null) url.searchParams.set(k, v);
-  });
-  const res = await fetch(url.toString(), { method: 'GET', redirect: 'follow' });
-  if (!res.ok) throw new Error(`HTTP ${res.status} al consultar DB Maestra`);
-  return res.json();
-}
-
-function evaluateMasterPoNsM(
-  ordenUpper: string,
-  lineKey: LineaProduccion,
-  comentario: string,
+function enrichDayBlocksWithMasterCatalogM(
+  dayBlocks: Record<string, CuadreLineBlock>,
   catalog: MasterCatalogPayloadM | null
-): { capturadoEn: string; capturado: number; capturadoRealPoNs: number } {
-  const comClean = String(comentario || '').trim().replace(/,/g, '');
-  const extraComNum =
-    comClean !== '' && !Number.isNaN(Number(comClean)) ? Number(comClean) : 0;
+): Record<string, CuadreLineBlock> {
+  if (!catalog) return dayBlocks;
+  const nextBlocks: Record<string, CuadreLineBlock> = {};
 
-  if (!ordenUpper || !catalog || !catalog.poNsM) {
-    return { capturadoEn: '', capturado: extraComNum, capturadoRealPoNs: 0 };
+  for (const lineKey of LINEAS_PRODUCCION) {
+    const blk = dayBlocks[lineKey];
+    if (!blk) continue;
+
+    let sumCapReal = 0;
+    let sumPide = 0;
+    const nextRows = blk.rows.map((r) => {
+      const cleanOrd = (r.orden || '').trim().toUpperCase();
+      if (!cleanOrd || blk.isLegacyUbl4) {
+        sumPide += Number(r.pide) || 0;
+        sumCapReal += Number(r.capturado) || 0;
+        return r;
+      }
+      const contractInfo = catalog.contracts[cleanOrd];
+      const estilo = r.estilo || (contractInfo ? contractInfo[0] : '');
+      const color = r.color || (contractInfo ? contractInfo[1] : '');
+      const pide =
+        Number(r.pide) > 0 ? Number(r.pide) : contractInfo ? Number(contractInfo[2]) || 0 : 0;
+
+      const poEval = evaluateMasterPoNsM(cleanOrd, lineKey, r.comentario, catalog);
+      const capturadoEn =
+        r.capturadoEn && r.capturadoEn !== '#N/A' && r.capturadoEn !== '#REF!'
+          ? r.capturadoEn
+          : poEval.capturadoEn;
+      const capturado = Number(r.capturado) > 0 ? Number(r.capturado) : poEval.capturado;
+
+      sumPide += pide;
+      sumCapReal +=
+        poEval.capturadoRealPoNs > 0 ? poEval.capturadoRealPoNs : Number(r.capturado) || 0;
+
+      return {
+        ...r,
+        estilo,
+        color,
+        pide,
+        capturadoEn,
+        capturado,
+      };
+    });
+
+    nextBlocks[lineKey] = {
+      ...blk,
+      rows: nextRows,
+      sumPide: roundCleanM(sumPide),
+      sumCapturado: roundCleanM(sumCapReal),
+    };
   }
-  const arr = catalog.poNsM[ordenUpper];
-  if (!arr) {
-    return { capturadoEn: '', capturado: extraComNum, capturadoRealPoNs: 0 };
-  }
-
-  // Prioridad exacta IFS Cuadre M:
-  // L(2)->CUSTOM, M(3)->SP1, N(4)->SP2, J(0)->BB1, K(1)->BB2, O(5)->UBL3, P(6)->UBL4
-  let capEn = '';
-  if ((arr[2] || 0) > 0) capEn = 'CUSTOM';
-  else if ((arr[3] || 0) > 0) capEn = 'SP1';
-  else if ((arr[4] || 0) > 0) capEn = 'SP2';
-  else if ((arr[0] || 0) > 0) capEn = 'BB1';
-  else if ((arr[1] || 0) > 0) capEn = 'BB2';
-  else if ((arr[5] || 0) > 0) capEn = 'UBL3';
-  else if ((arr[6] || 0) > 0) capEn = 'UBL4';
-
-  const idx = PO_NS_M_COL_IDX_BY_LINE[lineKey] ?? 0;
-  const valLinea = Number(arr[idx] || 0);
-  return {
-    capturadoEn: capEn,
-    capturado: roundCleanM(valLinea + extraComNum),
-    capturadoRealPoNs: roundCleanM(valLinea),
-  };
+  return nextBlocks;
 }
 
 function enrichWeekDataWithMasterCatalogM(
@@ -144,55 +140,7 @@ function enrichWeekDataWithMasterCatalogM(
   for (const dayKey of DIAS_SEMANA) {
     const dayBlocks = rawWeek[dayKey];
     if (!dayBlocks) continue;
-    const nextBlocks: Record<string, CuadreLineBlock> = {};
-
-    for (const lineKey of LINEAS_PRODUCCION) {
-      const blk = dayBlocks[lineKey];
-      if (!blk) continue;
-
-      let sumCapReal = 0;
-      let sumPide = 0;
-      const nextRows = blk.rows.map((r) => {
-        const cleanOrd = (r.orden || '').trim().toUpperCase();
-        if (!cleanOrd || blk.isLegacyUbl4) {
-          sumPide += Number(r.pide) || 0;
-          sumCapReal += Number(r.capturado) || 0;
-          return r;
-        }
-        const contractInfo = catalog.contracts[cleanOrd];
-        const estilo = r.estilo || (contractInfo ? contractInfo[0] : '');
-        const color = r.color || (contractInfo ? contractInfo[1] : '');
-        const pide =
-          Number(r.pide) > 0 ? Number(r.pide) : contractInfo ? Number(contractInfo[2]) || 0 : 0;
-
-        const poEval = evaluateMasterPoNsM(cleanOrd, lineKey, r.comentario, catalog);
-        const capturadoEn =
-          r.capturadoEn && r.capturadoEn !== '#N/A' && r.capturadoEn !== '#REF!'
-            ? r.capturadoEn
-            : poEval.capturadoEn;
-        const capturado = Number(r.capturado) > 0 ? Number(r.capturado) : poEval.capturado;
-
-        sumPide += pide;
-        sumCapReal += poEval.capturadoRealPoNs > 0 ? poEval.capturadoRealPoNs : Number(r.capturado) || 0;
-
-        return {
-          ...r,
-          estilo,
-          color,
-          pide,
-          capturadoEn,
-          capturado,
-        };
-      });
-
-      nextBlocks[lineKey] = {
-        ...blk,
-        rows: nextRows,
-        sumPide: roundCleanM(sumPide),
-        sumCapturado: roundCleanM(sumCapReal),
-      };
-    }
-    nextWeek[dayKey] = nextBlocks;
+    nextWeek[dayKey] = enrichDayBlocksWithMasterCatalogM(dayBlocks, catalog);
   }
   return nextWeek;
 }
@@ -221,16 +169,55 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [isReadOnlyBackup, setIsReadOnlyBackup] = useState<boolean>(false);
   const [backups, setBackups] = useState<BackupFileItem[]>([]);
 
+  const masterCatalogRef = useRef<MasterCatalogPayloadM | null>((() => {
+    try {
+      const raw = localStorage.getItem(MASTER_DB_LOCAL_CACHE_KEY_M);
+      if (raw) {
+        const parsed = JSON.parse(raw) as MasterCatalogPayloadM;
+        if (parsed && parsed.contracts) return parsed;
+      }
+    } catch {}
+    return null;
+  })());
+
+  // Hidratación instantánea (0 ms) desde localStorage al abrir Cuadre M
   const [weekData, setWeekData] = useState<
     Partial<Record<DiaSemana, Record<string, CuadreLineBlock>>>
-  >({});
+  >(() => {
+    try {
+      const raw = localStorage.getItem(`${WEEK_DATA_CACHE_PREFIX_M}active`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return enrichWeekDataWithMasterCatalogM(parsed, masterCatalogRef.current);
+        }
+      }
+    } catch {}
+    return {};
+  });
+  const weekDataRef = useRef(weekData);
+  useEffect(() => {
+    weekDataRef.current = weekData;
+  }, [weekData]);
+
   const [loadingDay, setLoadingDay] = useState<boolean>(false);
   const [lastSync, setLastSync] = useState<string>('');
 
-  const masterCatalogRef = useRef<MasterCatalogPayloadM | null>(null);
+  const supervisorCacheRef = useRef<Record<string, SupervisorSheetData>>((() => {
+    try {
+      const raw = localStorage.getItem(`${SUPERVISOR_CACHE_PREFIX_M}active`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {}
+    return {};
+  })());
 
-  const [supervisorSheet, setSupervisorSheet] = useState<SupervisorSheetData | null>(null);
-  const supervisorCacheRef = useRef<Record<string, SupervisorSheetData>>({});
+  const [supervisorSheet, setSupervisorSheet] = useState<SupervisorSheetData | null>(() => {
+    const initialTab = SUPERVISOR_TAB_BY_LINE['CUSTOM'];
+    return supervisorCacheRef.current[`active_${initialTab}`] || null;
+  });
   const [loadingSupervisor, setLoadingSupervisor] = useState<boolean>(false);
   const [hideZeroPcRows, setHideZeroPcRows] = useState<boolean>(false);
   const [hiddenOrderIds, setHiddenOrderIds] = useState<Record<string, boolean>>({});
@@ -277,20 +264,27 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     text: string;
   } | null>(null);
 
-  const loadMasterCatalog = useCallback(async (forceRefresh = false) => {
-    if (!forceRefresh && !masterCatalogRef.current) {
+  const persistWeekCache = useCallback(
+    (fileId: string, data: Partial<Record<DiaSemana, Record<string, CuadreLineBlock>>>) => {
       try {
-        const cachedRaw = localStorage.getItem(MASTER_DB_LOCAL_CACHE_KEY_M);
-        if (cachedRaw) {
-          const parsed = JSON.parse(cachedRaw) as MasterCatalogPayloadM;
-          if (parsed && parsed.contracts) {
-            masterCatalogRef.current = parsed;
-            setWeekData((prev) => enrichWeekDataWithMasterCatalogM(prev, parsed));
-          }
-        }
+        localStorage.setItem(`${WEEK_DATA_CACHE_PREFIX_M}${fileId || 'active'}`, JSON.stringify(data));
       } catch {}
-    }
+    },
+    []
+  );
 
+  const persistSupervisorCache = useCallback((fileId: string) => {
+    try {
+      const prefix = `${fileId || 'active'}_`;
+      const subset: Record<string, SupervisorSheetData> = {};
+      Object.entries(supervisorCacheRef.current).forEach(([k, v]) => {
+        if (k.startsWith(prefix)) subset[k] = v;
+      });
+      localStorage.setItem(`${SUPERVISOR_CACHE_PREFIX_M}${fileId || 'active'}`, JSON.stringify(subset));
+    } catch {}
+  }, []);
+
+  const loadMasterCatalog = useCallback(async (forceRefresh = false) => {
     try {
       const res = await callMasterDbWebAppM({
         action: 'GET_MASTER_CATALOG',
@@ -298,6 +292,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       });
       if (res && res.success && res.contracts) {
         const payload: MasterCatalogPayloadM = {
+          updatedAt: res.updatedAt || Date.now(),
           contracts: res.contracts || {},
           poNsF: res.poNsF || {},
           poNsM: res.poNsM || {},
@@ -539,26 +534,66 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     } catch {}
   }, []);
 
-  const loadWeekData = useCallback(async (fileId: string, silent = false) => {
-    if (!silent) setLoadingDay(true);
-    try {
-      const res = await callCuadreMGAS({ action: 'GET_WEEK_DATA', fileId });
-      if (res && res.success && res.weekLines) {
-        setWeekData(enrichWeekDataWithMasterCatalogM(res.weekLines, masterCatalogRef.current));
-        if (!silent) {
-          setDraftCells({});
-          setSelectedRowNumbers([]);
+  // Paso 1 rápido: carga únicamente el día activo (~6x más veloz que toda la semana)
+  const loadSingleDayData = useCallback(
+    async (fileId: string, dayKey: DiaSemana, silent = false) => {
+      const hasCached = Object.keys(weekDataRef.current).length > 0;
+      if (!silent && !hasCached) setLoadingDay(true);
+      try {
+        const res = await callCuadreMGAS({ action: 'GET_DAY_DATA', fileId, day: dayKey });
+        if (res && res.success && res.lines) {
+          const enrichedDay = enrichDayBlocksWithMasterCatalogM(
+            res.lines,
+            masterCatalogRef.current
+          );
+          setWeekData((prev) => {
+            const next = { ...prev, [dayKey]: enrichedDay };
+            persistWeekCache(fileId, next);
+            return next;
+          });
+          setLastSync(new Date().toLocaleTimeString());
+        } else if (!silent && !hasCached && res?.error) {
+          setNotification({ type: 'error', text: res.error });
         }
-        setLastSync(new Date().toLocaleTimeString());
-      } else if (!silent && res?.error) {
-        setNotification({ type: 'error', text: res.error });
+      } catch (err: any) {
+        if (!silent && !hasCached) setNotification({ type: 'error', text: err.message });
+      } finally {
+        if (!silent) setLoadingDay(false);
       }
-    } catch (err: any) {
-      if (!silent) setNotification({ type: 'error', text: err.message });
-    } finally {
-      if (!silent) setLoadingDay(false);
-    }
-  }, []);
+    },
+    [persistWeekCache]
+  );
+
+  // Paso 2 completo: descarga los 6 días de la semana en bloque
+  const loadWeekData = useCallback(
+    async (fileId: string, silent = false) => {
+      const hasCached = Object.keys(weekDataRef.current).length > 0;
+      if (!silent && !hasCached) setLoadingDay(true);
+      try {
+        const res = await callCuadreMGAS({ action: 'GET_WEEK_DATA', fileId });
+        if (res && res.success && res.weekLines) {
+          const enriched = enrichWeekDataWithMasterCatalogM(
+            res.weekLines,
+            masterCatalogRef.current
+          );
+          setWeekData(enriched);
+          persistWeekCache(fileId, enriched);
+          if (!silent) {
+            setDraftCells({});
+            setSelectedRowNumbers([]);
+          }
+          setLastSync(new Date().toLocaleTimeString());
+        } else if (!silent && !hasCached && res?.error) {
+          setNotification({ type: 'error', text: res.error });
+        }
+      } catch (err: any) {
+        if (!silent && !hasCached) setNotification({ type: 'error', text: err.message });
+      } finally {
+        if (!silent) setLoadingDay(false);
+      }
+    },
+    [persistWeekCache]
+  );
 
   const loadSupervisorSheet = useCallback(
     async (line: LineaProduccion, fileId: string, silent = false) => {
@@ -586,6 +621,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             merged: res.merged || [],
           };
           supervisorCacheRef.current[cacheKey] = parsedData;
+          persistSupervisorCache(fileId);
           setSupervisorCacheVersion((v) => v + 1);
           setSupervisorSheet(parsedData);
 
@@ -609,7 +645,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         setLoadingSupervisor(false);
       }
     },
-    []
+    [persistSupervisorCache]
   );
 
   const loadAllSupervisorSheetsForCuadre = useCallback(
@@ -641,12 +677,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             } catch {}
           })
         );
+        persistSupervisorCache(fileId);
         setSupervisorCacheVersion((v) => v + 1);
       } finally {
         setLoadingAllSupervisors(false);
       }
     },
-    []
+    [persistSupervisorCache]
   );
 
   const loadSummaryTab = useCallback(async (sheetName: string, fileId: string, silent = false) => {
@@ -714,15 +751,44 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     [isReadOnlyBackup, activeView, summaryRows, selectedFileId, loadSummaryTab]
   );
 
+  // Restaurar caché local al cambiar de archivo/backup y diferir GET_BOOTSTRAP para no competir al abrir
   useEffect(() => {
-    loadBootstrap(selectedFileId);
+    try {
+      const rawWeek = localStorage.getItem(`${WEEK_DATA_CACHE_PREFIX_M}${selectedFileId || 'active'}`);
+      if (rawWeek) {
+        const parsed = JSON.parse(rawWeek);
+        if (parsed && typeof parsed === 'object') {
+          setWeekData(enrichWeekDataWithMasterCatalogM(parsed, masterCatalogRef.current));
+        }
+      } else if (selectedFileId !== '') {
+        setWeekData({});
+      }
+
+      const rawSup = localStorage.getItem(`${SUPERVISOR_CACHE_PREFIX_M}${selectedFileId || 'active'}`);
+      if (rawSup) {
+        const parsedSup = JSON.parse(rawSup);
+        if (parsedSup && typeof parsedSup === 'object') {
+          supervisorCacheRef.current = { ...supervisorCacheRef.current, ...parsedSup };
+        }
+      }
+    } catch {}
+
+    const t = setTimeout(() => {
+      loadBootstrap(selectedFileId);
+    }, 350);
+    return () => clearTimeout(t);
   }, [loadBootstrap, selectedFileId]);
 
+  // Carga prioritaria en 2 pasos: 1) Día activo al instante -> 2) Semana completa en segundo plano
   useEffect(() => {
     setSelectedRowNumbers([]);
     setConfirmClearAllArmed(false);
     if (activeView === 'DIAS_LINEAS') {
-      loadWeekData(selectedFileId, false);
+      loadSingleDayData(selectedFileId, selectedDay, false);
+      const t = setTimeout(() => {
+        loadWeekData(selectedFileId, true);
+      }, 600);
+      return () => clearTimeout(t);
     } else if (activeView === 'MODO_CUADRE') {
       loadWeekData(selectedFileId, false);
       loadAllSupervisorSheetsForCuadre(selectedFileId, false);
@@ -732,10 +798,18 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   }, [
     activeView,
     selectedFileId,
+    loadSingleDayData,
     loadWeekData,
     loadSummaryTab,
     loadAllSupervisorSheetsForCuadre,
   ]);
+
+  // Cuando cambia el día seleccionado, refrescar ese día si no hay ediciones pendientes
+  useEffect(() => {
+    if (activeView === 'DIAS_LINEAS' && pendingSyncCount === 0 && Object.keys(draftCells).length === 0) {
+      loadSingleDayData(selectedFileId, selectedDay, true);
+    }
+  }, [activeView, selectedDay, selectedFileId, pendingSyncCount, draftCells, loadSingleDayData]);
 
   useEffect(() => {
     if (activeView === 'DIAS_LINEAS') {
@@ -847,7 +921,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 return acc + (poHit.capturadoRealPoNs > 0 ? poHit.capturadoRealPoNs : Number(r.capturado) || 0);
               }, 0)
             );
-            return {
+            const nextState = {
               ...prev,
               [task.day]: {
                 ...dayBlocks,
@@ -860,6 +934,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 },
               },
             };
+            persistWeekCache(task.fileId, nextState);
+            return nextState;
           });
           setLastSync(new Date().toLocaleTimeString());
           loadSupervisorSheet(task.line, task.fileId, true);
@@ -876,7 +952,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
     isProcessingQueueRef.current = false;
     setPendingSyncCount(0);
-  }, [loadSupervisorSheet]);
+  }, [loadSupervisorSheet, persistWeekCache]);
 
   const commitCellChange = useCallback(
     (
@@ -898,7 +974,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         if (numNew === row.reportado && !(cleanVal === '' && row.reportado !== 0)) return;
       }
 
-      // Autocompletado instantáneo (0 ms) desde el catálogo maestro en RAM
       const catalog = masterCatalogRef.current;
 
       setWeekData((prev) => {
@@ -986,7 +1061,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           }, 0)
         );
 
-        return {
+        const nextState = {
           ...prev,
           [targetDay]: {
             ...dayBlocks,
@@ -999,6 +1074,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             },
           },
         };
+        persistWeekCache(selectedFileId, nextState);
+        return nextState;
       });
 
       mutationQueueRef.current = mutationQueueRef.current.filter(
@@ -1022,7 +1099,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       setPendingSyncCount(mutationQueueRef.current.length + (isProcessingQueueRef.current ? 1 : 0));
       processMutationQueue();
     },
-    [isReadOnlyBackup, selectedLine, selectedDay, selectedFileId, processMutationQueue]
+    [isReadOnlyBackup, selectedLine, selectedDay, selectedFileId, processMutationQueue, persistWeekCache]
   );
 
   const focusNextField = (
@@ -1083,12 +1160,14 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       });
 
       if (res && res.success && res.lines) {
-        setWeekData((prev) =>
-          enrichWeekDataWithMasterCatalogM(
+        setWeekData((prev) => {
+          const next = enrichWeekDataWithMasterCatalogM(
             { ...prev, [selectedDay]: res.lines },
             masterCatalogRef.current
-          )
-        );
+          );
+          persistWeekCache(selectedFileId, next);
+          return next;
+        });
         setDraftCells({});
         setSelectedRowNumbers([]);
         setLastSync(new Date().toLocaleTimeString());
@@ -1127,12 +1206,14 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       });
 
       if (res && res.success && res.lines) {
-        setWeekData((prev) =>
-          enrichWeekDataWithMasterCatalogM(
+        setWeekData((prev) => {
+          const next = enrichWeekDataWithMasterCatalogM(
             { ...prev, [selectedDay]: res.lines },
             masterCatalogRef.current
-          )
-        );
+          );
+          persistWeekCache(selectedFileId, next);
+          return next;
+        });
         setDraftCells({});
         setSelectedRowNumbers([]);
         setLastSync(new Date().toLocaleTimeString());
@@ -1214,6 +1295,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       if (res && res.success) {
         setIsRestartModalOpen(false);
         supervisorCacheRef.current = {};
+        try {
+          localStorage.removeItem(`${WEEK_DATA_CACHE_PREFIX_M}active`);
+          localStorage.removeItem(`${SUPERVISOR_CACHE_PREFIX_M}active`);
+        } catch {}
         if (Array.isArray(res.backups)) setBackups(res.backups);
         else await loadBootstrap('');
         setSelectedFileId('');
