@@ -93,21 +93,30 @@ function enrichDayBlocksWithMasterCatalogF(
         return r;
       }
       const contractInfo = catalog.contracts[cleanOrd];
-      const estilo = r.estilo || (contractInfo ? contractInfo[0] : '');
-      const color = r.color || (contractInfo ? contractInfo[1] : '');
+      const estilo = (contractInfo ? contractInfo[0] : '') || r.estilo;
+      const color = (contractInfo ? contractInfo[1] : '') || r.color;
       const pide =
-        Number(r.pide) > 0 ? Number(r.pide) : contractInfo ? Number(contractInfo[2]) || 0 : 0;
+        contractInfo && Number(contractInfo[2]) > 0
+          ? Number(contractInfo[2])
+          : Number(r.pide) || 0;
 
       const poEval = evaluateMasterPoNsF(cleanOrd, lineKey, r.comentario, catalog);
-      const capturadoEn =
-        r.capturadoEn && r.capturadoEn !== '#N/A' && r.capturadoEn !== '#REF!'
-          ? r.capturadoEn
-          : poEval.capturadoEn;
-      const capturado = Number(r.capturado) > 0 ? Number(r.capturado) : poEval.capturado;
+      const existsInMasterPoNs = Boolean(catalog.poNsF && catalog.poNsF[cleanOrd]);
+
+      const capturadoEn = existsInMasterPoNs
+        ? poEval.capturadoEn || r.capturadoEn
+        : r.capturadoEn && r.capturadoEn !== '#N/A' && r.capturadoEn !== '#REF!'
+        ? r.capturadoEn
+        : '';
+
+      const capturado = existsInMasterPoNs
+        ? poEval.capturado
+        : Number(r.capturado) || 0;
 
       sumPide += pide;
-      sumCapReal +=
-        poEval.capturadoRealPoNs > 0 ? poEval.capturadoRealPoNs : Number(r.capturado) || 0;
+      sumCapReal += existsInMasterPoNs
+        ? poEval.capturadoRealPoNs
+        : Number(r.capturado) || 0;
 
       return {
         ...r,
@@ -860,13 +869,16 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
               if (cleanOrd && catalog) {
                 const cHit = catalog.contracts[cleanOrd];
                 if (cHit) {
-                  if (!merged.estilo) merged.estilo = cHit[0];
-                  if (!merged.color) merged.color = cHit[1];
-                  if (!merged.pide) merged.pide = Number(cHit[2]) || 0;
+                  if (cHit[0]) merged.estilo = cHit[0];
+                  if (cHit[1]) merged.color = cHit[1];
+                  if (Number(cHit[2]) > 0) merged.pide = Number(cHit[2]);
                 }
-                const poHit = evaluateMasterPoNsF(cleanOrd, task.line, merged.comentario, catalog);
-                if (!merged.capturadoEn) merged.capturadoEn = poHit.capturadoEn;
-                if (!merged.capturado && poHit.capturado > 0) merged.capturado = poHit.capturado;
+                const existsInMasterPoNs = Boolean(catalog.poNsF && catalog.poNsF[cleanOrd]);
+                if (existsInMasterPoNs) {
+                  const poHit = evaluateMasterPoNsF(cleanOrd, task.line, merged.comentario, catalog);
+                  merged.capturadoEn = poHit.capturadoEn || merged.capturadoEn;
+                  merged.capturado = poHit.capturado;
+                }
               }
               return merged;
             });
@@ -884,8 +896,12 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
               nextRows.reduce((acc, r) => {
                 const ord = (r.orden || '').trim().toUpperCase();
                 if (!ord) return acc;
-                const poHit = evaluateMasterPoNsF(ord, task.line, r.comentario, catalog);
-                return acc + (poHit.capturadoRealPoNs > 0 ? poHit.capturadoRealPoNs : Number(r.capturado) || 0);
+                const existsInMasterPoNs = Boolean(catalog && catalog.poNsF && catalog.poNsF[ord]);
+                if (existsInMasterPoNs) {
+                  const poHit = evaluateMasterPoNsF(ord, task.line, r.comentario, catalog);
+                  return acc + poHit.capturadoRealPoNs;
+                }
+                return acc + (Number(r.capturado) || 0);
               }, 0)
             );
             const sumRev = roundCleanF(
@@ -1062,8 +1078,12 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           nextRows.reduce((acc, r) => {
             const ord = (r.orden || '').trim().toUpperCase();
             if (!ord) return acc;
-            const poHit = evaluateMasterPoNsF(ord, targetLine, r.comentario, catalog);
-            return acc + (poHit.capturadoRealPoNs > 0 ? poHit.capturadoRealPoNs : Number(r.capturado) || 0);
+            const existsInMasterPoNs = Boolean(catalog && catalog.poNsF && catalog.poNsF[ord]);
+            if (existsInMasterPoNs) {
+              const poHit = evaluateMasterPoNsF(ord, targetLine, r.comentario, catalog);
+              return acc + poHit.capturadoRealPoNs;
+            }
+            return acc + (Number(r.capturado) || 0);
           }, 0)
         );
         const sumRev = roundCleanF(
