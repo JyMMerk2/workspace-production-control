@@ -13,6 +13,8 @@ import {
   Keyboard,
   Layers,
   Calendar,
+  Upload,
+  ChevronDown,
 } from 'lucide-react';
 import {
   DIAS_SEMANA,
@@ -28,7 +30,14 @@ import {
   detectsSharedCommentF,
   parsePriorWeekCaptureF,
   normalizeModuleCodeF,
+  callMasterDbGAS,
 } from './cuadreFTypes';
+
+interface MasterSheetMeta {
+  name: string;
+  gid: number;
+  rowCount: number;
+}
 
 interface CuadreFModoDigitacionViewProps {
   weekData: Partial<Record<DiaSemana, Record<string, CuadreFLineBlock>>>;
@@ -62,6 +71,7 @@ interface CuadreFModoDigitacionViewProps {
   ) => Promise<void>;
   onDeleteRows: (rowsToRemove: number[]) => Promise<void>;
   onRefresh: () => void;
+  onOpenCsvUpload?: (preselectedSheet?: string) => void;
   onClose: () => void;
 }
 
@@ -84,6 +94,7 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
   onInsertRows,
   onDeleteRows,
   onRefresh,
+  onOpenCsvUpload,
   onClose,
 }) => {
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -93,20 +104,63 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
   const [insertPosition, setInsertPosition] = useState<'above' | 'below'>('above');
   const [anchorRow, setAnchorRow] = useState<number>(2);
 
+  // Menú desplegable para subir CSV a cualquier pestaña de DB Maestra
+  const [isDbDropdownOpen, setIsDbDropdownOpen] = useState<boolean>(false);
+  const [loadingMasterSheets, setLoadingMasterSheets] = useState<boolean>(false);
+  const [masterSheetsList, setMasterSheetsList] = useState<MasterSheetMeta[]>([
+    { name: 'PO_NS FullDye & Apparel', gid: 0, rowCount: 0 },
+    { name: 'DATABASE DE CONTRATOS', gid: 0, rowCount: 0 },
+    { name: 'CAPTURA', gid: 0, rowCount: 0 },
+    { name: 'PO_NS Mochilas', gid: 0, rowCount: 0 },
+    { name: 'BDSIZES', gid: 0, rowCount: 0 },
+    { name: 'MASTER', gid: 0, rowCount: 0 },
+    { name: 'CustomizationQueue2Results', gid: 0, rowCount: 0 },
+    { name: 'META', gid: 0, rowCount: 0 },
+  ]);
+  const dbDropdownRef = useRef<HTMLDivElement | null>(null);
+
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  useEffect(() => {
+    const handleOutside = (ev: MouseEvent) => {
+      if (dbDropdownRef.current && !dbDropdownRef.current.contains(ev.target as Node)) {
+        setIsDbDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  const fetchMasterSheetsList = async () => {
+    setLoadingMasterSheets(true);
+    try {
+      const res = await callMasterDbGAS({ action: 'GET_SHEETS_LIST' });
+      if (res && res.success && Array.isArray(res.sheets) && res.sheets.length > 0) {
+        setMasterSheetsList(res.sheets);
+      }
+    } catch {} finally {
+      setLoadingMasterSheets(false);
+    }
+  };
 
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (isDbDropdownOpen) {
+          setIsDbDropdownOpen(false);
+          return;
+        }
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [onClose]);
+  }, [onClose, isDbDropdownOpen]);
 
   useEffect(() => {
     setSelectedRows([]);
@@ -287,6 +341,52 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
               <strong className="text-emerald-400">Cap {dayTotalCap.toLocaleString()}</strong>
             </span>
           </div>
+
+          {onOpenCsvUpload && (
+            <div className="relative" ref={dbDropdownRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !isDbDropdownOpen;
+                  setIsDbDropdownOpen(next);
+                  if (next) fetchMasterSheetsList();
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 text-emerald-300 hover:text-black border border-emerald-400/50 text-xs font-black transition-all cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Actualizar Base de Datos</span>
+                <ChevronDown className="w-3.5 h-3.5" />
+              </button>
+
+              {isDbDropdownOpen && (
+                <div className="fixed sm:absolute left-4 right-4 sm:left-auto sm:right-0 mt-1.5 sm:w-72 rounded-2xl bg-slate-900 border border-emerald-400/50 shadow-2xl z-50 p-2 space-y-1 text-left">
+                  <div className="px-2.5 py-1.5 text-[10px] font-black uppercase text-emerald-300 border-b border-slate-700 flex items-center justify-between">
+                    <span>Subir CSV a Pestaña Maestra</span>
+                    {loadingMasterSheets && <RefreshCw className="w-3 h-3 animate-spin" />}
+                  </div>
+                  <div className="max-h-60 overflow-y-auto space-y-0.5">
+                    {masterSheetsList.map((sh) => (
+                      <button
+                        key={sh.name}
+                        type="button"
+                        onClick={() => {
+                          setIsDbDropdownOpen(false);
+                          onClose();
+                          onOpenCsvUpload(sh.name);
+                        }}
+                        className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-emerald-500/20 text-xs text-slate-200 hover:text-emerald-300 flex items-center justify-between transition-colors cursor-pointer"
+                      >
+                        <span className="font-bold truncate">{sh.name}</span>
+                        <span className="text-[10px] font-mono text-slate-400 ml-2 shrink-0">
+                          {sh.rowCount > 0 ? `${sh.rowCount} filas` : 'CSV'}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           <button
             type="button"
