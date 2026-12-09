@@ -371,7 +371,6 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                         type="button"
                         onClick={() => {
                           setIsDbDropdownOpen(false);
-                          onClose();
                           onOpenCsvUpload(sh.name);
                         }}
                         className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-emerald-500/20 text-xs text-slate-200 hover:text-emerald-300 flex items-center justify-between transition-colors cursor-pointer"
