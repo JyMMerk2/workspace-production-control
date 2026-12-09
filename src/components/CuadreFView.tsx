@@ -123,6 +123,20 @@ async function postToMasterDbNoCors(payload: Record<string, any>): Promise<void>
   });
 }
 
+function splitCsvIntoRowBatches(csvText: string, rowsPerBatch = 8000): string[] {
+  const lines = csvText
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .filter((l) => l.trim() !== '');
+  if (lines.length <= rowsPerBatch) return [lines.join('\n')];
+
+  const batches: string[] = [];
+  for (let i = 0; i < lines.length; i += rowsPerBatch) {
+    batches.push(lines.slice(i, i + rowsPerBatch).join('\n'));
+  }
+  return batches;
+}
+
 function enrichDayBlocksWithMasterCatalogF(
   dayBlocks: Record<string, CuadreFLineBlock>,
   catalog: MasterCatalogPayload | null
@@ -814,59 +828,77 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     if (!csvTargetSheet || !csvRawText.trim() || uploadingCsv) return;
     setUploadingCsv(true);
     setNotification(null);
-    setUploadProgressText('Comprimiendo archivo (GZIP)...');
+    setUploadProgressText('Preparando lotes de filas...');
 
     try {
-      const { encoded, isGzip } = await compressCsvForUpload(csvRawText);
-      const chunkSize = 400000; // Bloques POST de 400 KB (solo 1-3 peticiones para 40,000+ filas)
-      const chunks: string[] = [];
-      for (let i = 0; i < encoded.length; i += chunkSize) {
-        chunks.push(encoded.slice(i, i + chunkSize));
-      }
+      const rowBatches = splitCsvIntoRowBatches(csvRawText, 8000);
+      let totalRowsWritten = 0;
 
-      const uploadId = `csv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      for (let bIdx = 0; bIdx < rowBatches.length; bIdx++) {
+        const batchMode = bIdx === 0 ? csvUploadMode : 'APPEND';
+        const batchPrefix =
+          rowBatches.length > 1 ? `Lote ${bIdx + 1}/${rowBatches.length} • ` : '';
 
-      for (let i = 0; i < chunks.length; i++) {
-        setUploadProgressText(`Enviando paquete ${i + 1}/${chunks.length}...`);
-        await postToMasterDbNoCors({
-          action: 'UPLOAD_CSV_CHUNK',
-          uploadId,
-          idx: i,
-          data: chunks[i],
-        });
-        if (i < chunks.length - 1) {
-          await new Promise((r) => setTimeout(r, 450));
+        setUploadProgressText(`${batchPrefix}Comprimiendo GZIP...`);
+        const { encoded, isGzip } = await compressCsvForUpload(rowBatches[bIdx]);
+        const chunkSize = 400000;
+        const chunks: string[] = [];
+        for (let i = 0; i < encoded.length; i += chunkSize) {
+          chunks.push(encoded.slice(i, i + chunkSize));
         }
-      }
 
-      setUploadProgressText('Escribiendo filas en Google Sheets...');
-      await postToMasterDbNoCors({
-        action: 'UPLOAD_CSV_COMMIT',
-        uploadId,
-        totalChunks: chunks.length,
-        sheetName: csvTargetSheet,
-        mode: csvUploadMode,
-        gzip: isGzip,
-      });
+        const uploadId = `csv_${Date.now()}_${bIdx}_${Math.random().toString(36).slice(2, 6)}`;
 
-      // Consultar confirmación de escritura en Apps Script (hasta 30s para tablas de 40k+ filas)
-      let commitRes: any = null;
-      for (let attempt = 0; attempt < 30; attempt++) {
-        await new Promise((r) => setTimeout(r, 1000));
-        try {
-          const st = await callMasterDbGAS({
-            action: 'UPLOAD_CSV_STATUS',
+        for (let c = 0; c < chunks.length; c++) {
+          setUploadProgressText(
+            `${batchPrefix}Enviando paquete ${c + 1}/${chunks.length}...`
+          );
+          await postToMasterDbNoCors({
+            action: 'UPLOAD_CSV_CHUNK',
             uploadId,
+            idx: c,
+            data: chunks[c],
           });
-          if (st && !st.pending) {
-            commitRes = st;
-            break;
+          if (c < chunks.length - 1) {
+            await new Promise((r) => setTimeout(r, 350));
           }
-        } catch {}
-      }
+        }
 
-      if (commitRes && !commitRes.success) {
-        throw new Error(commitRes.error || 'No se pudo guardar el CSV en DB Maestra.');
+        setUploadProgressText(`${batchPrefix}Escribiendo filas en Google Sheets...`);
+        await postToMasterDbNoCors({
+          action: 'UPLOAD_CSV_COMMIT',
+          uploadId,
+          totalChunks: chunks.length,
+          sheetName: csvTargetSheet,
+          mode: batchMode,
+          gzip: isGzip,
+        });
+
+        let commitRes: any = null;
+        for (let attempt = 0; attempt < 25; attempt++) {
+          await new Promise((r) => setTimeout(r, 800));
+          try {
+            const st = await callMasterDbGAS({
+              action: 'UPLOAD_CSV_STATUS',
+              uploadId,
+            });
+            if (st && !st.pending) {
+              commitRes = st;
+              break;
+            }
+          } catch {}
+        }
+
+        if (!commitRes) {
+          throw new Error(
+            `Tiempo de espera agotado en ${batchPrefix.replace(' • ', '')}. Verifica tu conexión e intenta nuevamente.`
+          );
+        }
+        if (!commitRes.success) {
+          throw new Error(commitRes.error || 'No se pudo guardar el CSV en DB Maestra.');
+        }
+
+        totalRowsWritten += Number(commitRes.rowsUploaded) || 0;
       }
 
       const uploadedSheet = csvTargetSheet;
@@ -877,9 +909,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       setUploadProgressText('');
       setNotification({
         type: 'success',
-        text:
-          commitRes?.message ||
-          `Pestaña '${uploadedSheet}' actualizada correctamente en DB Maestra.`,
+        text: `Pestaña '${uploadedSheet}' actualizada correctamente con ${totalRowsWritten.toLocaleString()} filas en DB Maestra.`,
       });
 
       // Sincronizar catálogo maestro y pestañas locales en segundo plano sin bloquear la UI
@@ -3482,7 +3512,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           </div>
 
           {/* PANEL DE HOJA DEL SUPERVISOR + CAPTURAS CTRL+V */}
-          <CuadreFSupervisorPanel
+          <CuadreMSupervisorPanel
             parsedSupervisor={parsedSupervisor}
             supervisorTabName={supervisorTabName}
             selectedLine={selectedLine}
@@ -3493,16 +3523,13 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             setHideZeroPcRows={setHideZeroPcRows}
             hiddenOrderIds={hiddenOrderIds}
             setHiddenOrderIds={setHiddenOrderIds}
-            visibleC1Orders={visibleC1Orders}
-            visibleC2Orders={visibleC2Orders}
-            visibleSingleOrders={visibleSingleOrders}
-            totalOrdersCount={totalOrdersCount}
-            visibleOrdersCount={visibleOrdersCount}
+            visibleSupervisorOrders={visibleSupervisorOrders}
             zeroPcCount={zeroPcCount}
-            faltaAlmacenByLine={faltaAlmacenByLine}
+            almacenKey={almacenKey}
+            activeFaltaAlmacenStr={activeFaltaAlmacenStr}
+            activeFaltaAlmacenNum={activeFaltaAlmacenNum}
             setFaltaAlmacenByLine={setFaltaAlmacenByLine}
-            getAlmacenKeyForLine={getAlmacenKeyForLine}
-            commitFaltaAlmacenForLine={commitFaltaAlmacenForLine}
+            commitFaltaAlmacen={commitFaltaAlmacen}
             activeScreenshotsList={activeScreenshotsList}
             onPasteScreenshot={handlePasteScreenshot}
             onFileUploadScreenshot={handleFileUploadScreenshot}
@@ -3860,7 +3887,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
               >
                 <div>
                   <div className="text-xs font-black text-white">
-                    Todas las Órdenes de {supervisorTabName}
+                    Todas las Órdenes del Módulo ({supervisorTabName})
                   </div>
                   <div className="text-[11px] text-gray-400 mt-0.5">
                     Listado completo incluyendo las que tienen PC = 0
