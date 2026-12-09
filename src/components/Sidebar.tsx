@@ -407,6 +407,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span>📋 CUADRE F (6.1)</span>
         </button>
 
+        {/* Base de Datos Maestra Nativa */}
+        <button
+          onClick={() => onSelectTab('master-db' as TabType, undefined, 'BASE DE DATOS MAESTRA')}
+          className={`flex items-center gap-3 px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-left transition-all border-l-4 cursor-pointer ${
+            activeTab === ('master-db' as TabType)
+              ? 'text-emerald-300 bg-emerald-500/15 border-emerald-400 shadow-[inset_0_0_12px_rgba(16,185,129,0.2)]'
+              : 'text-emerald-400/85 border-transparent hover:text-emerald-300 hover:bg-white/5'
+          }`}
+        >
+          <Database className="w-3.5 h-3.5 text-emerald-400" />
+          <span>🗄️ BASE DE DATOS MAESTRA</span>
+        </button>
+
         {/* WIP Incompletos */}
         <div className="flex flex-col">
           <button
