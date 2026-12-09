@@ -56,7 +56,7 @@ async function compressCsvForUpload(
   };
 }
 
-function splitCsvIntoLargeBatches(csvText: string, rowsPerBatch = 12000): string[] {
+function splitCsvIntoLargeBatches(csvText: string, rowsPerBatch = 25000): string[] {
   const lines = csvText
     .replace(/^\uFEFF/, '')
     .split(/\r?\n/)
@@ -244,7 +244,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   const pollBatchStatus = async (uploadId: string): Promise<any> => {
     const url = `${appsScriptUrl}?action=UPLOAD_CSV_STATUS&uploadId=${encodeURIComponent(uploadId)}`;
     for (let attempt = 0; attempt < 30; attempt++) {
-      await new Promise((r) => setTimeout(r, 900));
+      await new Promise((r) => setTimeout(r, 800));
       try {
         const res = await fetch(url);
         if (res.ok) {
@@ -262,7 +262,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     setProgressText('Preparando lotes...');
 
     try {
-      const rowBatches = splitCsvIntoLargeBatches(rawText, 12000);
+      const rowBatches = splitCsvIntoLargeBatches(rawText, 25000);
       if (rowBatches.length === 0) {
         throw new Error('El archivo CSV no contiene filas válidas.');
       }
@@ -285,7 +285,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
           setProgressText(
             retry === 1
-              ? `${batchLabel} • Escribiendo en Google Sheets (${totalRowsWritten.toLocaleString()} filas listas)...`
+              ? `${batchLabel} • Escribiendo vía Sheets API v4 (${totalRowsWritten.toLocaleString()} filas listas)...`
               : `${batchLabel} • Reintento ${retry}/3...`
           );
 
@@ -432,7 +432,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
                 {fileName || 'Haz clic aquí para elegir el archivo .CSV'}
               </div>
               <div className="text-[11px] text-gray-400">
-                Soporta delimitador por coma (,) o punto y coma (;) • Lotes GZIP rápidos de 12,000 filas
+                Soporta delimitador por coma (,) o punto y coma (;) • Escritura rápida Sheets API v4 (25,000 filas/lote)
               </div>
             </button>
           </div>
