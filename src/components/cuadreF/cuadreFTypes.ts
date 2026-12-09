@@ -426,7 +426,7 @@ export function detectsSharedCommentF(comentario: string): boolean {
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');
-  return /\bpo\s*compartido\b/.test(clean) || /\bcompartido\b/.test(clean);
+  return /\bcompartid[oa]s?\b/.test(clean) || /\bshared\b/.test(clean);
 }
 
 export function parsePriorWeekCaptureF(comentario: string): { isPrior: boolean; badgeText: string } {
