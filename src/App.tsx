@@ -14,6 +14,7 @@ import { ConfigView } from './components/ConfigView';
 import { TestWipNativoView } from './components/TestWipNativoView';
 import { CuadreMView } from './components/CuadreMView';
 import { CuadreFView } from './components/CuadreFView';
+import { MasterDbView } from './components/MasterDbView';
 import { WipStocksVendidasView } from './components/WipStocksVendidasView';
 import { InventoryDashboard } from './components/InventoryDashboard';
 import { InventoryDesgloseView } from './components/InventoryDesgloseView';
@@ -654,6 +655,9 @@ export default function App() {
             {(activeTab as string) === 'cuadre-f' && (
               <CuadreFView authenticatedUser={authenticatedUser} />
             )}
+
+            {/* 3.3. Base de Datos Maestra Nativa */}
+            {(activeTab as string) === 'master-db' && <MasterDbView />}
 
             {/* 4. Planos */}
             {activeTab === 'planos' && <PlanosView />}
