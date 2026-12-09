@@ -66,6 +66,137 @@ import { CuadreMModoDigitacionView } from './cuadreM/CuadreMModoDigitacionView';
 import { CuadreMMatchView } from './cuadreM/CuadreMMatchView';
 import { CuadreMSupervisorPanel } from './cuadreM/CuadreMSupervisorPanel';
 
+const MASTER_DB_WEBAPP_URL_M =
+  'https://script.google.com/macros/s/AKfycbzIN0kQZWVPQbi8vq9vTJ5lLq9VLBq6ArC_daYSqMiDvQClFHdX4Qc5AslB3A-ghdlXqQ/exec';
+const MASTER_DB_LOCAL_CACHE_KEY_M = 'boombah_master_db_catalog_m_v1';
+
+const PO_NS_M_COL_IDX_BY_LINE: Record<LineaProduccion, number> = {
+  BB1: 0,    // Col J
+  BB2: 1,    // Col K
+  CUSTOM: 2, // Col L
+  SP1: 3,    // Col M
+  SP2: 4,    // Col N
+  UBL3: 5,   // Col O
+  UBL4: 6,   // Col P
+};
+
+interface MasterCatalogPayloadM {
+  contracts: Record<string, [string, string, number]>;
+  poNsF?: Record<string, number[]>;
+  poNsM: Record<string, number[]>;
+}
+
+async function callMasterDbWebAppM(params: Record<string, string>): Promise<any> {
+  const url = new URL(MASTER_DB_WEBAPP_URL_M);
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null) url.searchParams.set(k, v);
+  });
+  const res = await fetch(url.toString(), { method: 'GET', redirect: 'follow' });
+  if (!res.ok) throw new Error(`HTTP ${res.status} al consultar DB Maestra`);
+  return res.json();
+}
+
+function evaluateMasterPoNsM(
+  ordenUpper: string,
+  lineKey: LineaProduccion,
+  comentario: string,
+  catalog: MasterCatalogPayloadM | null
+): { capturadoEn: string; capturado: number; capturadoRealPoNs: number } {
+  const comClean = String(comentario || '').trim().replace(/,/g, '');
+  const extraComNum =
+    comClean !== '' && !Number.isNaN(Number(comClean)) ? Number(comClean) : 0;
+
+  if (!ordenUpper || !catalog || !catalog.poNsM) {
+    return { capturadoEn: '', capturado: extraComNum, capturadoRealPoNs: 0 };
+  }
+  const arr = catalog.poNsM[ordenUpper];
+  if (!arr) {
+    return { capturadoEn: '', capturado: extraComNum, capturadoRealPoNs: 0 };
+  }
+
+  // Prioridad exacta IFS Cuadre M:
+  // L(2)->CUSTOM, M(3)->SP1, N(4)->SP2, J(0)->BB1, K(1)->BB2, O(5)->UBL3, P(6)->UBL4
+  let capEn = '';
+  if ((arr[2] || 0) > 0) capEn = 'CUSTOM';
+  else if ((arr[3] || 0) > 0) capEn = 'SP1';
+  else if ((arr[4] || 0) > 0) capEn = 'SP2';
+  else if ((arr[0] || 0) > 0) capEn = 'BB1';
+  else if ((arr[1] || 0) > 0) capEn = 'BB2';
+  else if ((arr[5] || 0) > 0) capEn = 'UBL3';
+  else if ((arr[6] || 0) > 0) capEn = 'UBL4';
+
+  const idx = PO_NS_M_COL_IDX_BY_LINE[lineKey] ?? 0;
+  const valLinea = Number(arr[idx] || 0);
+  return {
+    capturadoEn: capEn,
+    capturado: roundCleanM(valLinea + extraComNum),
+    capturadoRealPoNs: roundCleanM(valLinea),
+  };
+}
+
+function enrichWeekDataWithMasterCatalogM(
+  rawWeek: Partial<Record<DiaSemana, Record<string, CuadreLineBlock>>>,
+  catalog: MasterCatalogPayloadM | null
+): Partial<Record<DiaSemana, Record<string, CuadreLineBlock>>> {
+  if (!catalog) return rawWeek;
+  const nextWeek: Partial<Record<DiaSemana, Record<string, CuadreLineBlock>>> = {};
+
+  for (const dayKey of DIAS_SEMANA) {
+    const dayBlocks = rawWeek[dayKey];
+    if (!dayBlocks) continue;
+    const nextBlocks: Record<string, CuadreLineBlock> = {};
+
+    for (const lineKey of LINEAS_PRODUCCION) {
+      const blk = dayBlocks[lineKey];
+      if (!blk) continue;
+
+      let sumCapReal = 0;
+      let sumPide = 0;
+      const nextRows = blk.rows.map((r) => {
+        const cleanOrd = (r.orden || '').trim().toUpperCase();
+        if (!cleanOrd || blk.isLegacyUbl4) {
+          sumPide += Number(r.pide) || 0;
+          sumCapReal += Number(r.capturado) || 0;
+          return r;
+        }
+        const contractInfo = catalog.contracts[cleanOrd];
+        const estilo = r.estilo || (contractInfo ? contractInfo[0] : '');
+        const color = r.color || (contractInfo ? contractInfo[1] : '');
+        const pide =
+          Number(r.pide) > 0 ? Number(r.pide) : contractInfo ? Number(contractInfo[2]) || 0 : 0;
+
+        const poEval = evaluateMasterPoNsM(cleanOrd, lineKey, r.comentario, catalog);
+        const capturadoEn =
+          r.capturadoEn && r.capturadoEn !== '#N/A' && r.capturadoEn !== '#REF!'
+            ? r.capturadoEn
+            : poEval.capturadoEn;
+        const capturado = Number(r.capturado) > 0 ? Number(r.capturado) : poEval.capturado;
+
+        sumPide += pide;
+        sumCapReal += poEval.capturadoRealPoNs > 0 ? poEval.capturadoRealPoNs : Number(r.capturado) || 0;
+
+        return {
+          ...r,
+          estilo,
+          color,
+          pide,
+          capturadoEn,
+          capturado,
+        };
+      });
+
+      nextBlocks[lineKey] = {
+        ...blk,
+        rows: nextRows,
+        sumPide: roundCleanM(sumPide),
+        sumCapturado: roundCleanM(sumCapReal),
+      };
+    }
+    nextWeek[dayKey] = nextBlocks;
+  }
+  return nextWeek;
+}
+
 interface CuadreMViewProps {
   authenticatedUser?: string | null;
 }
@@ -95,6 +226,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   >({});
   const [loadingDay, setLoadingDay] = useState<boolean>(false);
   const [lastSync, setLastSync] = useState<string>('');
+
+  const masterCatalogRef = useRef<MasterCatalogPayloadM | null>(null);
 
   const [supervisorSheet, setSupervisorSheet] = useState<SupervisorSheetData | null>(null);
   const supervisorCacheRef = useRef<Record<string, SupervisorSheetData>>({});
@@ -143,6 +276,44 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  const loadMasterCatalog = useCallback(async (forceRefresh = false) => {
+    if (!forceRefresh && !masterCatalogRef.current) {
+      try {
+        const cachedRaw = localStorage.getItem(MASTER_DB_LOCAL_CACHE_KEY_M);
+        if (cachedRaw) {
+          const parsed = JSON.parse(cachedRaw) as MasterCatalogPayloadM;
+          if (parsed && parsed.contracts) {
+            masterCatalogRef.current = parsed;
+            setWeekData((prev) => enrichWeekDataWithMasterCatalogM(prev, parsed));
+          }
+        }
+      } catch {}
+    }
+
+    try {
+      const res = await callMasterDbWebAppM({
+        action: 'GET_MASTER_CATALOG',
+        forceRefresh: forceRefresh ? 'true' : 'false',
+      });
+      if (res && res.success && res.contracts) {
+        const payload: MasterCatalogPayloadM = {
+          contracts: res.contracts || {},
+          poNsF: res.poNsF || {},
+          poNsM: res.poNsM || {},
+        };
+        masterCatalogRef.current = payload;
+        setWeekData((prev) => enrichWeekDataWithMasterCatalogM(prev, payload));
+        try {
+          localStorage.setItem(MASTER_DB_LOCAL_CACHE_KEY_M, JSON.stringify(payload));
+        } catch {}
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    loadMasterCatalog(false);
+  }, [loadMasterCatalog]);
 
   const linesData = useMemo(() => weekData[selectedDay] || {}, [weekData, selectedDay]);
 
@@ -373,7 +544,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     try {
       const res = await callCuadreMGAS({ action: 'GET_WEEK_DATA', fileId });
       if (res && res.success && res.weekLines) {
-        setWeekData(res.weekLines);
+        setWeekData(enrichWeekDataWithMasterCatalogM(res.weekLines, masterCatalogRef.current));
         if (!silent) {
           setDraftCells({});
           setSelectedRowNumbers([]);
@@ -638,9 +809,26 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             const dayBlocks = prev[task.day] || {};
             const currentBlock = dayBlocks[task.line];
             if (!currentBlock) return prev;
-            const nextRows = currentBlock.rows.map((r) =>
-              r.rowNumber === task.rowNumber ? { ...r, ...res.row, isEmpty: false } : r
-            );
+            const catalog = masterCatalogRef.current;
+
+            const nextRows = currentBlock.rows.map((r) => {
+              if (r.rowNumber !== task.rowNumber) return r;
+              const merged = { ...r, ...res.row, isEmpty: false };
+              const cleanOrd = (merged.orden || '').trim().toUpperCase();
+              if (cleanOrd && !currentBlock.isLegacyUbl4 && catalog) {
+                const cHit = catalog.contracts[cleanOrd];
+                if (cHit) {
+                  if (!merged.estilo) merged.estilo = cHit[0];
+                  if (!merged.color) merged.color = cHit[1];
+                  if (!merged.pide) merged.pide = Number(cHit[2]) || 0;
+                }
+                const poHit = evaluateMasterPoNsM(cleanOrd, task.line, merged.comentario, catalog);
+                if (!merged.capturadoEn) merged.capturadoEn = poHit.capturadoEn;
+                if (!merged.capturado && poHit.capturado > 0) merged.capturado = poHit.capturado;
+              }
+              return merged;
+            });
+
             const sumReportado = roundCleanM(
               nextRows.reduce((acc, r) => {
                 if (parsePriorWeekCapture(r.comentario).isPrior) return acc;
@@ -651,7 +839,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               nextRows.reduce((acc, r) => acc + (Number(r.pide) || 0), 0)
             );
             const sumCapturado = roundCleanM(
-              nextRows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0)
+              nextRows.reduce((acc, r) => {
+                if (currentBlock.isLegacyUbl4) return acc + (Number(r.capturado) || 0);
+                const ord = (r.orden || '').trim().toUpperCase();
+                if (!ord) return acc;
+                const poHit = evaluateMasterPoNsM(ord, task.line, r.comentario, catalog);
+                return acc + (poHit.capturadoRealPoNs > 0 ? poHit.capturadoRealPoNs : Number(r.capturado) || 0);
+              }, 0)
             );
             return {
               ...prev,
@@ -704,6 +898,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         if (numNew === row.reportado && !(cleanVal === '' && row.reportado !== 0)) return;
       }
 
+      // Autocompletado instantáneo (0 ms) desde el catálogo maestro en RAM
+      const catalog = masterCatalogRef.current;
+
       setWeekData((prev) => {
         const dayBlocks = prev[targetDay] || {};
         const currentBlock = dayBlocks[targetLine];
@@ -718,16 +915,54 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 : parseFloat(cleanVal) || 0
               : r.reportado;
           const updatedCom = field === 'comentario' ? cleanVal : r.comentario;
+
+          let instantEstilo = r.estilo;
+          let instantColor = r.color;
+          let instantPide = r.pide;
+          let instantCapEn = r.capturadoEn;
+          let instantCap = r.capturado;
+
+          if (!currentBlock.isLegacyUbl4) {
+            if (field === 'orden') {
+              if (updatedOrden === '') {
+                instantEstilo = '';
+                instantColor = '';
+                instantPide = 0;
+                instantCapEn = '';
+                instantCap = 0;
+              } else if (catalog) {
+                const cHit = catalog.contracts[updatedOrden];
+                if (cHit) {
+                  instantEstilo = cHit[0] || '';
+                  instantColor = cHit[1] || '';
+                  instantPide = Number(cHit[2]) || 0;
+                }
+                const poHit = evaluateMasterPoNsM(updatedOrden, targetLine, updatedCom, catalog);
+                instantCapEn = poHit.capturadoEn;
+                instantCap = poHit.capturado;
+              }
+            } else if (field === 'comentario' && updatedOrden !== '' && catalog) {
+              const poHit = evaluateMasterPoNsM(updatedOrden, targetLine, updatedCom, catalog);
+              instantCapEn = poHit.capturadoEn || instantCapEn;
+              instantCap = poHit.capturado;
+            }
+          }
+
           return {
             ...r,
             orden: updatedOrden,
+            estilo: instantEstilo,
+            color: instantColor,
+            pide: instantPide,
+            capturadoEn: instantCapEn,
+            capturado: instantCap,
             reportado: updatedRep,
             comentario: updatedCom,
             isEmpty:
               updatedOrden === '' &&
               updatedRep === 0 &&
-              r.pide === 0 &&
-              r.capturado === 0 &&
+              instantPide === 0 &&
+              instantCap === 0 &&
               updatedCom === '',
           };
         });
@@ -742,7 +977,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           nextRows.reduce((acc, r) => acc + (Number(r.pide) || 0), 0)
         );
         const sumCapturado = roundCleanM(
-          nextRows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0)
+          nextRows.reduce((acc, r) => {
+            if (currentBlock.isLegacyUbl4) return acc + (Number(r.capturado) || 0);
+            const ord = (r.orden || '').trim().toUpperCase();
+            if (!ord) return acc;
+            const poHit = evaluateMasterPoNsM(ord, targetLine, r.comentario, catalog);
+            return acc + (poHit.capturadoRealPoNs > 0 ? poHit.capturadoRealPoNs : Number(r.capturado) || 0);
+          }, 0)
         );
 
         return {
@@ -842,7 +1083,12 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       });
 
       if (res && res.success && res.lines) {
-        setWeekData((prev) => ({ ...prev, [selectedDay]: res.lines }));
+        setWeekData((prev) =>
+          enrichWeekDataWithMasterCatalogM(
+            { ...prev, [selectedDay]: res.lines },
+            masterCatalogRef.current
+          )
+        );
         setDraftCells({});
         setSelectedRowNumbers([]);
         setLastSync(new Date().toLocaleTimeString());
@@ -881,7 +1127,12 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       });
 
       if (res && res.success && res.lines) {
-        setWeekData((prev) => ({ ...prev, [selectedDay]: res.lines }));
+        setWeekData((prev) =>
+          enrichWeekDataWithMasterCatalogM(
+            { ...prev, [selectedDay]: res.lines },
+            masterCatalogRef.current
+          )
+        );
         setDraftCells({});
         setSelectedRowNumbers([]);
         setLastSync(new Date().toLocaleTimeString());
@@ -966,6 +1217,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         if (Array.isArray(res.backups)) setBackups(res.backups);
         else await loadBootstrap('');
         setSelectedFileId('');
+        await loadMasterCatalog(true);
         await loadWeekData('', false);
         setNotification({
           type: 'success',
@@ -989,12 +1241,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     setDeletingClosed(true);
     setNotification(null);
     try {
-      const res = await callCuadreMGAS({ action: 'DELETE_CLOSED_CONTRACTS' });
+      const res = await callMasterDbWebAppM({ action: 'DELETE_CLOSED_CONTRACTS' });
       if (res && res.success) {
         setNotification({
           type: 'success',
           text: res.message || 'Contratos cerrados (CE) eliminados.',
         });
+        await loadMasterCatalog(true);
         await loadWeekData(selectedFileId, false);
       } else {
         setNotification({
@@ -1679,6 +1932,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             <button
               type="button"
               onClick={async () => {
+                loadMasterCatalog(true);
                 try {
                   await callCuadreMGAS({
                     action: 'SYNC_MASTER_TABLES',
