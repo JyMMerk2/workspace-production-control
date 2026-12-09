@@ -56,10 +56,10 @@ async function compressCsvForUpload(
   };
 }
 
-// Divide dinámicamente en paquetes cuya compresión GZIP cabe holgadamente en URL (< 5,500 chars)
+// Divide dinámicamente en paquetes cuya compresión GZIP cabe holgadamente en URL (< 3,500 chars)
 async function buildSafeCompressedBatches(
   csvText: string,
-  initialRowsPerBatch = 1000
+  initialRowsPerBatch = 650
 ): Promise<{ encoded: string; isGzip: boolean; rowCount: number }[]> {
   const lines = csvText
     .replace(/^\uFEFF/, '')
@@ -77,9 +77,9 @@ async function buildSafeCompressedBatches(
     let sliceText = lines.slice(cursor, cursor + take).join('\n');
     let compressed = await compressCsvForUpload(sliceText);
 
-    // Si la cadena comprimida supera 5,500 caracteres, reducir el lote a la mitad hasta que quepa seguro
-    while (compressed.encoded.length > 5500 && take > 50) {
-      take = Math.max(50, Math.floor(take / 2));
+    // Mantener el payload codificado <= 3,500 caracteres para evitar límites de redirección en Google Apps Script
+    while (compressed.encoded.length > 3500 && take > 40) {
+      take = Math.max(40, Math.floor(take / 2));
       sliceText = lines.slice(cursor, cursor + take).join('\n');
       compressed = await compressCsvForUpload(sliceText);
     }
@@ -91,11 +91,40 @@ async function buildSafeCompressedBatches(
     });
 
     cursor += take;
-    // Ajustar tamaño sugerido para el siguiente lote según lo que cupo
-    batchSize = Math.min(1500, Math.max(200, take));
+    batchSize = Math.min(900, Math.max(150, take));
   }
 
   return result;
+}
+
+async function sendBatchWithRetry(
+  url: string,
+  maxRetries = 4,
+  onRetry?: (attempt: number) => void
+): Promise<any> {
+  let lastErr: Error | null = null;
+
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) {
+        throw new Error(`Error HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      if (!data || !data.success) {
+        throw new Error(data?.error || 'Respuesta inválida del servidor.');
+      }
+      return data;
+    } catch (err: any) {
+      lastErr = err instanceof Error ? err : new Error(String(err));
+      if (attempt < maxRetries) {
+        if (onRetry) onRetry(attempt);
+        await new Promise((r) => setTimeout(r, 1200 * attempt));
+      }
+    }
+  }
+
+  throw lastErr || new Error('No se pudo completar el envío tras varios reintentos.');
 }
 
 interface MasterDbCsvDropdownProps {
@@ -273,7 +302,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     setProgressText('Comprimiendo lotes GZIP...');
 
     try {
-      const batches = await buildSafeCompressedBatches(rawText, 1000);
+      const batches = await buildSafeCompressedBatches(rawText, 650);
       if (batches.length === 0) {
         throw new Error('El archivo CSV no contiene filas válidas.');
       }
@@ -295,19 +324,21 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
           data: batch.encoded,
         });
 
-        const res = await fetch(`${appsScriptUrl}?${params.toString()}`);
-        if (!res.ok) {
-          throw new Error(`Error HTTP ${res.status} en paquete ${bIdx + 1}/${batches.length}.`);
-        }
-
-        const commitRes = await res.json();
-        if (!commitRes || !commitRes.success) {
-          throw new Error(
-            commitRes?.error || `No se pudo guardar el paquete ${bIdx + 1}/${batches.length}.`
-          );
-        }
+        const commitRes = await sendBatchWithRetry(
+          `${appsScriptUrl}?${params.toString()}`,
+          4,
+          (attempt) => {
+            setProgressText(
+              `Reintentando paquete ${bIdx + 1}/${batches.length} (intento ${attempt + 1}/4)...`
+            );
+          }
+        );
 
         totalRowsWritten += Number(commitRes.rowsUploaded) || 0;
+
+        if (bIdx < batches.length - 1) {
+          await new Promise((r) => setTimeout(r, 220));
+        }
       }
 
       const uploadedSheet = targetSheet;
@@ -420,7 +451,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
                 {fileName || 'Haz clic aquí para elegir el archivo .CSV'}
               </div>
               <div className="text-[11px] text-gray-400">
-                Soporta delimitador por coma (,) o punto y coma (;) • Subida GZIP síncrona verificada
+                Soporta delimitador por coma (,) o punto y coma (;) • Subida GZIP con reintento automático
               </div>
             </button>
           </div>
