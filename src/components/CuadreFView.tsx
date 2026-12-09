@@ -2483,7 +2483,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
               </button>
 
               {isDbDropdownOpen && (
-                <div className="absolute right-0 mt-1.5 w-72 rounded-2xl bg-[#12161f] border border-emerald-400/40 shadow-2xl z-40 p-2 space-y-1">
+                <div className="fixed sm:absolute left-4 right-4 sm:left-auto sm:right-0 mt-1.5 sm:w-72 rounded-2xl bg-[#12161f] border border-emerald-400/40 shadow-2xl z-40 p-2 space-y-1">
                   <div className="px-2.5 py-1.5 text-[10px] font-black uppercase text-emerald-300 border-b border-white/10 flex items-center justify-between">
                     <span>Subir CSV a Pestaña Maestra</span>
                     {loadingMasterSheets && <RefreshCw className="w-3 h-3 animate-spin" />}
@@ -2715,7 +2715,9 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           onInsertRows={handleInsertRows}
           onDeleteRows={handleDeleteRows}
           onRefresh={() => loadWeekData(selectedFileId, false)}
-          onOpenCsvUpload={() => openCsvUploadModal('PO_NS FullDye & Apparel')}
+          onOpenCsvUpload={(preselectedSheet) =>
+            openCsvUploadModal(preselectedSheet || 'PO_NS FullDye & Apparel')
+          }
           onClose={() => setIsModoDigitacionOpen(false)}
         />
       )}
@@ -3586,7 +3588,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
               <div>
                 <label className="block text-[11px] font-bold text-gray-400 mb-1">
-                  2. Modo de actualización
+                  2. Modo de actualización (preserva Fila 1 y fórmulas)
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   <button
@@ -3598,7 +3600,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                         : 'bg-[#0d1017] border-white/10 text-gray-400'
                     }`}
                   >
-                    Reemplazar Hoja Completa
+                    Reemplazar Filas (2+)
                   </button>
                   <button
                     type="button"
