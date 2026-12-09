@@ -6,6 +6,7 @@ export type TabType =
   | 'wip-demo'
   | 'cuadre-m'
   | 'cuadre-f'
+  | 'master-db'
   | 'slack-validation'
   | 'seguimiento-ordenes'
   | 'wip'
