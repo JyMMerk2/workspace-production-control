@@ -1,6 +1,11 @@
 export const CUADRE_M_APPS_SCRIPT_URL =
   'https://script.google.com/macros/s/AKfycbxEat8pLxn28Jlkq9gHIbw4ilGtXk51St54JuxThXOtA7ZmQ2501rsaQ0LO3vFyWsmI/exec';
 
+export const MASTER_DB_APPS_SCRIPT_URL_M =
+  'https://script.google.com/macros/s/AKfycbzIN0kQZWVPQbi8vq9vTJ5lLq9VLBq6ArC_daYSqMiDvQClFHdX4Qc5AslB3A-ghdlXqQ/exec';
+
+export const MASTER_DB_LOCAL_CACHE_KEY_M = 'boombah_master_db_catalog_m_v1';
+
 export const MASTER_CUADRE_M_SHEET_URL =
   'https://docs.google.com/spreadsheets/d/1R1-Cc4moIA6TSBDKP_vjONmO6fA51pNN5eQUSWgsNfo/edit?gid=460242429#gid=460242429';
 
@@ -42,6 +47,13 @@ export type VistaCuadreM =
 export type SubModoLineaM = 'CAPTURA' | 'MATCH';
 export type MatchFilterStateM = 'ALL' | 'MATCHED' | 'ONLY_CAPTURED' | 'ONLY_REPORTED';
 export type MatchCategoryFilterM = 'ALL' | 'CUSTOM' | 'SIZING_PACK' | 'STOCK' | 'TS';
+
+export interface MasterCatalogPayloadM {
+  updatedAt?: number;
+  contracts: Record<string, [string, string, number]>;
+  poNsF?: Record<string, number[]>;
+  poNsM: Record<string, number[]>;
+}
 
 export interface CuadreLineRow {
   rowNumber: number;
@@ -261,6 +273,54 @@ export const ALMACEN_STORAGE_PREFIX = 'boombah_cuadrem_falta_almacen_v1_';
 export const MODO_CUADRE_READY_PREFIX_M = 'boombah_cuadrem_modo_ready_v1_';
 export const MODO_CUADRE_EXCLUDED_PREFIX_M = 'boombah_cuadrem_modo_excluded_v1_';
 
+export const PO_NS_M_COL_IDX_BY_LINE: Record<LineaProduccion, number> = {
+  BB1: 0,    // Col J
+  BB2: 1,    // Col K
+  CUSTOM: 2, // Col L
+  SP1: 3,    // Col M
+  SP2: 4,    // Col N
+  UBL3: 5,   // Col O
+  UBL4: 6,   // Col P
+};
+
+export function evaluateMasterPoNsM(
+  ordenUpper: string,
+  lineKey: LineaProduccion,
+  comentario: string,
+  catalog: MasterCatalogPayloadM | null
+): { capturadoEn: string; capturado: number; capturadoRealPoNs: number } {
+  const comClean = String(comentario || '').trim().replace(/,/g, '');
+  const extraComNum =
+    comClean !== '' && !Number.isNaN(Number(comClean)) ? Number(comClean) : 0;
+
+  if (!ordenUpper || !catalog || !catalog.poNsM) {
+    return { capturadoEn: '', capturado: extraComNum, capturadoRealPoNs: 0 };
+  }
+  const arr = catalog.poNsM[ordenUpper];
+  if (!arr) {
+    return { capturadoEn: '', capturado: extraComNum, capturadoRealPoNs: 0 };
+  }
+
+  // Prioridad exacta IFS Cuadre M:
+  // L(2)->CUSTOM, M(3)->SP1, N(4)->SP2, J(0)->BB1, K(1)->BB2, O(5)->UBL3, P(6)->UBL4
+  let capEn = '';
+  if ((arr[2] || 0) > 0) capEn = 'CUSTOM';
+  else if ((arr[3] || 0) > 0) capEn = 'SP1';
+  else if ((arr[4] || 0) > 0) capEn = 'SP2';
+  else if ((arr[0] || 0) > 0) capEn = 'BB1';
+  else if ((arr[1] || 0) > 0) capEn = 'BB2';
+  else if ((arr[5] || 0) > 0) capEn = 'UBL3';
+  else if ((arr[6] || 0) > 0) capEn = 'UBL4';
+
+  const idx = PO_NS_M_COL_IDX_BY_LINE[lineKey] ?? 0;
+  const valLinea = Number(arr[idx] || 0);
+  return {
+    capturadoEn: capEn,
+    capturado: roundCleanM(valLinea + extraComNum),
+    capturadoRealPoNs: roundCleanM(valLinea),
+  };
+}
+
 export function buildModoCuadreOrderKeyM(moduleKey: LineaProduccion, orden: string): string {
   return `${moduleKey}::${orden.trim().toUpperCase()}`;
 }
@@ -390,6 +450,35 @@ export function escapeHtml(raw: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+export async function callMasterDbWebAppM(params: Record<string, string>): Promise<any> {
+  const query = new URLSearchParams(params).toString();
+  const url = `${MASTER_DB_APPS_SCRIPT_URL_M}?${query}`;
+
+  try {
+    const res = await fetch(url);
+    if (res.ok) return await res.json();
+  } catch {
+    // Fallback JSONP
+  }
+
+  return new Promise((resolve, reject) => {
+    const cb = 'gas_masterdb_m_cb_' + Math.round(100000 * Math.random());
+    (window as any)[cb] = (data: any) => {
+      delete (window as any)[cb];
+      if (document.body.contains(script)) document.body.removeChild(script);
+      resolve(data);
+    };
+    const script = document.createElement('script');
+    script.src = `${url}&callback=${cb}`;
+    script.onerror = () => {
+      delete (window as any)[cb];
+      if (document.body.contains(script)) document.body.removeChild(script);
+      reject(new Error('No se pudo conectar con BOOMBAH_DB_MAESTRA_PRODUCCION.'));
+    };
+    document.body.appendChild(script);
+  });
 }
 
 export async function callCuadreMGAS(params: Record<string, string>): Promise<any> {
