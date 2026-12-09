@@ -17,12 +17,11 @@ import {
   Layers,
   X,
   Plus,
-  ArrowUp,
-  ArrowDown,
   Database,
   GitCompare,
   Sparkles,
   Keyboard,
+  Send,
 } from 'lucide-react';
 import {
   MASTER_CUADRE_F_SHEET_URL,
@@ -129,6 +128,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   const [isRestartModalOpen, setIsRestartModalOpen] = useState<boolean>(false);
   const [restartingWeek, setRestartingWeek] = useState<boolean>(false);
   const [deletingClosed, setDeletingClosed] = useState<boolean>(false);
+  const [sendingToWip, setSendingToWip] = useState<boolean>(false);
 
   const [notification, setNotification] = useState<{
     type: 'success' | 'error';
@@ -954,13 +954,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     await handleDeleteRows(allRowNumbers);
   };
 
-  const toggleSelectRow = (rowNum: number) => {
-    setInsertAnchorRow(rowNum);
-    setSelectedRowNumbers((prev) =>
-      prev.includes(rowNum) ? prev.filter((n) => n !== rowNum) : [...prev, rowNum]
-    );
-  };
-
   const handleRestartWeek = async () => {
     setRestartingWeek(true);
     setNotification(null);
@@ -1012,6 +1005,33 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       setNotification({ type: 'error', text: err.message });
     } finally {
       setDeletingClosed(false);
+    }
+  };
+
+  const handleSendPendingZeroToWip = async () => {
+    if (sendingToWip) return;
+    setSendingToWip(true);
+    setNotification(null);
+    try {
+      const res = await callCuadreFGAS({
+        action: 'SEND_TO_WIP',
+        fileId: selectedFileId,
+      });
+      if (res && res.success) {
+        setNotification({
+          type: 'success',
+          text: res.message || 'Órdenes en 0 enviadas al WIP (BUSCAR FD).',
+        });
+      } else {
+        setNotification({
+          type: 'error',
+          text: res?.error || 'No se pudieron enviar las órdenes pendientes al WIP.',
+        });
+      }
+    } catch (err: any) {
+      setNotification({ type: 'error', text: err.message });
+    } finally {
+      setSendingToWip(false);
     }
   };
 
@@ -1815,7 +1835,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       if (!blk) continue;
       reportado += effectiveSumReportadoByLine[lineKey] || 0;
       pide += Number(blk.sumPide) || 0;
-      capturado += blk.rows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0);
+      capturado += Number(blk.sumCapturado) || 0;
     }
     const cleanRep = roundCleanF(reportado);
     const cleanPide = roundCleanF(pide);
@@ -1953,6 +1973,17 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              disabled={sendingToWip}
+              onClick={handleSendPendingZeroToWip}
+              title="Enviar al WIP (BUSCAR FD) las órdenes con Capturado = 0 para seguimiento"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-purple-500/20 hover:bg-purple-500 text-purple-300 hover:text-white border border-purple-500/40 font-black text-xs transition-all cursor-pointer disabled:opacity-40"
+            >
+              <Send className={`w-3.5 h-3.5 ${sendingToWip ? 'animate-pulse' : ''}`} />
+              <span>{sendingToWip ? 'Enviando al WIP...' : 'Mandar al WIP (0)'}</span>
+            </button>
+
+            <button
+              type="button"
               disabled={isReadOnlyBackup || deletingClosed}
               onClick={handleDeleteClosedContracts}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500 text-rose-300 hover:text-white border border-rose-500/40 font-black text-xs transition-all cursor-pointer disabled:opacity-40"
@@ -1973,7 +2004,13 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
+                try {
+                  await callCuadreFGAS({
+                    action: 'SYNC_MASTER_TABLES',
+                    syncLocalTabs: selectedFileId === '' ? 'true' : 'false',
+                  });
+                } catch {}
                 if (activeView === 'DIAS_LINEAS') {
                   loadWeekData(selectedFileId, false);
                   loadSupervisorSheet(selectedLine, selectedFileId, false);
@@ -2366,11 +2403,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
                     {LINEAS_CUADRE_F.map((lineKey) => {
                       const blk = linesData[lineKey];
-                      const totalCap = blk
-                        ? roundCleanF(
-                            blk.rows.reduce((acc, r) => acc + (Number(r.capturado) || 0), 0)
-                          )
-                        : 0;
+                      const totalCap = blk ? Number(blk.sumCapturado) || 0 : 0;
                       const totalRep = effectiveSumReportadoByLine[lineKey] || 0;
                       const isSelected = selectedLine === lineKey;
                       const lineAlertCount = weeklyValidation.alertCountByLine[lineKey] || 0;
