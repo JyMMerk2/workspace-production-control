@@ -1,12 +1,38 @@
 import { useState, useEffect } from 'react';
 
-const GITHUB_COMMITS_SINCE_URL =
+const GITHUB_COMMITS_BASE_URL =
   'https://api.github.com/repos/JyMMerk2/workspace-production-control/commits?since=2026-11-30T16:15:00Z&per_page=100';
 
-const VERSION_STORAGE_KEY = 'boombah_dynamic_version_v4_2';
+const VERSION_STORAGE_KEY = 'boombah_dynamic_version_v4_3';
+const GLOBAL_APP_VERSION_KEY = 'boombah_global_app_version';
 const BASE_MAJOR = 4;
 const BASE_MINOR = 2;
 const BASE_PATCH = 0;
+const FLOOR_VERSION = 'v4.5.16';
+
+function parseSemver(v: string): [number, number, number] {
+  const clean = String(v || '').trim().replace(/^v/i, '');
+  const parts = clean.split('.').map((n) => parseInt(n, 10) || 0);
+  return [parts[0] || 0, parts[1] || 0, parts[2] || 0];
+}
+
+function isNewerVersion(candidate: string, current: string): boolean {
+  const [cMaj, cMin, cPat] = parseSemver(candidate);
+  const [curMaj, curMin, curPat] = parseSemver(current);
+  if (cMaj !== curMaj) return cMaj > curMaj;
+  if (cMin !== curMin) return cMin > curMin;
+  return cPat > curPat;
+}
+
+function pickHighestVersion(...versions: (string | null | undefined)[]): string {
+  let best = FLOOR_VERSION;
+  for (const v of versions) {
+    if (v && /^v\d+\.\d+\.\d+$/i.test(v.trim()) && isNewerVersion(v.trim(), best)) {
+      best = v.trim();
+    }
+  }
+  return best;
+}
 
 // Detecta automáticamente si el commit crea una vista/módulo nuevo aunque se suba desde GitHub Web
 function isMinorFeatureCommit(commitMsg: string): boolean {
@@ -42,15 +68,32 @@ function isMinorFeatureCommit(commitMsg: string): boolean {
   return false;
 }
 
+async function fetchAllCommitsSince(): Promise<any[] | null> {
+  const allCommits: any[] = [];
+  for (let page = 1; page <= 5; page++) {
+    const res = await fetch(`${GITHUB_COMMITS_BASE_URL}&page=${page}`, {
+      headers: { Accept: 'application/vnd.github.v3+json' },
+    });
+    if (!res.ok) {
+      return page === 1 ? null : allCommits;
+    }
+    const batch = await res.json();
+    if (!Array.isArray(batch) || batch.length === 0) break;
+    allCommits.push(...batch);
+    if (batch.length < 100) break;
+  }
+  return allCommits;
+}
+
 export function useAppVersion(): string {
   const [version, setVersion] = useState<string>(() => {
     try {
       const saved = localStorage.getItem(VERSION_STORAGE_KEY);
-      if (saved && saved.startsWith('v4.')) return saved;
+      const globalVer = localStorage.getItem(GLOBAL_APP_VERSION_KEY);
+      return pickHighestVersion(FLOOR_VERSION, saved, globalVer);
     } catch {
-      // Ignorar si localStorage no está disponible
+      return FLOOR_VERSION;
     }
-    return `v${BASE_MAJOR}.${BASE_MINOR}.${BASE_PATCH}`;
   });
 
   useEffect(() => {
@@ -58,13 +101,8 @@ export function useAppVersion(): string {
 
     const computeDynamicVersion = async () => {
       try {
-        const res = await fetch(GITHUB_COMMITS_SINCE_URL, {
-          headers: { Accept: 'application/vnd.github.v3+json' }
-        });
-        if (!res.ok) return;
-
-        const data = await res.json();
-        if (!Array.isArray(data)) return;
+        const data = await fetchAllCommitsSince();
+        if (!data || data.length === 0) return;
 
         // Ordenar del más antiguo al más reciente para calcular los saltos en orden cronológico
         const chronological = [...data].reverse();
@@ -86,15 +124,20 @@ export function useAppVersion(): string {
 
         const computed = `v${BASE_MAJOR}.${minor}.${patch}`;
         if (isMounted) {
-          setVersion(computed);
-          try {
-            localStorage.setItem(VERSION_STORAGE_KEY, computed);
-          } catch {
-            // Ignorar si excede cuota
-          }
+          setVersion((prev) => {
+            let globalVer: string | null = null;
+            try {
+              globalVer = localStorage.getItem(GLOBAL_APP_VERSION_KEY);
+            } catch {}
+            const nextBest = pickHighestVersion(prev, computed, globalVer);
+            try {
+              localStorage.setItem(VERSION_STORAGE_KEY, nextBest);
+            } catch {}
+            return nextBest;
+          });
         }
       } catch {
-        // Mantener versión en caché si no hay red
+        // Mantener versión más alta en caché si no hay red o GitHub aplica rate-limit
       }
     };
 
