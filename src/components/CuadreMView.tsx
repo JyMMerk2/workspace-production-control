@@ -123,6 +123,20 @@ async function postToMasterDbNoCorsM(payload: Record<string, any>): Promise<void
   });
 }
 
+function splitCsvIntoRowBatchesM(csvText: string, rowsPerBatch = 8000): string[] {
+  const lines = csvText
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .filter((l) => l.trim() !== '');
+  if (lines.length <= rowsPerBatch) return [lines.join('\n')];
+
+  const batches: string[] = [];
+  for (let i = 0; i < lines.length; i += rowsPerBatch) {
+    batches.push(lines.slice(i, i + rowsPerBatch).join('\n'));
+  }
+  return batches;
+}
+
 function enrichDayBlocksWithMasterCatalogM(
   dayBlocks: Record<string, CuadreLineBlock>,
   catalog: MasterCatalogPayloadM | null
@@ -801,59 +815,77 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     if (!csvTargetSheet || !csvRawText.trim() || uploadingCsv) return;
     setUploadingCsv(true);
     setNotification(null);
-    setUploadProgressText('Comprimiendo archivo (GZIP)...');
+    setUploadProgressText('Preparando lotes de filas...');
 
     try {
-      const { encoded, isGzip } = await compressCsvForUploadM(csvRawText);
-      const chunkSize = 400000; // Bloques POST de 400 KB (solo 1-3 peticiones para 40,000+ filas)
-      const chunks: string[] = [];
-      for (let i = 0; i < encoded.length; i += chunkSize) {
-        chunks.push(encoded.slice(i, i + chunkSize));
-      }
+      const rowBatches = splitCsvIntoRowBatchesM(csvRawText, 8000);
+      let totalRowsWritten = 0;
 
-      const uploadId = `csv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      for (let bIdx = 0; bIdx < rowBatches.length; bIdx++) {
+        const batchMode = bIdx === 0 ? csvUploadMode : 'APPEND';
+        const batchPrefix =
+          rowBatches.length > 1 ? `Lote ${bIdx + 1}/${rowBatches.length} • ` : '';
 
-      for (let i = 0; i < chunks.length; i++) {
-        setUploadProgressText(`Enviando paquete ${i + 1}/${chunks.length}...`);
-        await postToMasterDbNoCorsM({
-          action: 'UPLOAD_CSV_CHUNK',
-          uploadId,
-          idx: i,
-          data: chunks[i],
-        });
-        if (i < chunks.length - 1) {
-          await new Promise((r) => setTimeout(r, 450));
+        setUploadProgressText(`${batchPrefix}Comprimiendo GZIP...`);
+        const { encoded, isGzip } = await compressCsvForUploadM(rowBatches[bIdx]);
+        const chunkSize = 400000;
+        const chunks: string[] = [];
+        for (let i = 0; i < encoded.length; i += chunkSize) {
+          chunks.push(encoded.slice(i, i + chunkSize));
         }
-      }
 
-      setUploadProgressText('Escribiendo filas en Google Sheets...');
-      await postToMasterDbNoCorsM({
-        action: 'UPLOAD_CSV_COMMIT',
-        uploadId,
-        totalChunks: chunks.length,
-        sheetName: csvTargetSheet,
-        mode: csvUploadMode,
-        gzip: isGzip,
-      });
+        const uploadId = `csv_${Date.now()}_${bIdx}_${Math.random().toString(36).slice(2, 6)}`;
 
-      // Consultar confirmación de escritura en Apps Script (hasta 30s para tablas de 40k+ filas)
-      let commitRes: any = null;
-      for (let attempt = 0; attempt < 30; attempt++) {
-        await new Promise((r) => setTimeout(r, 1000));
-        try {
-          const st = await callMasterDbWebAppM({
-            action: 'UPLOAD_CSV_STATUS',
+        for (let c = 0; c < chunks.length; c++) {
+          setUploadProgressText(
+            `${batchPrefix}Enviando paquete ${c + 1}/${chunks.length}...`
+          );
+          await postToMasterDbNoCorsM({
+            action: 'UPLOAD_CSV_CHUNK',
             uploadId,
+            idx: c,
+            data: chunks[c],
           });
-          if (st && !st.pending) {
-            commitRes = st;
-            break;
+          if (c < chunks.length - 1) {
+            await new Promise((r) => setTimeout(r, 350));
           }
-        } catch {}
-      }
+        }
 
-      if (commitRes && !commitRes.success) {
-        throw new Error(commitRes.error || 'No se pudo guardar el CSV en DB Maestra.');
+        setUploadProgressText(`${batchPrefix}Escribiendo filas en Google Sheets...`);
+        await postToMasterDbNoCorsM({
+          action: 'UPLOAD_CSV_COMMIT',
+          uploadId,
+          totalChunks: chunks.length,
+          sheetName: csvTargetSheet,
+          mode: batchMode,
+          gzip: isGzip,
+        });
+
+        let commitRes: any = null;
+        for (let attempt = 0; attempt < 25; attempt++) {
+          await new Promise((r) => setTimeout(r, 800));
+          try {
+            const st = await callMasterDbWebAppM({
+              action: 'UPLOAD_CSV_STATUS',
+              uploadId,
+            });
+            if (st && !st.pending) {
+              commitRes = st;
+              break;
+            }
+          } catch {}
+        }
+
+        if (!commitRes) {
+          throw new Error(
+            `Tiempo de espera agotado en ${batchPrefix.replace(' • ', '')}. Verifica tu conexión e intenta nuevamente.`
+          );
+        }
+        if (!commitRes.success) {
+          throw new Error(commitRes.error || 'No se pudo guardar el CSV en DB Maestra.');
+        }
+
+        totalRowsWritten += Number(commitRes.rowsUploaded) || 0;
       }
 
       const uploadedSheet = csvTargetSheet;
@@ -864,9 +896,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       setUploadProgressText('');
       setNotification({
         type: 'success',
-        text:
-          commitRes?.message ||
-          `Pestaña '${uploadedSheet}' actualizada correctamente en DB Maestra.`,
+        text: `Pestaña '${uploadedSheet}' actualizada correctamente con ${totalRowsWritten.toLocaleString()} filas en DB Maestra.`,
       });
 
       // Sincronizar catálogo maestro y pestañas locales en segundo plano sin bloquear la UI
