@@ -56,18 +56,46 @@ async function compressCsvForUpload(
   };
 }
 
-function splitCsvIntoRowBatches(csvText: string, rowsPerBatch = 8000): string[] {
+// Divide dinámicamente en paquetes cuya compresión GZIP cabe holgadamente en URL (< 5,500 chars)
+async function buildSafeCompressedBatches(
+  csvText: string,
+  initialRowsPerBatch = 1000
+): Promise<{ encoded: string; isGzip: boolean; rowCount: number }[]> {
   const lines = csvText
     .replace(/^\uFEFF/, '')
     .split(/\r?\n/)
     .filter((l) => l.trim() !== '');
-  if (lines.length <= rowsPerBatch) return [lines.join('\n')];
 
-  const batches: string[] = [];
-  for (let i = 0; i < lines.length; i += rowsPerBatch) {
-    batches.push(lines.slice(i, i + rowsPerBatch).join('\n'));
+  if (lines.length === 0) return [];
+
+  const result: { encoded: string; isGzip: boolean; rowCount: number }[] = [];
+  let cursor = 0;
+  let batchSize = Math.min(initialRowsPerBatch, lines.length);
+
+  while (cursor < lines.length) {
+    let take = Math.min(batchSize, lines.length - cursor);
+    let sliceText = lines.slice(cursor, cursor + take).join('\n');
+    let compressed = await compressCsvForUpload(sliceText);
+
+    // Si la cadena comprimida supera 5,500 caracteres, reducir el lote a la mitad hasta que quepa seguro
+    while (compressed.encoded.length > 5500 && take > 50) {
+      take = Math.max(50, Math.floor(take / 2));
+      sliceText = lines.slice(cursor, cursor + take).join('\n');
+      compressed = await compressCsvForUpload(sliceText);
+    }
+
+    result.push({
+      encoded: compressed.encoded,
+      isGzip: compressed.isGzip,
+      rowCount: take,
+    });
+
+    cursor += take;
+    // Ajustar tamaño sugerido para el siguiente lote según lo que cupo
+    batchSize = Math.min(1500, Math.max(200, take));
   }
-  return batches;
+
+  return result;
 }
 
 interface MasterDbCsvDropdownProps {
@@ -239,86 +267,44 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     e.target.value = '';
   };
 
-  const pollCommitStatus = async (uploadId: string): Promise<any> => {
-    const url = `${appsScriptUrl}?action=UPLOAD_CSV_STATUS&uploadId=${encodeURIComponent(uploadId)}`;
-    for (let attempt = 0; attempt < 25; attempt++) {
-      await new Promise((r) => setTimeout(r, 800));
-      try {
-        const res = await fetch(url);
-        if (res.ok) {
-          const st = await res.json();
-          if (st && !st.pending) return st;
-        }
-      } catch {}
-    }
-    return null;
-  };
-
   const handleConfirmUpload = async () => {
     if (!targetSheet || !rawText.trim() || uploading) return;
     setUploading(true);
-    setProgressText('Preparando lotes de filas...');
+    setProgressText('Comprimiendo lotes GZIP...');
 
     try {
-      const rowBatches = splitCsvIntoRowBatches(rawText, 8000);
+      const batches = await buildSafeCompressedBatches(rawText, 1000);
+      if (batches.length === 0) {
+        throw new Error('El archivo CSV no contiene filas válidas.');
+      }
+
       let totalRowsWritten = 0;
 
-      for (let bIdx = 0; bIdx < rowBatches.length; bIdx++) {
+      for (let bIdx = 0; bIdx < batches.length; bIdx++) {
+        const batch = batches[bIdx];
         const batchMode = bIdx === 0 ? uploadMode : 'APPEND';
-        const batchPrefix =
-          rowBatches.length > 1 ? `Lote ${bIdx + 1}/${rowBatches.length} • ` : '';
+        setProgressText(
+          `Subiendo paquete ${bIdx + 1}/${batches.length} (${totalRowsWritten.toLocaleString()} filas guardadas)...`
+        );
 
-        setProgressText(`${batchPrefix}Comprimiendo GZIP...`);
-        const { encoded, isGzip } = await compressCsvForUpload(rowBatches[bIdx]);
-        const chunkSize = 400000;
-        const chunks: string[] = [];
-        for (let i = 0; i < encoded.length; i += chunkSize) {
-          chunks.push(encoded.slice(i, i + chunkSize));
-        }
-
-        const uploadId = `csv_${Date.now()}_${bIdx}_${Math.random().toString(36).slice(2, 6)}`;
-
-        for (let c = 0; c < chunks.length; c++) {
-          setProgressText(`${batchPrefix}Enviando paquete ${c + 1}/${chunks.length}...`);
-          await fetch(appsScriptUrl, {
-            method: 'POST',
-            mode: 'no-cors',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({
-              action: 'UPLOAD_CSV_CHUNK',
-              uploadId,
-              idx: c,
-              data: chunks[c],
-            }),
-          });
-          if (c < chunks.length - 1) {
-            await new Promise((r) => setTimeout(r, 350));
-          }
-        }
-
-        setProgressText(`${batchPrefix}Escribiendo filas en Google Sheets...`);
-        await fetch(appsScriptUrl, {
-          method: 'POST',
-          mode: 'no-cors',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({
-            action: 'UPLOAD_CSV_COMMIT',
-            uploadId,
-            totalChunks: chunks.length,
-            sheetName: targetSheet,
-            mode: batchMode,
-            gzip: isGzip,
-          }),
+        const params = new URLSearchParams({
+          action: 'UPLOAD_CSV_DIRECT',
+          sheetName: targetSheet,
+          mode: batchMode,
+          gzip: batch.isGzip ? 'true' : 'false',
+          data: batch.encoded,
         });
 
-        const commitRes = await pollCommitStatus(uploadId);
-        if (!commitRes) {
-          throw new Error(
-            `Tiempo de espera agotado en ${batchPrefix.replace(' • ', '')}. Intenta nuevamente.`
-          );
+        const res = await fetch(`${appsScriptUrl}?${params.toString()}`);
+        if (!res.ok) {
+          throw new Error(`Error HTTP ${res.status} en paquete ${bIdx + 1}/${batches.length}.`);
         }
-        if (!commitRes.success) {
-          throw new Error(commitRes.error || 'No se pudo guardar el CSV en DB Maestra.');
+
+        const commitRes = await res.json();
+        if (!commitRes || !commitRes.success) {
+          throw new Error(
+            commitRes?.error || `No se pudo guardar el paquete ${bIdx + 1}/${batches.length}.`
+          );
         }
 
         totalRowsWritten += Number(commitRes.rowsUploaded) || 0;
@@ -434,7 +420,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
                 {fileName || 'Haz clic aquí para elegir el archivo .CSV'}
               </div>
               <div className="text-[11px] text-gray-400">
-                Soporta delimitador por coma (,) o punto y coma (;) • Lotes de 8,000 filas GZIP
+                Soporta delimitador por coma (,) o punto y coma (;) • Subida GZIP síncrona verificada
               </div>
             </button>
           </div>
