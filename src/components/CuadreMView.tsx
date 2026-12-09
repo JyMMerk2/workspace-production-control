@@ -81,13 +81,36 @@ interface MasterSheetMetaM {
   rowCount: number;
 }
 
-function encodeBase64UrlSafeM(text: string): string {
-  const bytes = new TextEncoder().encode(text);
+function bytesToBase64UrlSafeM(bytes: Uint8Array): string {
+  const step = 0x8000;
   let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + step));
   }
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function compressCsvForUploadM(
+  text: string
+): Promise<{ encoded: string; isGzip: boolean }> {
+  const rawBytes = new TextEncoder().encode(text);
+  if (typeof CompressionStream !== 'undefined') {
+    try {
+      const cs = new CompressionStream('gzip');
+      const writer = cs.writable.getWriter();
+      writer.write(rawBytes);
+      writer.close();
+      const buf = await new Response(cs.readable).arrayBuffer();
+      return {
+        encoded: bytesToBase64UrlSafeM(new Uint8Array(buf)),
+        isGzip: true,
+      };
+    } catch {}
+  }
+  return {
+    encoded: bytesToBase64UrlSafeM(rawBytes),
+    isGzip: false,
+  };
 }
 
 function enrichDayBlocksWithMasterCatalogM(
@@ -768,22 +791,22 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     if (!csvTargetSheet || !csvRawText.trim() || uploadingCsv) return;
     setUploadingCsv(true);
     setNotification(null);
-    setUploadProgressText('Preparando archivo...');
+    setUploadProgressText('Comprimiendo archivo (GZIP)...');
 
     try {
-      const encoded = encodeBase64UrlSafeM(csvRawText);
-      const chunkSize = 1800; // Seguro bajo el límite de URL GET/JSONP
+      const { encoded, isGzip } = await compressCsvForUploadM(csvRawText);
+      const chunkSize = 35000; // Seguro bajo el límite de 100 KB de CacheService
       const chunks: string[] = [];
       for (let i = 0; i < encoded.length; i += chunkSize) {
         chunks.push(encoded.slice(i, i + chunkSize));
       }
 
       const uploadId = `csv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const batchSize = 5;
+      const batchSize = 10;
       for (let b = 0; b < chunks.length; b += batchSize) {
         const slice = chunks.slice(b, b + batchSize);
         setUploadProgressText(
-          `Subiendo bloques ${Math.min(b + batchSize, chunks.length)}/${chunks.length}...`
+          `Enviando bloques ${Math.min(b + batchSize, chunks.length)}/${chunks.length}...`
         );
         const results = await Promise.all(
           slice.map((data, offset) =>
@@ -801,26 +824,29 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         }
       }
 
-      setUploadProgressText('Guardando en Google Sheets y recalculando...');
+      setUploadProgressText('Escribiendo filas en Google Sheets...');
       const commitRes = await callMasterDbWebAppM({
         action: 'UPLOAD_CSV_COMMIT',
         uploadId,
         totalChunks: String(chunks.length),
         sheetName: csvTargetSheet,
         mode: csvUploadMode,
+        gzip: isGzip ? 'true' : 'false',
       });
 
       if (!commitRes || !commitRes.success) {
         throw new Error(commitRes?.error || 'No se pudo guardar el CSV en DB Maestra.');
       }
 
-      // Sincronizar tablas locales de Cuadre M y refrescar catálogo + datos en vivo
-      try {
-        await callCuadreMGAS({
-          action: 'SYNC_MASTER_TABLES',
-          syncLocalTabs: selectedFileId === '' ? 'true' : 'false',
-        });
-      } catch {}
+      const targetUpper = csvTargetSheet.toUpperCase();
+      if (targetUpper === 'PO_NS MOCHILAS' || targetUpper === 'CAPTURA') {
+        try {
+          await callCuadreMGAS({
+            action: 'SYNC_MASTER_TABLES',
+            syncLocalTabs: selectedFileId === '' ? 'true' : 'false',
+          });
+        } catch {}
+      }
 
       await loadMasterCatalog(true);
       await loadWeekData(selectedFileId, false);
@@ -3370,7 +3396,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
               <div>
                 <label className="block text-[11px] font-bold text-gray-400 mb-1">
-                  2. Modo de actualización (preserva Fila 1 y fórmulas)
+                  2. Modo de actualización{' '}
+                  {csvTargetSheet.toUpperCase() === 'CAPTURA'
+                    ? '(en CAPTURA preserva Fila 1 y fórmula J1)'
+                    : '(reemplaza toda la pestaña desde Fila 1)'}
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   <button
@@ -3382,7 +3411,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                         : 'bg-[#0d1017] border-white/10 text-gray-400'
                     }`}
                   >
-                    Reemplazar Filas (2+)
+                    {csvTargetSheet.toUpperCase() === 'CAPTURA'
+                      ? 'Reemplazar Filas (2+)'
+                      : 'Reemplazar Hoja Completa'}
                   </button>
                   <button
                     type="button"
@@ -3419,7 +3450,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                     {csvFileName || 'Haz clic aquí para elegir el archivo .CSV'}
                   </div>
                   <div className="text-[11px] text-gray-400">
-                    Soporta delimitador por coma (,) o punto y coma (;)
+                    Soporta delimitador por coma (,) o punto y coma (;) • Compresión GZIP rápida
                   </div>
                 </button>
               </div>
