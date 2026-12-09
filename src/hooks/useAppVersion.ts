@@ -1,14 +1,24 @@
 import { useState, useEffect } from 'react';
 
-const GITHUB_COMMITS_BASE_URL =
-  'https://api.github.com/repos/JyMMerk2/workspace-production-control/commits?since=2026-11-30T16:15:00Z&per_page=100';
+const INITIAL_SINCE_ISO = '2026-11-30T16:15:00Z';
+const GITHUB_COMMITS_ENDPOINT =
+  'https://api.github.com/repos/JyMMerk2/workspace-production-control/commits';
 
-const VERSION_STORAGE_KEY = 'boombah_dynamic_version_v4_3';
+const VERSION_STORAGE_KEY = 'boombah_dynamic_version_v4_4';
+const CHECKPOINT_STORAGE_KEY = 'boombah_version_checkpoint_v1';
 const GLOBAL_APP_VERSION_KEY = 'boombah_global_app_version';
+
 const BASE_MAJOR = 4;
 const BASE_MINOR = 2;
 const BASE_PATCH = 0;
 const FLOOR_VERSION = 'v4.5.16';
+
+interface VersionCheckpoint {
+  minor: number;
+  patch: number;
+  lastSha: string;
+  lastDate: string;
+}
 
 function parseSemver(v: string): [number, number, number] {
   const clean = String(v || '').trim().replace(/^v/i, '');
@@ -68,20 +78,30 @@ function isMinorFeatureCommit(commitMsg: string): boolean {
   return false;
 }
 
-async function fetchAllCommitsSince(): Promise<any[] | null> {
+function extractNextPageUrl(linkHeader: string | null): string | null {
+  if (!linkHeader) return null;
+  const match = linkHeader.match(/<([^>]+)>;\s*rel="next"/i);
+  return match ? match[1] : null;
+}
+
+async function fetchAllCommitsUnbounded(sinceIso: string): Promise<any[] | null> {
   const allCommits: any[] = [];
-  for (let page = 1; page <= 5; page++) {
-    const res = await fetch(`${GITHUB_COMMITS_BASE_URL}&page=${page}`, {
+  let nextUrl: string | null =
+    `${GITHUB_COMMITS_ENDPOINT}?since=${encodeURIComponent(sinceIso)}&per_page=100`;
+
+  while (nextUrl) {
+    const res = await fetch(nextUrl, {
       headers: { Accept: 'application/vnd.github.v3+json' },
     });
     if (!res.ok) {
-      return page === 1 ? null : allCommits;
+      return allCommits.length === 0 ? null : allCommits;
     }
     const batch = await res.json();
     if (!Array.isArray(batch) || batch.length === 0) break;
     allCommits.push(...batch);
-    if (batch.length < 100) break;
+    nextUrl = extractNextPageUrl(res.headers.get('Link'));
   }
+
   return allCommits;
 }
 
@@ -101,16 +121,40 @@ export function useAppVersion(): string {
 
     const computeDynamicVersion = async () => {
       try {
-        const data = await fetchAllCommitsSince();
+        let checkpoint: VersionCheckpoint | null = null;
+        try {
+          const rawCp = localStorage.getItem(CHECKPOINT_STORAGE_KEY);
+          if (rawCp) {
+            const parsed = JSON.parse(rawCp);
+            if (
+              parsed &&
+              typeof parsed.minor === 'number' &&
+              typeof parsed.patch === 'number' &&
+              typeof parsed.lastDate === 'string'
+            ) {
+              checkpoint = parsed;
+            }
+          }
+        } catch {
+          // Ignorar errores de lectura de checkpoint
+        }
+
+        const sinceToQuery = checkpoint ? checkpoint.lastDate : INITIAL_SINCE_ISO;
+        const data = await fetchAllCommitsUnbounded(sinceToQuery);
         if (!data || data.length === 0) return;
 
         // Ordenar del más antiguo al más reciente para calcular los saltos en orden cronológico
         const chronological = [...data].reverse();
 
-        let minor = BASE_MINOR;
-        let patch = BASE_PATCH;
+        let minor = checkpoint ? checkpoint.minor : BASE_MINOR;
+        let patch = checkpoint ? checkpoint.patch : BASE_PATCH;
+        let lastSha = checkpoint ? checkpoint.lastSha : '';
+        let lastDate = checkpoint ? checkpoint.lastDate : INITIAL_SINCE_ISO;
 
         for (const entry of chronological) {
+          const sha: string = entry?.sha || '';
+          if (sha && sha === lastSha) continue;
+
           const firstLine: string = (entry?.commit?.message || '').split('\n')[0].trim();
           if (!firstLine) continue;
 
@@ -120,9 +164,23 @@ export function useAppVersion(): string {
           } else {
             patch += 1;
           }
+
+          if (sha) lastSha = sha;
+          const commitDate = entry?.commit?.committer?.date || entry?.commit?.author?.date;
+          if (commitDate) lastDate = commitDate;
         }
 
         const computed = `v${BASE_MAJOR}.${minor}.${patch}`;
+
+        try {
+          localStorage.setItem(
+            CHECKPOINT_STORAGE_KEY,
+            JSON.stringify({ minor, patch, lastSha, lastDate })
+          );
+        } catch {
+          // Ignorar si excede cuota
+        }
+
         if (isMounted) {
           setVersion((prev) => {
             let globalVer: string | null = null;
@@ -132,7 +190,9 @@ export function useAppVersion(): string {
             const nextBest = pickHighestVersion(prev, computed, globalVer);
             try {
               localStorage.setItem(VERSION_STORAGE_KEY, nextBest);
-            } catch {}
+            } catch {
+              // Ignorar si excede cuota
+            }
             return nextBest;
           });
         }
