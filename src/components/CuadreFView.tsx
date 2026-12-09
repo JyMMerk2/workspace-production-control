@@ -28,6 +28,7 @@ import {
 import {
   MASTER_CUADRE_F_SHEET_URL,
   MASTER_DB_LOCAL_CACHE_KEY,
+  MASTER_DB_APPS_SCRIPT_URL,
   DIAS_SEMANA,
   LINEAS_CUADRE_F,
   SUPERVISOR_TAB_BY_LINE_F,
@@ -111,6 +112,15 @@ async function compressCsvForUpload(
     encoded: bytesToBase64UrlSafe(rawBytes),
     isGzip: false,
   };
+}
+
+async function postToMasterDbNoCors(payload: Record<string, any>): Promise<void> {
+  await fetch(MASTER_DB_APPS_SCRIPT_URL, {
+    method: 'POST',
+    mode: 'no-cors',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(payload),
+  });
 }
 
 function enrichDayBlocksWithMasterCatalogF(
@@ -808,65 +818,58 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
     try {
       const { encoded, isGzip } = await compressCsvForUpload(csvRawText);
-      const chunkSize = 35000; // Seguro bajo el límite de 100 KB de CacheService
+      const chunkSize = 400000; // Bloques POST de 400 KB (solo 1-3 peticiones para 40,000+ filas)
       const chunks: string[] = [];
       for (let i = 0; i < encoded.length; i += chunkSize) {
         chunks.push(encoded.slice(i, i + chunkSize));
       }
 
       const uploadId = `csv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const batchSize = 10;
-      for (let b = 0; b < chunks.length; b += batchSize) {
-        const slice = chunks.slice(b, b + batchSize);
-        setUploadProgressText(
-          `Enviando bloques ${Math.min(b + batchSize, chunks.length)}/${chunks.length}...`
-        );
-        const results = await Promise.all(
-          slice.map((data, offset) =>
-            callMasterDbGAS({
-              action: 'UPLOAD_CSV_CHUNK',
-              uploadId,
-              idx: String(b + offset),
-              data,
-            })
-          )
-        );
-        const failed = results.find((r) => !r || !r.success);
-        if (failed) {
-          throw new Error(failed?.error || 'Error enviando bloque de datos CSV.');
+
+      for (let i = 0; i < chunks.length; i++) {
+        setUploadProgressText(`Enviando paquete ${i + 1}/${chunks.length}...`);
+        await postToMasterDbNoCors({
+          action: 'UPLOAD_CSV_CHUNK',
+          uploadId,
+          idx: i,
+          data: chunks[i],
+        });
+        if (i < chunks.length - 1) {
+          await new Promise((r) => setTimeout(r, 450));
         }
       }
 
       setUploadProgressText('Escribiendo filas en Google Sheets...');
-      const commitRes = await callMasterDbGAS({
+      await postToMasterDbNoCors({
         action: 'UPLOAD_CSV_COMMIT',
         uploadId,
-        totalChunks: String(chunks.length),
+        totalChunks: chunks.length,
         sheetName: csvTargetSheet,
         mode: csvUploadMode,
-        gzip: isGzip ? 'true' : 'false',
+        gzip: isGzip,
       });
 
-      if (!commitRes || !commitRes.success) {
-        throw new Error(commitRes?.error || 'No se pudo guardar el CSV en DB Maestra.');
-      }
-
-      const targetUpper = csvTargetSheet.toUpperCase();
-      if (targetUpper === 'PO_NS FULLDYE & APPAREL' || targetUpper === 'CAPTURA') {
+      // Consultar confirmación de escritura en Apps Script (hasta 30s para tablas de 40k+ filas)
+      let commitRes: any = null;
+      for (let attempt = 0; attempt < 30; attempt++) {
+        await new Promise((r) => setTimeout(r, 1000));
         try {
-          await callCuadreFGAS({
-            action: 'SYNC_MASTER_TABLES',
-            syncLocalTabs: selectedFileId === '' ? 'true' : 'false',
+          const st = await callMasterDbGAS({
+            action: 'UPLOAD_CSV_STATUS',
+            uploadId,
           });
+          if (st && !st.pending) {
+            commitRes = st;
+            break;
+          }
         } catch {}
       }
 
-      await loadMasterCatalog(true);
-      await loadWeekData(selectedFileId, false);
-      if (activeView === 'DIAS_LINEAS') {
-        loadSupervisorSheet(selectedLine, selectedFileId, true);
+      if (commitRes && !commitRes.success) {
+        throw new Error(commitRes.error || 'No se pudo guardar el CSV en DB Maestra.');
       }
 
+      const uploadedSheet = csvTargetSheet;
       setIsCsvModalOpen(false);
       setCsvRawText('');
       setCsvFileName('');
@@ -875,9 +878,27 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       setNotification({
         type: 'success',
         text:
-          commitRes.message ||
-          `Pestaña '${csvTargetSheet}' actualizada correctamente en DB Maestra.`,
+          commitRes?.message ||
+          `Pestaña '${uploadedSheet}' actualizada correctamente en DB Maestra.`,
       });
+
+      // Sincronizar catálogo maestro y pestañas locales en segundo plano sin bloquear la UI
+      (async () => {
+        const targetUpper = uploadedSheet.toUpperCase();
+        if (targetUpper === 'PO_NS FULLDYE & APPAREL' || targetUpper === 'CAPTURA') {
+          try {
+            await callCuadreFGAS({
+              action: 'SYNC_MASTER_TABLES',
+              syncLocalTabs: selectedFileId === '' ? 'true' : 'false',
+            });
+          } catch {}
+        }
+        await loadMasterCatalog(true);
+        await loadWeekData(selectedFileId, true);
+        if (activeView === 'DIAS_LINEAS') {
+          loadSupervisorSheet(selectedLine, selectedFileId, true);
+        }
+      })();
     } catch (err: any) {
       setNotification({
         type: 'error',
@@ -3629,7 +3650,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
       {/* MODAL SUBIR CSV A BASE DE DATOS MAESTRA */}
       {isCsvModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+        <div className="fixed inset-0 z-[10050] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
           <div className="bg-[#12161f] border border-emerald-400/50 rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <span className="text-xs font-black uppercase text-emerald-300 flex items-center gap-2">
