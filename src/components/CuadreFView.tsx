@@ -22,8 +22,6 @@ import {
   Sparkles,
   Keyboard,
   Send,
-  Upload,
-  ChevronDown,
 } from 'lucide-react';
 import {
   MASTER_CUADRE_F_SHEET_URL,
@@ -72,70 +70,10 @@ import { CuadreFModoCuadreView } from './cuadreF/CuadreFModoCuadreView';
 import { CuadreFModoDigitacionView } from './cuadreF/CuadreFModoDigitacionView';
 import { CuadreFMatchView } from './cuadreF/CuadreFMatchView';
 import { CuadreFSupervisorPanel } from './cuadreF/CuadreFSupervisorPanel';
+import { MasterDbCsvDropdown, MasterDbCsvModal } from './MasterDbCsvModal';
 
 const WEEK_DATA_CACHE_PREFIX_F = 'boombah_cuadref_week_cache_v1_';
 const SUPERVISOR_CACHE_PREFIX_F = 'boombah_cuadref_sup_cache_v1_';
-
-interface MasterSheetMeta {
-  name: string;
-  gid: number;
-  rowCount: number;
-}
-
-function bytesToBase64UrlSafe(bytes: Uint8Array): string {
-  const step = 0x8000;
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += step) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + step));
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-async function compressCsvForUpload(
-  text: string
-): Promise<{ encoded: string; isGzip: boolean }> {
-  const rawBytes = new TextEncoder().encode(text);
-  if (typeof CompressionStream !== 'undefined') {
-    try {
-      const cs = new CompressionStream('gzip');
-      const writer = cs.writable.getWriter();
-      writer.write(rawBytes);
-      writer.close();
-      const buf = await new Response(cs.readable).arrayBuffer();
-      return {
-        encoded: bytesToBase64UrlSafe(new Uint8Array(buf)),
-        isGzip: true,
-      };
-    } catch {}
-  }
-  return {
-    encoded: bytesToBase64UrlSafe(rawBytes),
-    isGzip: false,
-  };
-}
-
-async function postToMasterDbNoCors(payload: Record<string, any>): Promise<void> {
-  await fetch(MASTER_DB_APPS_SCRIPT_URL, {
-    method: 'POST',
-    mode: 'no-cors',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(payload),
-  });
-}
-
-function splitCsvIntoRowBatches(csvText: string, rowsPerBatch = 8000): string[] {
-  const lines = csvText
-    .replace(/^\uFEFF/, '')
-    .split(/\r?\n/)
-    .filter((l) => l.trim() !== '');
-  if (lines.length <= rowsPerBatch) return [lines.join('\n')];
-
-  const batches: string[] = [];
-  for (let i = 0; i < lines.length; i += rowsPerBatch) {
-    batches.push(lines.slice(i, i + rowsPerBatch).join('\n'));
-  }
-  return batches;
-}
 
 function enrichDayBlocksWithMasterCatalogF(
   dayBlocks: Record<string, CuadreFLineBlock>,
@@ -322,44 +260,14 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   const [deletingClosed, setDeletingClosed] = useState<boolean>(false);
   const [sendingToWip, setSendingToWip] = useState<boolean>(false);
 
-  // Estado del Menú Desplegable + Modal de Carga CSV a BOOMBAH_DB_MAESTRA_PRODUCCION
-  const [isDbDropdownOpen, setIsDbDropdownOpen] = useState<boolean>(false);
-  const dbDropdownRef = useRef<HTMLDivElement | null>(null);
+  // Modal compartido de Carga CSV a BOOMBAH_DB_MAESTRA_PRODUCCION
   const [isCsvModalOpen, setIsCsvModalOpen] = useState<boolean>(false);
-  const [masterSheetsList, setMasterSheetsList] = useState<MasterSheetMeta[]>([
-    { name: 'PO_NS FullDye & Apparel', gid: 0, rowCount: 0 },
-    { name: 'DATABASE DE CONTRATOS', gid: 0, rowCount: 0 },
-    { name: 'CAPTURA', gid: 0, rowCount: 0 },
-    { name: 'PO_NS Mochilas', gid: 0, rowCount: 0 },
-    { name: 'BDSIZES', gid: 0, rowCount: 0 },
-    { name: 'MASTER', gid: 0, rowCount: 0 },
-    { name: 'CustomizationQueue2Results', gid: 0, rowCount: 0 },
-    { name: 'META', gid: 0, rowCount: 0 },
-  ]);
-  const [loadingMasterSheets, setLoadingMasterSheets] = useState<boolean>(false);
   const [csvTargetSheet, setCsvTargetSheet] = useState<string>('PO_NS FullDye & Apparel');
-  const [csvUploadMode, setCsvUploadMode] = useState<'REPLACE' | 'APPEND'>('REPLACE');
-  const [csvFileName, setCsvFileName] = useState<string>('');
-  const [csvRawText, setCsvRawText] = useState<string>('');
-  const [csvPreviewLines, setCsvPreviewLines] = useState<string[]>([]);
-  const [uploadingCsv, setUploadingCsv] = useState<boolean>(false);
-  const [uploadProgressText, setUploadProgressText] = useState<string>('');
-  const csvInputRef = useRef<HTMLInputElement | null>(null);
 
   const [notification, setNotification] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
-
-  useEffect(() => {
-    const handleOutside = (ev: MouseEvent) => {
-      if (dbDropdownRef.current && !dbDropdownRef.current.contains(ev.target as Node)) {
-        setIsDbDropdownOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
-  }, []);
 
   const persistWeekCache = useCallback(
     (fileId: string, data: Partial<Record<DiaSemana, Record<string, CuadreFLineBlock>>>) => {
@@ -403,61 +311,10 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     } catch {}
   }, []);
 
-  const fetchMasterSheetsList = useCallback(async () => {
-    setLoadingMasterSheets(true);
-    try {
-      const res = await callMasterDbGAS({ action: 'GET_SHEETS_LIST' });
-      if (res && res.success && Array.isArray(res.sheets) && res.sheets.length > 0) {
-        setMasterSheetsList(res.sheets);
-        setCsvTargetSheet((prev) =>
-          res.sheets.some((s: MasterSheetMeta) => s.name === prev)
-            ? prev
-            : res.sheets[0].name
-        );
-      }
-    } catch {} finally {
-      setLoadingMasterSheets(false);
-    }
+  const openCsvUploadModal = useCallback((preselectedSheet?: string) => {
+    if (preselectedSheet) setCsvTargetSheet(preselectedSheet);
+    setIsCsvModalOpen(true);
   }, []);
-
-  const openCsvUploadModal = useCallback(
-    (preselectedSheet?: string) => {
-      setIsDbDropdownOpen(false);
-      if (preselectedSheet) setCsvTargetSheet(preselectedSheet);
-      setCsvFileName('');
-      setCsvRawText('');
-      setCsvPreviewLines([]);
-      setUploadProgressText('');
-      setIsCsvModalOpen(true);
-      fetchMasterSheetsList();
-    },
-    [fetchMasterSheetsList]
-  );
-
-  const handleCsvFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setCsvFileName(file.name);
-
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      const buffer = ev.target?.result;
-      if (!(buffer instanceof ArrayBuffer)) return;
-      let decoded = new TextDecoder('utf-8').decode(buffer);
-      if (decoded.includes('\uFFFD')) {
-        decoded = new TextDecoder('windows-1252').decode(buffer);
-      }
-      setCsvRawText(decoded);
-      const lines = decoded
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean)
-        .slice(0, 6);
-      setCsvPreviewLines(lines);
-    };
-    reader.readAsArrayBuffer(file);
-    e.target.value = '';
-  };
 
   useEffect(() => {
     loadMasterCatalog(false);
@@ -823,122 +680,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     },
     [persistSupervisorCache]
   );
-
-  const handleConfirmUploadCsv = async () => {
-    if (!csvTargetSheet || !csvRawText.trim() || uploadingCsv) return;
-    setUploadingCsv(true);
-    setNotification(null);
-    setUploadProgressText('Preparando lotes de filas...');
-
-    try {
-      const rowBatches = splitCsvIntoRowBatches(csvRawText, 8000);
-      let totalRowsWritten = 0;
-
-      for (let bIdx = 0; bIdx < rowBatches.length; bIdx++) {
-        const batchMode = bIdx === 0 ? csvUploadMode : 'APPEND';
-        const batchPrefix =
-          rowBatches.length > 1 ? `Lote ${bIdx + 1}/${rowBatches.length} • ` : '';
-
-        setUploadProgressText(`${batchPrefix}Comprimiendo GZIP...`);
-        const { encoded, isGzip } = await compressCsvForUpload(rowBatches[bIdx]);
-        const chunkSize = 400000;
-        const chunks: string[] = [];
-        for (let i = 0; i < encoded.length; i += chunkSize) {
-          chunks.push(encoded.slice(i, i + chunkSize));
-        }
-
-        const uploadId = `csv_${Date.now()}_${bIdx}_${Math.random().toString(36).slice(2, 6)}`;
-
-        for (let c = 0; c < chunks.length; c++) {
-          setUploadProgressText(
-            `${batchPrefix}Enviando paquete ${c + 1}/${chunks.length}...`
-          );
-          await postToMasterDbNoCors({
-            action: 'UPLOAD_CSV_CHUNK',
-            uploadId,
-            idx: c,
-            data: chunks[c],
-          });
-          if (c < chunks.length - 1) {
-            await new Promise((r) => setTimeout(r, 350));
-          }
-        }
-
-        setUploadProgressText(`${batchPrefix}Escribiendo filas en Google Sheets...`);
-        await postToMasterDbNoCors({
-          action: 'UPLOAD_CSV_COMMIT',
-          uploadId,
-          totalChunks: chunks.length,
-          sheetName: csvTargetSheet,
-          mode: batchMode,
-          gzip: isGzip,
-        });
-
-        let commitRes: any = null;
-        for (let attempt = 0; attempt < 25; attempt++) {
-          await new Promise((r) => setTimeout(r, 800));
-          try {
-            const st = await callMasterDbGAS({
-              action: 'UPLOAD_CSV_STATUS',
-              uploadId,
-            });
-            if (st && !st.pending) {
-              commitRes = st;
-              break;
-            }
-          } catch {}
-        }
-
-        if (!commitRes) {
-          throw new Error(
-            `Tiempo de espera agotado en ${batchPrefix.replace(' • ', '')}. Verifica tu conexión e intenta nuevamente.`
-          );
-        }
-        if (!commitRes.success) {
-          throw new Error(commitRes.error || 'No se pudo guardar el CSV en DB Maestra.');
-        }
-
-        totalRowsWritten += Number(commitRes.rowsUploaded) || 0;
-      }
-
-      const uploadedSheet = csvTargetSheet;
-      setIsCsvModalOpen(false);
-      setCsvRawText('');
-      setCsvFileName('');
-      setCsvPreviewLines([]);
-      setUploadProgressText('');
-      setNotification({
-        type: 'success',
-        text: `Pestaña '${uploadedSheet}' actualizada correctamente con ${totalRowsWritten.toLocaleString()} filas en DB Maestra.`,
-      });
-
-      // Sincronizar catálogo maestro y pestañas locales en segundo plano sin bloquear la UI
-      (async () => {
-        const targetUpper = uploadedSheet.toUpperCase();
-        if (targetUpper === 'PO_NS FULLDYE & APPAREL' || targetUpper === 'CAPTURA') {
-          try {
-            await callCuadreFGAS({
-              action: 'SYNC_MASTER_TABLES',
-              syncLocalTabs: selectedFileId === '' ? 'true' : 'false',
-            });
-          } catch {}
-        }
-        await loadMasterCatalog(true);
-        await loadWeekData(selectedFileId, true);
-        if (activeView === 'DIAS_LINEAS') {
-          loadSupervisorSheet(selectedLine, selectedFileId, true);
-        }
-      })();
-    } catch (err: any) {
-      setNotification({
-        type: 'error',
-        text: 'Error al subir CSV a DB Maestra: ' + (err.message || String(err)),
-      });
-    } finally {
-      setUploadingCsv(false);
-      setUploadProgressText('');
-    }
-  };
 
   const loadAllSupervisorSheetsForCuadre = useCallback(
     async (fileId: string, forceRefresh = false) => {
@@ -2593,46 +2334,12 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Menú Desplegable: Actualizar Base de Datos (CSV) */}
-            <div className="relative" ref={dbDropdownRef}>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !isDbDropdownOpen;
-                  setIsDbDropdownOpen(next);
-                  if (next) fetchMasterSheetsList();
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 text-emerald-300 hover:text-black border border-emerald-400/50 font-black text-xs transition-all cursor-pointer shadow-[0_0_12px_rgba(16,185,129,0.2)]"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Actualizar Base de Datos</span>
-                <ChevronDown className="w-3.5 h-3.5" />
-              </button>
-
-              {isDbDropdownOpen && (
-                <div className="fixed sm:absolute left-4 right-4 sm:left-auto sm:right-0 mt-1.5 sm:w-72 rounded-2xl bg-[#12161f] border border-emerald-400/40 shadow-2xl z-40 p-2 space-y-1">
-                  <div className="px-2.5 py-1.5 text-[10px] font-black uppercase text-emerald-300 border-b border-white/10 flex items-center justify-between">
-                    <span>Subir CSV a Pestaña Maestra</span>
-                    {loadingMasterSheets && <RefreshCw className="w-3 h-3 animate-spin" />}
-                  </div>
-                  <div className="max-h-60 overflow-y-auto custom-scrollbar space-y-0.5">
-                    {masterSheetsList.map((sh) => (
-                      <button
-                        key={sh.name}
-                        type="button"
-                        onClick={() => openCsvUploadModal(sh.name)}
-                        className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-emerald-500/15 text-xs text-gray-200 hover:text-emerald-300 flex items-center justify-between transition-colors cursor-pointer"
-                      >
-                        <span className="font-bold truncate">{sh.name}</span>
-                        <span className="text-[10px] font-mono text-gray-400 ml-2 shrink-0">
-                          {sh.rowCount > 0 ? `${sh.rowCount} filas` : 'CSV'}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
+            {/* Menú Desplegable Compartido: Actualizar Base de Datos (CSV) */}
+            <MasterDbCsvDropdown
+              appsScriptUrl={MASTER_DB_APPS_SCRIPT_URL}
+              defaultPrioritySheet="PO_NS FullDye & Apparel"
+              onSelectSheet={(sheetName) => openCsvUploadModal(sheetName)}
+            />
 
             <button
               type="button"
@@ -3512,7 +3219,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           </div>
 
           {/* PANEL DE HOJA DEL SUPERVISOR + CAPTURAS CTRL+V */}
-          <CuadreMSupervisorPanel
+          <CuadreFSupervisorPanel
             parsedSupervisor={parsedSupervisor}
             supervisorTabName={supervisorTabName}
             selectedLine={selectedLine}
@@ -3523,13 +3230,16 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             setHideZeroPcRows={setHideZeroPcRows}
             hiddenOrderIds={hiddenOrderIds}
             setHiddenOrderIds={setHiddenOrderIds}
-            visibleSupervisorOrders={visibleSupervisorOrders}
+            visibleC1Orders={visibleC1Orders}
+            visibleC2Orders={visibleC2Orders}
+            visibleSingleOrders={visibleSingleOrders}
+            totalOrdersCount={totalOrdersCount}
+            visibleOrdersCount={visibleOrdersCount}
             zeroPcCount={zeroPcCount}
-            almacenKey={almacenKey}
-            activeFaltaAlmacenStr={activeFaltaAlmacenStr}
-            activeFaltaAlmacenNum={activeFaltaAlmacenNum}
+            faltaAlmacenByLine={faltaAlmacenByLine}
             setFaltaAlmacenByLine={setFaltaAlmacenByLine}
-            commitFaltaAlmacen={commitFaltaAlmacen}
+            getAlmacenKeyForLine={getAlmacenKeyForLine}
+            commitFaltaAlmacenForLine={commitFaltaAlmacenForLine}
             activeScreenshotsList={activeScreenshotsList}
             onPasteScreenshot={handlePasteScreenshot}
             onFileUploadScreenshot={handleFileUploadScreenshot}
@@ -3675,137 +3385,33 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         </div>
       )}
 
-      {/* MODAL SUBIR CSV A BASE DE DATOS MAESTRA */}
-      {isCsvModalOpen && (
-        <div className="fixed inset-0 z-[10050] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
-          <div className="bg-[#12161f] border border-emerald-400/50 rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-white/10 pb-3">
-              <span className="text-xs font-black uppercase text-emerald-300 flex items-center gap-2">
-                <Database className="w-4 h-4" /> Actualizar Pestaña en BOOMBAH_DB_MAESTRA_PRODUCCION
-              </span>
-              <button
-                type="button"
-                onClick={() => setIsCsvModalOpen(false)}
-                className="text-gray-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="block text-[11px] font-bold text-gray-400 mb-1">
-                  1. Pestaña destino de la Base de Datos Maestra
-                </label>
-                <select
-                  value={csvTargetSheet}
-                  onChange={(e) => setCsvTargetSheet(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-[#0d1017] border border-white/15 text-white font-bold outline-none focus:border-emerald-400"
-                >
-                  {masterSheetsList.map((sh) => (
-                    <option key={sh.name} value={sh.name}>
-                      {sh.name} {sh.rowCount > 0 ? `(${sh.rowCount} filas actuales)` : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-gray-400 mb-1">
-                  2. Modo de actualización{' '}
-                  {csvTargetSheet.toUpperCase() === 'CAPTURA'
-                    ? '(en CAPTURA preserva Fila 1 y fórmula J1)'
-                    : '(reemplaza toda la pestaña desde Fila 1)'}
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setCsvUploadMode('REPLACE')}
-                    className={`px-3 py-2 rounded-xl border text-xs font-black transition-all cursor-pointer ${
-                      csvUploadMode === 'REPLACE'
-                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
-                        : 'bg-[#0d1017] border-white/10 text-gray-400'
-                    }`}
-                  >
-                    {csvTargetSheet.toUpperCase() === 'CAPTURA'
-                      ? 'Reemplazar Filas (2+)'
-                      : 'Reemplazar Hoja Completa'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCsvUploadMode('APPEND')}
-                    className={`px-3 py-2 rounded-xl border text-xs font-black transition-all cursor-pointer ${
-                      csvUploadMode === 'APPEND'
-                        ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
-                        : 'bg-[#0d1017] border-white/10 text-gray-400'
-                    }`}
-                  >
-                    Agregar Filas al Final
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-gray-400 mb-1">
-                  3. Seleccionar archivo CSV
-                </label>
-                <input
-                  ref={csvInputRef}
-                  type="file"
-                  accept=".csv,text/csv"
-                  onChange={handleCsvFileSelected}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  onClick={() => csvInputRef.current?.click()}
-                  className="w-full p-4 rounded-xl border-2 border-dashed border-white/20 hover:border-emerald-400 bg-[#0d1017] text-center transition-all cursor-pointer space-y-1"
-                >
-                  <Upload className="w-5 h-5 text-emerald-400 mx-auto" />
-                  <div className="font-black text-white">
-                    {csvFileName || 'Haz clic aquí para elegir el archivo .CSV'}
-                  </div>
-                  <div className="text-[11px] text-gray-400">
-                    Soporta delimitador por coma (,) o punto y coma (;) • Compresión GZIP rápida
-                  </div>
-                </button>
-              </div>
-
-              {csvPreviewLines.length > 0 && (
-                <div className="bg-[#0d1017] border border-white/10 rounded-xl p-2.5 space-y-1">
-                  <div className="text-[10px] font-black uppercase text-emerald-300">
-                    Vista previa ({csvRawText.split(/\r?\n/).filter(Boolean).length} líneas detectadas):
-                  </div>
-                  <pre className="text-[10px] font-mono text-gray-300 overflow-x-auto max-h-28">
-                    {csvPreviewLines.join('\n')}
-                  </pre>
-                </div>
-              )}
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2 border-t border-white/10">
-              <button
-                type="button"
-                onClick={() => setIsCsvModalOpen(false)}
-                className="px-4 py-2 rounded-xl border border-white/10 text-xs font-bold text-gray-300 cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={uploadingCsv || !csvRawText.trim()}
-                onClick={handleConfirmUploadCsv}
-                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs cursor-pointer disabled:opacity-40"
-              >
-                <Upload className={`w-3.5 h-3.5 ${uploadingCsv ? 'animate-bounce' : ''}`} />
-                <span>
-                  {uploadingCsv ? uploadProgressText || 'Subiendo...' : 'Subir CSV Ahora'}
-                </span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* MODAL COMPARTIDO SUBIR CSV A BASE DE DATOS MAESTRA */}
+      <MasterDbCsvModal
+        isOpen={isCsvModalOpen}
+        initialSheet={csvTargetSheet}
+        appsScriptUrl={MASTER_DB_APPS_SCRIPT_URL}
+        onClose={() => setIsCsvModalOpen(false)}
+        onUploadSuccess={(uploadedSheet, message) => {
+          setNotification({ type: 'success', text: message });
+          (async () => {
+            const targetUpper = uploadedSheet.toUpperCase();
+            if (targetUpper === 'PO_NS FULLDYE & APPAREL' || targetUpper === 'CAPTURA') {
+              try {
+                await callCuadreFGAS({
+                  action: 'SYNC_MASTER_TABLES',
+                  syncLocalTabs: selectedFileId === '' ? 'true' : 'false',
+                });
+              } catch {}
+            }
+            await loadMasterCatalog(true);
+            await loadWeekData(selectedFileId, true);
+            if (activeView === 'DIAS_LINEAS') {
+              loadSupervisorSheet(selectedLine, selectedFileId, true);
+            }
+          })();
+        }}
+        onUploadError={(errMsg) => setNotification({ type: 'error', text: errMsg })}
+      />
 
       {/* MODAL DE IMPRESIÓN */}
       {isPrintModalOpen && parsedSupervisor && (
