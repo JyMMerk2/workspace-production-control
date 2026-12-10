@@ -24,8 +24,7 @@ const DEFAULT_MASTER_SHEETS: MasterSheetMeta[] = [
   { name: 'META', gid: 0, rowCount: 0 },
 ];
 
-const SAFE_FALLBACK_ROWS_PER_BATCH = 6000;
-const MAX_SINGLE_SHOT_ENCODED_CHARS = 3500000; // ~3.5 MB base64 comprimido
+const ROWS_PER_BATCH = 4500;
 
 function bytesToBase64UrlSafe(bytes: Uint8Array): string {
   const step = 0x8000;
@@ -59,47 +58,34 @@ async function compressCsvForUpload(
   };
 }
 
-// Divide el CSV en registros lógicos respetando saltos de línea dentro de comillas ("...")
+// Divide el CSV en filas reales y sanea comillas sueltas sin cerrar para no fusionar miles de filas
 function extractLogicalCsvRecords(csvText: string): string[] {
   const clean = csvText.replace(/^\uFEFF/, '');
+  const rawLines = clean.split(/\r\n|\n|\r/);
   const records: string[] = [];
-  let current = '';
-  let inQuotes = false;
 
-  for (let i = 0; i < clean.length; i++) {
-    const ch = clean[i];
-    const next = clean[i + 1];
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i];
+    if (line.trim() === '') continue;
 
-    if (ch === '"' && inQuotes && next === '"') {
-      current += '""';
-      i++;
-    } else if (ch === '"') {
-      inQuotes = !inQuotes;
-      current += ch;
-    } else if ((ch === '\r' || ch === '\n') && !inQuotes) {
-      if (ch === '\r' && next === '\n') i++;
-      if (current.trim() !== '') {
-        records.push(current);
-      }
-      current = '';
+    // Si una línea tiene un número impar de comillas (comilla suelta en descripción), neutralizarla
+    const quoteCount = (line.match(/"/g) || []).length;
+    if (quoteCount % 2 !== 0) {
+      records.push(line.replace(/"/g, ''));
     } else {
-      current += ch;
+      records.push(line);
     }
-  }
-  if (current.trim() !== '') {
-    records.push(current);
   }
   return records;
 }
 
-function splitCsvIntoFallbackBatches(csvText: string): string[] {
-  const records = extractLogicalCsvRecords(csvText);
+function splitRecordsIntoSafeBatches(records: string[]): string[] {
   if (records.length === 0) return [];
-  if (records.length <= SAFE_FALLBACK_ROWS_PER_BATCH) return [records.join('\n')];
+  if (records.length <= ROWS_PER_BATCH) return [records.join('\n')];
 
   const batches: string[] = [];
-  for (let i = 0; i < records.length; i += SAFE_FALLBACK_ROWS_PER_BATCH) {
-    batches.push(records.slice(i, i + SAFE_FALLBACK_ROWS_PER_BATCH).join('\n'));
+  for (let i = 0; i < records.length; i += ROWS_PER_BATCH) {
+    batches.push(records.slice(i, i + ROWS_PER_BATCH).join('\n'));
   }
   return batches;
 }
@@ -221,9 +207,8 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   const [targetSheet, setTargetSheet] = useState<string>(initialSheet || 'PO_NS FullDye & Apparel');
   const [uploadMode, setUploadMode] = useState<'REPLACE' | 'APPEND'>('REPLACE');
   const [fileName, setFileName] = useState<string>('');
-  const [rawText, setRawText] = useState<string>('');
+  const [parsedRecords, setParsedRecords] = useState<string[]>([]);
   const [previewLines, setPreviewLines] = useState<string[]>([]);
-  const [totalDetectedRecords, setTotalDetectedRecords] = useState<number>(0);
   const [uploading, setUploading] = useState<boolean>(false);
   const [progressText, setProgressText] = useState<string>('');
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -232,9 +217,8 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     if (!isOpen) return;
     if (initialSheet) setTargetSheet(initialSheet);
     setFileName('');
-    setRawText('');
+    setParsedRecords([]);
     setPreviewLines([]);
-    setTotalDetectedRecords(0);
     setProgressText('');
 
     (async () => {
@@ -263,9 +247,8 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
       if (decoded.includes('\uFFFD')) {
         decoded = new TextDecoder('windows-1252').decode(buffer);
       }
-      setRawText(decoded);
       const records = extractLogicalCsvRecords(decoded);
-      setTotalDetectedRecords(records.length);
+      setParsedRecords(records);
       setPreviewLines(records.slice(0, 6).map((l) => l.trim()));
     };
     reader.readAsArrayBuffer(file);
@@ -302,7 +285,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
       setProgressText(
         retry === 1
-          ? `${label} • Importando en ${targetSheet}${
+          ? `${label} • Escribiendo en ${targetSheet}${
               rowsDoneSoFar > 0 ? ` (${rowsDoneSoFar.toLocaleString()} filas listas)` : ''
             }...`
           : `${label} • Reintento ${retry}/3...`
@@ -340,54 +323,35 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   };
 
   const handleConfirmUpload = async () => {
-    if (!targetSheet || !rawText.trim() || uploading) return;
+    if (!targetSheet || parsedRecords.length === 0 || uploading) return;
     setUploading(true);
-    setProgressText('Comprimiendo archivo CSV...');
+    setProgressText('Preparando lotes seguros...');
 
     try {
-      const normalizedFullCsv = rawText.replace(/^\uFEFF/, '').trim();
-      if (!normalizedFullCsv) {
-        throw new Error('El archivo CSV no contiene filas válidas.');
-      }
-
-      const fullCompressed = await compressCsvForUpload(normalizedFullCsv);
+      const rowBatches = splitRecordsIntoSafeBatches(parsedRecords);
       let totalRowsWritten = 0;
 
-      // Camino ultra-rápido: envío único nativo si el payload comprimido cabe en una sola petición
-      if (fullCompressed.encoded.length <= MAX_SINGLE_SHOT_ENCODED_CHARS) {
-        totalRowsWritten = await sendPayloadAndAwaitCommit(
-          'UPLOAD_CSV_NATIVE',
-          fullCompressed.encoded,
-          fullCompressed.isGzip,
-          uploadMode,
-          'Importación nativa',
-          0
+      for (let bIdx = 0; bIdx < rowBatches.length; bIdx++) {
+        const batchMode = bIdx === 0 ? uploadMode : 'APPEND';
+        const batchLabel =
+          rowBatches.length > 1 ? `Lote ${bIdx + 1}/${rowBatches.length}` : 'Lote 1/1';
+        setProgressText(`${batchLabel} • Comprimiendo...`);
+        const { encoded, isGzip } = await compressCsvForUpload(rowBatches[bIdx]);
+        const written = await sendPayloadAndAwaitCommit(
+          'UPLOAD_CSV_BATCH',
+          encoded,
+          isGzip,
+          batchMode,
+          batchLabel,
+          totalRowsWritten
         );
-      } else {
-        // Respaldo para archivos extremadamente masivos (>3.5 MB comprimidos)
-        const rowBatches = splitCsvIntoFallbackBatches(normalizedFullCsv);
-        for (let bIdx = 0; bIdx < rowBatches.length; bIdx++) {
-          const batchMode = bIdx === 0 ? uploadMode : 'APPEND';
-          const batchLabel = `Lote ${bIdx + 1}/${rowBatches.length}`;
-          setProgressText(`${batchLabel} • Comprimiendo...`);
-          const { encoded, isGzip } = await compressCsvForUpload(rowBatches[bIdx]);
-          const written = await sendPayloadAndAwaitCommit(
-            'UPLOAD_CSV_BATCH',
-            encoded,
-            isGzip,
-            batchMode,
-            batchLabel,
-            totalRowsWritten
-          );
-          totalRowsWritten += written;
-        }
+        totalRowsWritten += written;
       }
 
       const uploadedSheet = targetSheet;
-      setRawText('');
+      setParsedRecords([]);
       setFileName('');
       setPreviewLines([]);
-      setTotalDetectedRecords(0);
       setProgressText('');
       onClose();
       onUploadSuccess(
@@ -494,7 +458,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
                 {fileName || 'Haz clic aquí para elegir el archivo .CSV'}
               </div>
               <div className="text-[11px] text-gray-400">
-                Soporta coma (,) o punto y coma (;) • Importación nativa rápida (GZIP + Sheets API v4)
+                Soporta coma (,) o punto y coma (;) • Lotes rápidos de {ROWS_PER_BATCH.toLocaleString()} filas (GZIP + Sheets API v4)
               </div>
             </button>
           </div>
@@ -502,7 +466,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
           {previewLines.length > 0 && (
             <div className="bg-[#0d1017] border border-white/10 rounded-xl p-2.5 space-y-1">
               <div className="text-[10px] font-black uppercase text-emerald-300">
-                Vista previa ({totalDetectedRecords.toLocaleString()} registros detectados):
+                Vista previa ({parsedRecords.length.toLocaleString()} registros detectados):
               </div>
               <pre className="text-[10px] font-mono text-gray-300 overflow-x-auto max-h-28">
                 {previewLines.join('\n')}
@@ -521,7 +485,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={uploading || !rawText.trim()}
+            disabled={uploading || parsedRecords.length === 0}
             onClick={handleConfirmUpload}
             className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs cursor-pointer disabled:opacity-40"
           >
