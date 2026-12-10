@@ -56,18 +56,54 @@ async function compressCsvForUpload(
   };
 }
 
-function splitCsvIntoLargeBatches(csvText: string, rowsPerBatch = 25000): string[] {
-  const lines = csvText
-    .replace(/^\uFEFF/, '')
-    .split(/\r?\n/)
-    .filter((l) => l.trim() !== '');
+// Divide el CSV en registros lógicos respetando saltos de línea dentro de comillas ("...")
+function extractLogicalCsvRecords(csvText: string): string[] {
+  const clean = csvText.replace(/^\uFEFF/, '');
+  const records: string[] = [];
+  let current = '';
+  let inQuotes = false;
 
-  if (lines.length === 0) return [];
-  if (lines.length <= rowsPerBatch) return [lines.join('\n')];
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    const next = clean[i + 1];
+
+    if (ch === '"' && inQuotes && next === '"') {
+      current += '""';
+      i++;
+    } else if (ch === '"') {
+      inQuotes = !inQuotes;
+      current += ch;
+    } else if ((ch === '\r' || ch === '\n') && !inQuotes) {
+      if (ch === '\r' && next === '\n') i++;
+      if (current.trim() !== '') {
+        records.push(current);
+      }
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim() !== '') {
+    records.push(current);
+  }
+  return records;
+}
+
+function splitCsvIntoSafeBatches(csvText: string, targetSheet: string): string[] {
+  const records = extractLogicalCsvRecords(csvText);
+  if (records.length === 0) return [];
+
+  const upperSheet = targetSheet.trim().toUpperCase();
+  // DATABASE DE CONTRATOS y MASTER tienen muchas más columnas: usar lotes más ligeros para evitar timeout en GAS
+  const isHeavyWideTable =
+    upperSheet.includes('CONTRATOS') || upperSheet === 'MASTER' || upperSheet === 'BDSIZES';
+  const rowsPerBatch = isHeavyWideTable ? 6000 : 15000;
+
+  if (records.length <= rowsPerBatch) return [records.join('\n')];
 
   const batches: string[] = [];
-  for (let i = 0; i < lines.length; i += rowsPerBatch) {
-    batches.push(lines.slice(i, i + rowsPerBatch).join('\n'));
+  for (let i = 0; i < records.length; i += rowsPerBatch) {
+    batches.push(records.slice(i, i + rowsPerBatch).join('\n'));
   }
   return batches;
 }
@@ -191,6 +227,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   const [fileName, setFileName] = useState<string>('');
   const [rawText, setRawText] = useState<string>('');
   const [previewLines, setPreviewLines] = useState<string[]>([]);
+  const [totalDetectedRecords, setTotalDetectedRecords] = useState<number>(0);
   const [uploading, setUploading] = useState<boolean>(false);
   const [progressText, setProgressText] = useState<string>('');
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -201,6 +238,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     setFileName('');
     setRawText('');
     setPreviewLines([]);
+    setTotalDetectedRecords(0);
     setProgressText('');
 
     (async () => {
@@ -230,12 +268,9 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
         decoded = new TextDecoder('windows-1252').decode(buffer);
       }
       setRawText(decoded);
-      const lines = decoded
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean)
-        .slice(0, 6);
-      setPreviewLines(lines);
+      const records = extractLogicalCsvRecords(decoded);
+      setTotalDetectedRecords(records.length);
+      setPreviewLines(records.slice(0, 6).map((l) => l.trim()));
     };
     reader.readAsArrayBuffer(file);
     e.target.value = '';
@@ -243,8 +278,8 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
   const pollBatchStatus = async (uploadId: string): Promise<any> => {
     const url = `${appsScriptUrl}?action=UPLOAD_CSV_STATUS&uploadId=${encodeURIComponent(uploadId)}`;
-    for (let attempt = 0; attempt < 30; attempt++) {
-      await new Promise((r) => setTimeout(r, 800));
+    for (let attempt = 0; attempt < 50; attempt++) {
+      await new Promise((r) => setTimeout(r, 900));
       try {
         const res = await fetch(url);
         if (res.ok) {
@@ -259,10 +294,10 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   const handleConfirmUpload = async () => {
     if (!targetSheet || !rawText.trim() || uploading) return;
     setUploading(true);
-    setProgressText('Preparando lotes...');
+    setProgressText('Preparando lotes seguros...');
 
     try {
-      const rowBatches = splitCsvIntoLargeBatches(rawText, 25000);
+      const rowBatches = splitCsvIntoSafeBatches(rawText, targetSheet);
       if (rowBatches.length === 0) {
         throw new Error('El archivo CSV no contiene filas válidas.');
       }
@@ -285,7 +320,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
           setProgressText(
             retry === 1
-              ? `${batchLabel} • Escribiendo vía Sheets API v4 (${totalRowsWritten.toLocaleString()} filas listas)...`
+              ? `${batchLabel} • Escribiendo en ${targetSheet} (${totalRowsWritten.toLocaleString()} filas listas)...`
               : `${batchLabel} • Reintento ${retry}/3...`
           );
 
@@ -326,6 +361,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
       setRawText('');
       setFileName('');
       setPreviewLines([]);
+      setTotalDetectedRecords(0);
       setProgressText('');
       onClose();
       onUploadSuccess(
@@ -343,6 +379,9 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   if (!isOpen) return null;
 
   const isCaptura = targetSheet.toUpperCase() === 'CAPTURA';
+  const upperTarget = targetSheet.trim().toUpperCase();
+  const isHeavyWideTable =
+    upperTarget.includes('CONTRATOS') || upperTarget === 'MASTER' || upperTarget === 'BDSIZES';
 
   return (
     <div className="fixed inset-0 z-[10050] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
@@ -432,7 +471,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
                 {fileName || 'Haz clic aquí para elegir el archivo .CSV'}
               </div>
               <div className="text-[11px] text-gray-400">
-                Soporta delimitador por coma (,) o punto y coma (;) • Escritura rápida Sheets API v4 (25,000 filas/lote)
+                Soporta coma (,) o punto y coma (;) • Escritura Sheets API v4 ({isHeavyWideTable ? '6,000' : '15,000'} filas/lote)
               </div>
             </button>
           </div>
@@ -440,7 +479,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
           {previewLines.length > 0 && (
             <div className="bg-[#0d1017] border border-white/10 rounded-xl p-2.5 space-y-1">
               <div className="text-[10px] font-black uppercase text-emerald-300">
-                Vista previa ({rawText.split(/\r?\n/).filter(Boolean).length.toLocaleString()} líneas detectadas):
+                Vista previa ({totalDetectedRecords.toLocaleString()} registros detectados):
               </div>
               <pre className="text-[10px] font-mono text-gray-300 overflow-x-auto max-h-28">
                 {previewLines.join('\n')}
