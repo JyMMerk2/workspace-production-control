@@ -326,29 +326,57 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   const isSyncingRef = useRef(false);
   const selectedUbicacionesRef = useRef<string[]>([]);
   const breakdownInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const leftListItemRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
   useEffect(() => {
     selectedUbicacionesRef.current = selectedUbicaciones;
   }, [selectedUbicaciones]);
 
-  // Navegación vertical por Enter (baja en la misma columna) o Shift+Enter (sube)
+  // Navegación por teclado en la tabla Size Breakdown:
+  // - Enter / ArrowDown: baja a la siguiente fila en esa misma columna
+  // - Shift+Enter / ArrowUp: sube a la fila anterior en esa misma columna
+  // - ArrowRight / ArrowLeft: en columnas numéricas (colD, colE, colG), suma (+1) o resta (-1) la cantidad
   const handleBreakdownCellKeyDown = (
     e: React.KeyboardEvent<HTMLInputElement>,
     rowIndex: number,
     colField: 'sizeLabel' | 'colB' | 'colD' | 'colE' | 'colG'
   ) => {
-    if (e.key !== 'Enter') return;
-    e.preventDefault();
-    const step = e.shiftKey ? -1 : 1;
-    let targetIdx = rowIndex + step;
-    while (targetIdx >= 0 && targetIdx < sizeBreakdownRows.length) {
-      const targetEl = breakdownInputRefs.current[`${colField}_${targetIdx}`];
-      if (targetEl && !targetEl.disabled) {
-        targetEl.focus();
-        targetEl.select();
-        return;
+    if (e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const isUp = e.key === 'ArrowUp' || (e.key === 'Enter' && e.shiftKey);
+      const step = isUp ? -1 : 1;
+      let targetIdx = rowIndex + step;
+      while (targetIdx >= 0 && targetIdx < sizeBreakdownRows.length) {
+        const targetEl = breakdownInputRefs.current[`${colField}_${targetIdx}`];
+        if (targetEl && !targetEl.disabled) {
+          targetEl.focus();
+          targetEl.select();
+          return;
+        }
+        targetIdx += step;
       }
-      targetIdx += step;
+      return;
+    }
+
+    if (
+      (e.key === 'ArrowRight' || e.key === 'ArrowLeft') &&
+      (colField === 'colD' || colField === 'colE' || colField === 'colG')
+    ) {
+      e.preventDefault();
+      const draft = sizeBreakdownRows[rowIndex];
+      if (!draft) return;
+      const rowLocked = Boolean(!draft.isNew && draft.item.isLocked && !isUnlockedByPin);
+      if (rowLocked) return;
+
+      const rowKey = draft.isNew ? (draft.tempId || rowIndex) : draft.item.rowNumber;
+      const currentVal = Number(draft[colField]) || 0;
+      const delta = e.key === 'ArrowRight' ? 1 : -1;
+      const nextVal = Math.max(0, currentVal + delta);
+
+      handleUpdateSizeBreakdownField(rowKey, colField, String(nextVal));
+      requestAnimationFrame(() => {
+        e.currentTarget?.select?.();
+      });
     }
   };
 
@@ -843,7 +871,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     });
   };
 
-  const seleccionarItemParaEditar = (it: InventoryItem) => {
+  const seleccionarItemParaEditar = useCallback((it: InventoryItem) => {
     setIsCreatingBreakdown(false);
     setSizeBreakdownRows([]);
     setSizeBreakdownBaseLabel('');
@@ -861,7 +889,57 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setColL(it.colL_Comentario || '');
     setColN(it.colN_Nave7 || 0);
     setIsUnlockedByPin(false);
-  };
+  }, []);
+
+  // Subir o bajar entre ítems en la lista izquierda usando ArrowUp / ArrowDown del teclado
+  useEffect(() => {
+    const handleGlobalArrowNavigation = (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      if (itemsList.length === 0) return;
+      if (showPrintModal || showPinModal || Boolean(archiveZeroTarget) || showUbiDropdown) return;
+
+      const active = document.activeElement as HTMLElement | null;
+      const isEditingFormField =
+        active &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT');
+
+      // Si el cursor está dentro de un input (ej. buscador o tabla Size Breakdown), respetar su comportamiento propio
+      if (isEditingFormField) return;
+
+      e.preventDefault();
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      const currentIdx = selectedItem
+        ? itemsList.findIndex((it) => it.rowNumber === selectedItem.rowNumber)
+        : -1;
+
+      const nextIdx =
+        currentIdx === -1
+          ? step === 1
+            ? 0
+            : itemsList.length - 1
+          : Math.max(0, Math.min(itemsList.length - 1, currentIdx + step));
+
+      const nextItem = itemsList[nextIdx];
+      if (nextItem) {
+        seleccionarItemParaEditar(nextItem);
+        const cardEl = leftListItemRefs.current[nextItem.rowNumber];
+        cardEl?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalArrowNavigation);
+    return () => window.removeEventListener('keydown', handleGlobalArrowNavigation);
+  }, [
+    itemsList,
+    selectedItem,
+    showPrintModal,
+    showPinModal,
+    archiveZeroTarget,
+    showUbiDropdown,
+    seleccionarItemParaEditar,
+  ]);
 
   // Detecta si la lista encontrada corresponde a un Size Breakdown de un mismo estilo+color (sin talla fija buscada)
   const detectarSizeBreakdown = (
@@ -2336,6 +2414,9 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                 return (
                   <div
                     key={it.rowNumber}
+                    ref={(el) => {
+                      leftListItemRefs.current[it.rowNumber] = el;
+                    }}
                     onClick={() => seleccionarItemParaEditar(it)}
                     className={`p-3 rounded-xl border transition-all cursor-pointer flex items-center justify-between ${
                       isHighlighted
@@ -2532,7 +2613,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                 )}
               </div>
 
-              {/* Tabla de Size Breakdown del Estilo + Color (Enter baja en la misma columna) */}
+              {/* Tabla de Size Breakdown (Enter/↑/↓ sube o baja de fila; ←/→ ajusta cantidad ±1) */}
               <div className="bg-[#0d1017] border border-white/10 rounded-xl overflow-hidden">
                 <div className="overflow-x-auto max-h-[360px] custom-scrollbar">
                   <table className="w-full text-left border-collapse text-xs">
