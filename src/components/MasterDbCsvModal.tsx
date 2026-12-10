@@ -5,6 +5,7 @@ import {
   ChevronDown,
   RefreshCw,
   X,
+  AlertTriangle,
 } from 'lucide-react';
 
 export interface MasterSheetMeta {
@@ -89,12 +90,24 @@ function extractLogicalCsvRecords(csvText: string): string[] {
   return records;
 }
 
+// Detecta si el encabezado del CSV pertenece inequívocamente a DATABASE DE CONTRATOS
+function detectTargetSheetFromCsvHeader(firstLine: string): string | null {
+  const upperHeader = (firstLine || '').toUpperCase();
+  if (
+    upperHeader.includes('CODIGO_CONTRATO') ||
+    upperHeader.includes('FECHA_EMISION_CONTRATO') ||
+    upperHeader.includes('TOTAL_CANTIDAD_PEDIDA')
+  ) {
+    return 'DATABASE DE CONTRATOS';
+  }
+  return null;
+}
+
 function splitCsvIntoSafeBatches(csvText: string, targetSheet: string): string[] {
   const records = extractLogicalCsvRecords(csvText);
   if (records.length === 0) return [];
 
   const upperSheet = targetSheet.trim().toUpperCase();
-  // DATABASE DE CONTRATOS y MASTER tienen muchas más columnas: usar lotes más ligeros para evitar timeout en GAS
   const isHeavyWideTable =
     upperSheet.includes('CONTRATOS') || upperSheet === 'MASTER' || upperSheet === 'BDSIZES';
   const rowsPerBatch = isHeavyWideTable ? 6000 : 15000;
@@ -228,6 +241,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   const [rawText, setRawText] = useState<string>('');
   const [previewLines, setPreviewLines] = useState<string[]>([]);
   const [totalDetectedRecords, setTotalDetectedRecords] = useState<number>(0);
+  const [detectedSheetHint, setDetectedSheetHint] = useState<string | null>(null);
   const [uploading, setUploading] = useState<boolean>(false);
   const [progressText, setProgressText] = useState<string>('');
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -239,6 +253,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     setRawText('');
     setPreviewLines([]);
     setTotalDetectedRecords(0);
+    setDetectedSheetHint(null);
     setProgressText('');
 
     (async () => {
@@ -271,6 +286,17 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
       const records = extractLogicalCsvRecords(decoded);
       setTotalDetectedRecords(records.length);
       setPreviewLines(records.slice(0, 6).map((l) => l.trim()));
+
+      const autoDetected = detectTargetSheetFromCsvHeader(records[0] || '');
+      setDetectedSheetHint(autoDetected);
+      if (autoDetected) {
+        setTargetSheet((prev) => {
+          const match = sheetsList.find(
+            (s) => s.name.trim().toUpperCase() === autoDetected.toUpperCase()
+          );
+          return match ? match.name : autoDetected || prev;
+        });
+      }
     };
     reader.readAsArrayBuffer(file);
     e.target.value = '';
@@ -362,6 +388,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
       setFileName('');
       setPreviewLines([]);
       setTotalDetectedRecords(0);
+      setDetectedSheetHint(null);
       setProgressText('');
       onClose();
       onUploadSuccess(
@@ -382,6 +409,9 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   const upperTarget = targetSheet.trim().toUpperCase();
   const isHeavyWideTable =
     upperTarget.includes('CONTRATOS') || upperTarget === 'MASTER' || upperTarget === 'BDSIZES';
+  const hasSheetMismatchWarning =
+    detectedSheetHint !== null &&
+    upperTarget !== detectedSheetHint.toUpperCase();
 
   return (
     <div className="fixed inset-0 z-[10050] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
@@ -416,6 +446,18 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
               ))}
             </select>
           </div>
+
+          {hasSheetMismatchWarning && (
+            <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-400/50 text-amber-200 text-[11px] flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <span>
+                Las columnas de este CSV pertenecen a{' '}
+                <strong className="text-white">{detectedSheetHint}</strong>, pero tienes
+                seleccionada <strong className="text-amber-300">{targetSheet}</strong>. Verifica la
+                pestaña destino antes de subir.
+              </span>
+            </div>
+          )}
 
           <div>
             <label className="block text-[11px] font-bold text-gray-400 mb-1">
