@@ -13,7 +13,11 @@ import {
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react';
-import { MASTER_DB_APPS_SCRIPT_URL } from './cuadreF/cuadreFTypes';
+import {
+  MASTER_DB_APPS_SCRIPT_URL,
+  MASTER_DB_LOCAL_CACHE_KEY,
+} from './cuadreF/cuadreFTypes';
+import { MASTER_DB_LOCAL_CACHE_KEY_M } from './cuadreM/cuadreMTypes';
 import {
   MasterDbCsvDropdown,
   MasterDbCsvModal,
@@ -45,7 +49,7 @@ export const MasterDbView: React.FC = () => {
     text: string;
   } | null>(null);
 
-  const fetchSheetsList = useCallback(async () => {
+  const fetchSheetsList = useCallback(async (preferredSheet?: string) => {
     setLoadingSheets(true);
     try {
       const res = await fetch(`${MASTER_DB_APPS_SCRIPT_URL}?action=GET_SHEETS_LIST`);
@@ -53,11 +57,16 @@ export const MasterDbView: React.FC = () => {
         const data = await res.json();
         if (data && data.success && Array.isArray(data.sheets)) {
           setSheetsList(data.sheets);
-          setActiveSheet((prev) =>
-            data.sheets.some((s: MasterSheetMeta) => s.name === prev)
-              ? prev
-              : data.sheets[0]?.name || prev
-          );
+          const target = preferredSheet;
+          setActiveSheet((prev) => {
+            const desired = target || prev;
+            const exact = data.sheets.find((s: MasterSheetMeta) => s.name === desired);
+            if (exact) return exact.name;
+            const ci = data.sheets.find(
+              (s: MasterSheetMeta) => s.name.trim().toUpperCase() === desired.trim().toUpperCase()
+            );
+            return ci ? ci.name : data.sheets[0]?.name || desired;
+          });
         }
       }
     } catch {} finally {
@@ -380,8 +389,12 @@ export const MasterDbView: React.FC = () => {
         onClose={() => setIsCsvModalOpen(false)}
         onUploadSuccess={(uploadedSheet, message) => {
           setNotification({ type: 'success', text: message });
+          try {
+            localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY);
+            localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY_M);
+          } catch {}
           setActiveSheet(uploadedSheet);
-          fetchSheetsList();
+          fetchSheetsList(uploadedSheet);
           fetchSheetRows(uploadedSheet, searchTerm);
         }}
         onUploadError={(errMsg) => setNotification({ type: 'error', text: errMsg })}
