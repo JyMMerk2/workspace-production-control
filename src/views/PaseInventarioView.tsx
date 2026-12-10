@@ -40,6 +40,14 @@ interface InventoryItem {
   isLocked: boolean;
 }
 
+interface SizeCurveDraftRow {
+  item: InventoryItem;
+  sizeLabel: string;
+  colE: number | string;
+  colG: number | string;
+  colN: number | string;
+}
+
 interface PaseInventarioViewProps {
   authenticatedUser?: string | null;
 }
@@ -86,6 +94,55 @@ function escapeHtml(text: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+// Extrae base (estilo + color) y talla de un ítem tipo "M2606553W-38 B/RB/W/B-10 1/2"
+function splitItemBaseAndSize(itemDesc: string): { base: string; size: string } {
+  const clean = String(itemDesc || '').trim();
+  const lastDash = clean.lastIndexOf('-');
+  if (lastDash <= 0 || lastDash >= clean.length - 1) {
+    return { base: clean, size: '' };
+  }
+  const suffix = clean.slice(lastDash + 1).trim();
+  // Si el sufijo parece una talla (ej. 8, 8 1/2, 10, XL, 2XL, OSFA, YL, M, S, L)
+  if (/^(\d+(\s+\d+\/\d+)?|[XY]?[SML]|2XL|3XL|4XL|OSFA|OS)$/i.test(suffix)) {
+    return {
+      base: clean.slice(0, lastDash).trim(),
+      size: suffix,
+    };
+  }
+  return { base: clean, size: '' };
+}
+
+// Valor numérico de talla para ordenar 8, 8 1/2, 9, 9 1/2, 10, 10 1/2 en orden natural
+function sizeSortWeight(sizeLabel: string): number {
+  const s = String(sizeLabel || '').trim().toUpperCase();
+  const fracMatch = s.match(/^(\d+)\s+(\d+)\/(\d+)$/);
+  if (fracMatch) {
+    return Number(fracMatch[1]) + Number(fracMatch[2]) / Math.max(1, Number(fracMatch[3]));
+  }
+  const numMatch = s.match(/^(\d+(\.\d+)?)$/);
+  if (numMatch) {
+    return Number(numMatch[1]);
+  }
+  const letterOrder: Record<string, number> = {
+    YXS: 100,
+    YS: 101,
+    YM: 102,
+    YL: 103,
+    YXL: 104,
+    XS: 200,
+    S: 201,
+    M: 202,
+    L: 203,
+    XL: 204,
+    '2XL': 205,
+    '3XL': 206,
+    '4XL': 207,
+    OSFA: 300,
+    OS: 301,
+  };
+  return letterOrder[s] ?? 999;
 }
 
 // Parser CSV exacto para sincronización en tiempo real sin consumir cuota de Apps Script
@@ -177,10 +234,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   const [ubicacionesList, setUbicacionesList] = useState<string[]>([]);
   const [showUbiDropdown, setShowUbiDropdown] = useState(false);
 
-  // Control de candados de localidades:
-  // - closedUbicacionesSet: localidades donde el 100% de sus ítems tienen Col A y Col I cerrados
-  // - unlockedUbicaciones: localidades cerradas que el operador abrió manualmente con su candado
-  // - forceClosedUbicaciones: localidades cerradas manualmente por el operador
+  // Control de candados de localidades
   const [closedUbicacionesSet, setClosedUbicacionesSet] = useState<Set<string>>(new Set());
   const [ubiStatsMap, setUbiStatsMap] = useState<Record<string, { total: number; closed: number }>>({});
   const [unlockedUbicaciones, setUnlockedUbicaciones] = useState<string[]>([]);
@@ -195,6 +249,15 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   const [notification, setNotification] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [baseListaEnMemoria, setBaseListaEnMemoria] = useState(false);
   const [activePaseSessions, setActivePaseSessions] = useState<PaseActiveSession[]>([]);
+
+  // --- MODO EDICIÓN POR CURVA DE SIZES (ESTILO + COLOR SIN TALLA ESPECÍFICA) ---
+  const [sizeCurveBaseLabel, setSizeCurveBaseLabel] = useState<string>('');
+  const [sizeCurveRows, setSizeCurveRows] = useState<SizeCurveDraftRow[]>([]);
+  const [curveColA, setCurveColA] = useState<boolean>(true);
+  const [curveColI, setCurveColI] = useState<boolean>(false);
+  const [curveUbicacion, setCurveUbicacion] = useState<string>('');
+  const [curveComentario, setCurveComentario] = useState<string>('');
+  const [savingCurveProgress, setSavingCurveProgress] = useState<string>('');
 
   // Modal de selección de filtro para imprimir localidad(es)
   const [showPrintModal, setShowPrintModal] = useState(false);
@@ -284,7 +347,6 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     const currentlyLocked = isUbicacionLocked(ubi);
 
     if (currentlyLocked) {
-      // Abrir candado de la localidad para permitir seleccionarla
       setUnlockedUbicaciones((prev) => (prev.includes(key) ? prev : [...prev, key]));
       setForceClosedUbicaciones((prev) => prev.filter((u) => u !== key));
       setNotification({
@@ -292,11 +354,9 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         text: `Candado de la localidad ${ubi} abierto. Ya puedes seleccionarla.`,
       });
     } else {
-      // Cerrar candado de la localidad
       setUnlockedUbicaciones((prev) => prev.filter((u) => u !== key));
       setForceClosedUbicaciones((prev) => (prev.includes(key) ? prev : [...prev, key]));
 
-      // Si estaba seleccionada, desmarcarla al cerrarla
       const wasSelected = selectedUbicaciones.some((s) => s.trim().toUpperCase() === key);
       if (wasSelected) {
         const nextList = selectedUbicaciones.filter((s) => s.trim().toUpperCase() !== key);
@@ -321,6 +381,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setForceClosedUbicaciones(allKeys);
     setSelectedUbicaciones([]);
     setSelectedItem(null);
+    setSizeCurveRows([]);
+    setSizeCurveBaseLabel('');
     setItemsList([]);
     setNotification({
       type: 'success',
@@ -339,7 +401,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     });
   };
 
-  // Etiqueta resumida de las ubicaciones seleccionadas (para presencia, encabezado e impresión)
+  // Etiqueta resumida de las ubicaciones seleccionadas
   const ubicacionesLabel =
     selectedUbicaciones.length === 0
       ? ''
@@ -347,7 +409,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       ? selectedUbicaciones.join(', ')
       : `${selectedUbicaciones.slice(0, 2).join(', ')} +${selectedUbicaciones.length - 2}`;
 
-  // --- PRESENCIA EN VIVO INSTANTÁNEA EN TOMA Y PASE DE INVENTARIO (FILA ÚNICA POR USUARIO SIN PARPADEO) ---
+  // --- PRESENCIA EN VIVO INSTANTÁNEA EN TOMA Y PASE DE INVENTARIO ---
   const publishPasePresence = useCallback(
     async (isLeaving = false) => {
       const now = Date.now();
@@ -360,19 +422,16 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         usuario: activeUserLabel,
         modulo: 'PASE_INVENTARIO',
         ubicacionActiva: ubicacionesLabel || ubicacionInput.trim().toUpperCase() || undefined,
-        codigoActivo: selectedItem?.colB_Codigo || undefined,
+        codigoActivo: selectedItem?.colB_Codigo || sizeCurveBaseLabel || undefined,
         hora,
         timestamp: now,
       };
 
-      // 1. Actualizar caché local sin borrar sesiones vigentes de otros usuarios
       let localMap: Record<string, PaseActiveSession> = {};
       try {
         const saved = localStorage.getItem(PASE_SESSIONS_CACHE_KEY);
         if (saved) localMap = JSON.parse(saved);
-      } catch {
-        // Ignorar
-      }
+      } catch {}
 
       if (isLeaving) {
         delete localMap[activeUserLabel];
@@ -393,17 +452,13 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
       try {
         localStorage.setItem(PASE_SESSIONS_CACHE_KEY, JSON.stringify(localMap));
-      } catch {
-        // Ignorar
-      }
+      } catch {}
 
-      // Emitir al instante (0ms) al panel KPI por Usuario
       broadcastSyncMessage({
         type: 'PASE_PRESENCE_UPDATED',
         sessions: activeArray,
       });
 
-      // 2. Guardar en Supabase usando una fila INDEPENDIENTE por operador (evita colisiones y parpadeo)
       try {
         if (supabase) {
           const sessionRowId = `pase_session_${activeUserLabel}`;
@@ -416,11 +471,9 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
             updated_at: new Date().toISOString(),
           });
         }
-      } catch {
-        // Silencioso
-      }
+      } catch {}
     },
-    [activeUserLabel, ubicacionesLabel, ubicacionInput, selectedItem]
+    [activeUserLabel, ubicacionesLabel, ubicacionInput, selectedItem, sizeCurveBaseLabel]
   );
 
   useEffect(() => {
@@ -469,18 +522,13 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       try {
         const saved = localStorage.getItem(ACTIVITY_LOG_CACHE_KEY);
         if (saved) listaActual = JSON.parse(saved);
-      } catch {
-        // Ignorar
-      }
+      } catch {}
 
       const actualizada = [nuevoEvento, ...listaActual].slice(0, 3000);
       try {
         localStorage.setItem(ACTIVITY_LOG_CACHE_KEY, JSON.stringify(actualizada));
-      } catch {
-        // Ignorar
-      }
+      } catch {}
 
-      // Notificar al instante (0ms) a la vista de KPI por Usuario
       broadcastSyncMessage({ type: 'ACTIVITY_UPDATED', event: nuevoEvento });
 
       try {
@@ -507,9 +555,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
             updated_at: new Date().toISOString(),
           });
         }
-      } catch {
-        // Continuar silenciosamente
-      }
+      } catch {}
     },
     [activeUserLabel]
   );
@@ -567,9 +613,9 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         setBaseListaEnMemoria(true);
         recomputeUbicacionesEstado(parsedAll);
 
-        // Si hay ubicaciones seleccionadas, mantener su lista izquierda actualizada en vivo
+        // Si hay ubicaciones seleccionadas y NO hay búsqueda activa de texto, mantener lista izquierda al día
         const ubisActivas = selectedUbicacionesRef.current.map((u) => u.trim().toLowerCase());
-        if (ubisActivas.length > 0 && !saving && !archivingZeroRows) {
+        if (ubisActivas.length > 0 && !searchTerm.trim() && !saving && !archivingZeroRows) {
           const setActivas = new Set(ubisActivas);
           const itemsRacks = parsedAll.filter((it) =>
             setActivas.has(it.colH_Ubicacion.trim().toLowerCase())
@@ -584,7 +630,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     } finally {
       isSyncingRef.current = false;
     }
-  }, [saving, archivingZeroRows, recomputeUbicacionesEstado]);
+  }, [saving, archivingZeroRows, recomputeUbicacionesEstado, searchTerm]);
 
   useEffect(() => {
     syncInventarioEnMemoria();
@@ -615,7 +661,40 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  // Construye y abre la vista agrupada de todos los sizes para un estilo+color
+  const abrirCurvaSizesParaEditar = (baseLabel: string, matchingItems: InventoryItem[]) => {
+    const sorted = [...matchingItems].sort((a, b) => {
+      const sa = splitItemBaseAndSize(a.colC_Item).size;
+      const sb = splitItemBaseAndSize(b.colC_Item).size;
+      const diff = sizeSortWeight(sa) - sizeSortWeight(sb);
+      if (diff !== 0) return diff;
+      return a.colC_Item.localeCompare(b.colC_Item);
+    });
+
+    const drafts: SizeCurveDraftRow[] = sorted.map((it) => {
+      const { size } = splitItemBaseAndSize(it.colC_Item);
+      return {
+        item: it,
+        sizeLabel: size || it.colC_Item,
+        colE: it.colE_Newsoft,
+        colG: it.colG_Salida,
+        colN: it.colN_Nave7,
+      };
+    });
+
+    setSelectedItem(null);
+    setSizeCurveBaseLabel(baseLabel);
+    setSizeCurveRows(drafts);
+    setCurveColA(true); // Por defecto marcado como Validado al guardar curva
+    setCurveColI(false);
+    setCurveUbicacion(sorted[0]?.colH_Ubicacion || '');
+    setCurveComentario('');
+    setIsUnlockedByPin(false);
+  };
+
   const seleccionarItemParaEditar = (it: InventoryItem) => {
+    setSizeCurveRows([]);
+    setSizeCurveBaseLabel('');
     setSelectedItem(it);
     setColA(it.colA_Validado);
     setColB(it.colB_Codigo);
@@ -630,7 +709,49 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setIsUnlockedByPin(false);
   };
 
-  // Búsqueda instantánea en memoria (<1ms) soportando una o múltiples ubicaciones seleccionadas
+  // Detecta si la lista encontrada corresponde a una curva de tallas de un mismo estilo+color (sin talla fija buscada)
+  const detectarCurvaDeSizes = (
+    busquedaRaw: string,
+    encontrados: InventoryItem[]
+  ): { isCurve: boolean; baseLabel: string; curveItems: InventoryItem[] } => {
+    if (encontrados.length < 2) {
+      return { isCurve: false, baseLabel: '', curveItems: [] };
+    }
+    const qClean = busquedaRaw.trim();
+    const { size: queryHasSize } = splitItemBaseAndSize(qClean);
+    // Si el usuario buscó explícitamente una talla (ej. "M2606553W-38 B/RB/W/B-10"), editar ese ítem individual
+    if (queryHasSize) {
+      return { isCurve: false, baseLabel: '', curveItems: [] };
+    }
+
+    // Agrupar por base (estilo + color)
+    const groups = new Map<string, { label: string; items: InventoryItem[] }>();
+    for (const it of encontrados) {
+      const { base } = splitItemBaseAndSize(it.colC_Item);
+      const key = base.toUpperCase();
+      if (!groups.has(key)) {
+        groups.set(key, { label: base, items: [] });
+      }
+      groups.get(key)!.items.push(it);
+    }
+
+    // Buscar si un grupo coincide exactamente con lo buscado o es el único grupo con >= 2 tallas
+    const exactGroup = groups.get(qClean.toUpperCase());
+    if (exactGroup && exactGroup.items.length >= 2) {
+      return { isCurve: true, baseLabel: exactGroup.label, curveItems: exactGroup.items };
+    }
+
+    if (groups.size === 1) {
+      const onlyGroup = Array.from(groups.values())[0];
+      if (onlyGroup.items.length >= 2) {
+        return { isCurve: true, baseLabel: onlyGroup.label, curveItems: onlyGroup.items };
+      }
+    }
+
+    return { isCurve: false, baseLabel: '', curveItems: [] };
+  };
+
+  // Búsqueda instantánea en memoria (<1ms) soportando estilo+color (curva de tallas), código individual y ubicaciones
   const ejecutarBusqueda = async (
     queryTerm = searchTerm,
     ubisList: string[] = selectedUbicaciones
@@ -647,10 +768,10 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       const base = allInventoryRef.current;
 
       if (tieneTerminoArticulo) {
-        const exactos = base.filter((it) => it.colB_Codigo.trim().toLowerCase() === busqueda);
+        const exactosCodigo = base.filter((it) => it.colB_Codigo.trim().toLowerCase() === busqueda);
         const encontrados =
-          exactos.length > 0
-            ? exactos
+          exactosCodigo.length > 0
+            ? exactosCodigo
             : base
                 .filter(
                   (it) =>
@@ -661,28 +782,64 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
         if (encontrados.length === 0) {
           setItemsList([]);
+          setSelectedItem(null);
+          setSizeCurveRows([]);
+          setSizeCurveBaseLabel('');
           setNotification({ type: 'error', text: 'No se encontraron artículos con ese criterio.' });
           return;
         }
 
-        const primerItem = encontrados[0];
+        // Ordenar resultados por talla si comparten estilo+color
+        const ordenados = [...encontrados].sort((a, b) => {
+          const sa = splitItemBaseAndSize(a.colC_Item).size;
+          const sb = splitItemBaseAndSize(b.colC_Item).size;
+          const diff = sizeSortWeight(sa) - sizeSortWeight(sb);
+          if (diff !== 0) return diff;
+          return a.colC_Item.localeCompare(b.colC_Item);
+        });
+
+        const curveCheck = detectarCurvaDeSizes(queryTerm, ordenados);
+
+        if (curveCheck.isCurve) {
+          const ubisUnicas = Array.from(
+            new Set(
+              curveCheck.curveItems
+                .map((it) => it.colH_Ubicacion.trim())
+                .filter((u) => u && u !== '-')
+            )
+          );
+          if (ubisUnicas.length > 0) {
+            setSelectedUbicaciones(ubisUnicas);
+            setUbicacionInput('');
+          }
+          // Mostrar en el listado izquierdo los sizes de ese estilo+color
+          setItemsList(curveCheck.curveItems);
+          abrirCurvaSizesParaEditar(curveCheck.baseLabel, curveCheck.curveItems);
+          return;
+        }
+
+        const primerItem = ordenados[0];
         const ubicacionDetectada = primerItem.colH_Ubicacion;
 
-        if (ubicacionDetectada && ubicacionDetectada !== '-') {
+        if (ordenados.length > 1) {
+          setItemsList(ordenados);
+        } else if (ubicacionDetectada && ubicacionDetectada !== '-') {
           setSelectedUbicaciones([ubicacionDetectada]);
           setUbicacionInput('');
           const itemsRack = base.filter(
             (it) => it.colH_Ubicacion.trim().toLowerCase() === ubicacionDetectada.trim().toLowerCase()
           );
-          setItemsList(itemsRack.length > 0 ? itemsRack : encontrados);
+          setItemsList(itemsRack.length > 0 ? itemsRack : ordenados);
         } else {
-          setItemsList(encontrados);
+          setItemsList(ordenados);
         }
 
         seleccionarItemParaEditar(primerItem);
         return;
       } else {
         // Filtro por una o varias ubicaciones marcadas con casilla
+        setSizeCurveRows([]);
+        setSizeCurveBaseLabel('');
         if (ubisNorm.length === 0) {
           setItemsList(base.slice(0, 200));
           return;
@@ -707,7 +864,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       }
     }
 
-    // 2. RESPALDO POR APPS SCRIPT (solo si el usuario busca durante los primeros 1-2s antes de terminar la carga inicial)
+    // 2. RESPALDO POR APPS SCRIPT
     const primeraUbi = ubisList[0] || '';
     setSearching(true);
     try {
@@ -721,6 +878,13 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         const items: InventoryItem[] = Array.isArray(data.items) ? data.items : (data.item ? [data.item] : []);
 
         if (tieneTerminoArticulo && items.length > 0) {
+          const curveCheck = detectarCurvaDeSizes(queryTerm, items);
+          if (curveCheck.isCurve) {
+            setItemsList(curveCheck.curveItems);
+            abrirCurvaSizesParaEditar(curveCheck.baseLabel, curveCheck.curveItems);
+            return;
+          }
+
           const primerItem = items[0];
           const ubicacionDetectada = primerItem.colH_Ubicacion;
 
@@ -761,7 +925,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     }
   };
 
-  // Marcar o desmarcar una ubicación individual con su casilla (requiere abrir el candado si está cerrada)
+  // Marcar o desmarcar una ubicación individual con su casilla
   const handleToggleUbicacion = (ubi: string) => {
     if (isUbicacionLocked(ubi)) {
       setNotification({
@@ -776,22 +940,30 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       ? selectedUbicaciones.filter((u) => u.toLowerCase() !== ubi.toLowerCase())
       : [...selectedUbicaciones, ubi];
 
+    setSearchTerm('');
     setSelectedUbicaciones(nextList);
     setSelectedItem(null);
+    setSizeCurveRows([]);
+    setSizeCurveBaseLabel('');
     ejecutarBusqueda('', nextList);
   };
 
   // Limpiar todas las ubicaciones seleccionadas o mostrar todas
   const handleClearUbicaciones = () => {
+    setSearchTerm('');
     setSelectedUbicaciones([]);
     setUbicacionInput('');
     setShowUbiDropdown(false);
     setSelectedItem(null);
+    setSizeCurveRows([]);
+    setSizeCurveBaseLabel('');
     ejecutarBusqueda('', []);
   };
 
   const handleCerrarFormulario = () => {
     setSelectedItem(null);
+    setSizeCurveRows([]);
+    setSizeCurveBaseLabel('');
     setIsUnlockedByPin(false);
     setNotification(null);
     setShowCalculator(false);
@@ -843,7 +1015,6 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
             : [targetToMove.rowNumber]
         );
 
-        // Remover inmediatamente de la lista izquierda y de la caché en memoria
         setItemsList((prev) => prev.filter((it) => !movedRowSet.has(it.rowNumber)));
         allInventoryRef.current = allInventoryRef.current.filter(
           (it) => !movedRowSet.has(it.rowNumber)
@@ -1043,7 +1214,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     printWindow.document.close();
   };
 
-  // Cálculos dinámicos en tiempo real: Tot. Bal. Newsoft = (Almacén - Salida) + Nave 7
+  // Cálculos dinámicos en tiempo real para ítem individual
   const numNetSuite = Number(colD) || 0;
   const numAlmacen = Number(colE) || 0;
   const numSalida = Number(colG) || 0;
@@ -1055,6 +1226,134 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   const selectedEnRevision = Boolean(!colI && (tieneMarcaRevision(colL) || tieneMarcaRevision(selectedItem?.colL_Comentario || '')));
 
   const isLocked = Boolean(selectedItem?.isLocked && !isUnlockedByPin);
+
+  // Actualizar cantidad de una talla en el modo Curva de Sizes
+  const handleUpdateSizeCurveQty = (
+    rowNumber: number,
+    field: 'colE' | 'colG' | 'colN',
+    value: string
+  ) => {
+    setSizeCurveRows((prev) =>
+      prev.map((r) => (r.item.rowNumber === rowNumber ? { ...r, [field]: value } : r))
+    );
+  };
+
+  // Guardar todas las tallas de la curva de una sola vez
+  const handleSaveSizeCurve = async () => {
+    if (sizeCurveRows.length === 0 || saving) return;
+
+    const hasLockedRows = sizeCurveRows.some((r) => r.item.isLocked) && !isUnlockedByPin;
+    if (hasLockedRows) {
+      setNotification({
+        type: 'error',
+        text: 'Hay tallas bloqueadas con candado en esta curva. Desbloquea con PIN primero.',
+      });
+      return;
+    }
+
+    setSaving(true);
+    setNotification(null);
+    let savedCount = 0;
+    const updatedMap = new Map<number, InventoryItem>();
+
+    try {
+      for (let i = 0; i < sizeCurveRows.length; i++) {
+        const draft = sizeCurveRows[i];
+        const orig = draft.item;
+        setSavingCurveProgress(`Guardando talla ${i + 1}/${sizeCurveRows.length} (${draft.sizeLabel})...`);
+
+        const nsVal = Number(orig.colD_NetSuite) || 0;
+        const almVal = Number(draft.colE) || 0;
+        const salVal = Number(draft.colG) || 0;
+        const n7Val = Number(draft.colN) || 0;
+        const balVal = (almVal - salVal) + n7Val;
+        const difVal = balVal - nsVal;
+        const canLockThisRow = Boolean(curveColI && balVal === nsVal);
+        const ubicacionFinal = curveUbicacion.trim() || orig.colH_Ubicacion;
+        const baseComent = curveComentario.trim() ? curveComentario.trim() : orig.colL_Comentario;
+        const comentarioFinal = canLockThisRow ? limpiarEtiquetaRevision(baseComent) : baseComent;
+
+        const payload = {
+          rowNumber: orig.rowNumber,
+          codigo: orig.colB_Codigo,
+          colA: curveColA,
+          colB: orig.colB_Codigo,
+          colC: orig.colC_Item,
+          colD: nsVal,
+          colE: almVal,
+          colG: salVal,
+          colH: ubicacionFinal,
+          colI: canLockThisRow,
+          ...(canLockThisRow ? { colO: true, usuario: activeUserLabel } : {}),
+          colL: comentarioFinal,
+          colN: n7Val,
+          forceUnlock: isUnlockedByPin,
+        };
+
+        const data = await queryGAS({
+          action: 'UPDATE_ITEM',
+          payload: JSON.stringify(payload),
+        });
+
+        if (!data || !data.success) {
+          throw new Error(
+            data?.error || `Error guardando la talla ${draft.sizeLabel} (${orig.colB_Codigo}).`
+          );
+        }
+
+        savedCount += 1;
+
+        recordOperatorActivity(
+          canLockThisRow ? 'CERRADO' : curveColA ? 'VALIDADO' : 'EDICION',
+          {
+            codigo: orig.colB_Codigo,
+            item: orig.colC_Item,
+            ubicacion: ubicacionFinal,
+            cantidad: balVal,
+          }
+        );
+
+        updatedMap.set(orig.rowNumber, {
+          ...orig,
+          colA_Validado: curveColA,
+          colE_Newsoft: almVal,
+          colG_Salida: salVal,
+          colN_Nave7: n7Val,
+          colF_Diferencia: difVal,
+          colH_Ubicacion: ubicacionFinal,
+          colI_Candado: canLockThisRow,
+          colL_Comentario: comentarioFinal,
+          isLocked: Boolean(curveColA && canLockThisRow),
+        });
+      }
+
+      const nextAll = allInventoryRef.current.map((it) => updatedMap.get(it.rowNumber) || it);
+      allInventoryRef.current = nextAll;
+      recomputeUbicacionesEstado(nextAll);
+
+      setItemsList((prev) => prev.map((it) => updatedMap.get(it.rowNumber) || it));
+      setSizeCurveRows((prev) =>
+        prev.map((r) => {
+          const upd = updatedMap.get(r.item.rowNumber);
+          return upd ? { ...r, item: upd } : r;
+        })
+      );
+
+      setIsUnlockedByPin(false);
+      setNotification({
+        type: 'success',
+        text: `¡${savedCount} tallas de ${sizeCurveBaseLabel} guardadas${curveColA ? ' y marcadas como Validadas' : ''} correctamente!`,
+      });
+    } catch (err: any) {
+      setNotification({
+        type: 'error',
+        text: `Se guardaron ${savedCount} tallas antes del error: ${err.message || String(err)}`,
+      });
+    } finally {
+      setSaving(false);
+      setSavingCurveProgress('');
+    }
+  };
 
   const handleCalcBtn = (val: string) => {
     if (val === 'C') {
@@ -1233,7 +1532,6 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
           itemsEnEsaUbi.length > 0 && itemsEnEsaUbi.every((it) => it.colA_Validado && it.colI_Candado);
 
         if (localidadCompletaCerrada) {
-          // Si todos los ítems de la localidad acaban de cerrarse, cerrar también la localidad automáticamente
           setUnlockedUbicaciones((prev) => prev.filter((u) => u !== ubiKey));
           setForceClosedUbicaciones((prev) => (prev.includes(ubiKey) ? prev : [...prev, ubiKey]));
           setSelectedUbicaciones((prev) => prev.filter((u) => u.trim().toUpperCase() !== ubiKey));
@@ -1294,6 +1592,39 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     () => ubicacionesList.filter((u) => isUbicacionLocked(u)).length,
     [ubicacionesList, isUbicacionLocked]
   );
+
+  // Totales calculados de la Curva de Sizes activa
+  const curveTotals = useMemo(() => {
+    let sumNs = 0;
+    let sumAlm = 0;
+    let sumBal = 0;
+    for (const r of sizeCurveRows) {
+      const ns = Number(r.item.colD_NetSuite) || 0;
+      const alm = Number(r.colE) || 0;
+      const sal = Number(r.colG) || 0;
+      const n7 = Number(r.colN) || 0;
+      sumNs += ns;
+      sumAlm += alm;
+      sumBal += (alm - sal) + n7;
+    }
+    return { sumNs, sumAlm, sumBal, sumDif: sumBal - sumNs };
+  }, [sizeCurveRows]);
+
+  const curveHasLockedRows = useMemo(
+    () => sizeCurveRows.some((r) => r.item.isLocked) && !isUnlockedByPin,
+    [sizeCurveRows, isUnlockedByPin]
+  );
+
+  // Detectar si el ítem individual seleccionado pertenece a una curva de sizes para poder volver a la curva
+  const activeItemCurveSiblingGroup = useMemo(() => {
+    if (!selectedItem || allInventoryRef.current.length === 0) return null;
+    const { base } = splitItemBaseAndSize(selectedItem.colC_Item);
+    if (!base) return null;
+    const siblings = allInventoryRef.current.filter(
+      (it) => splitItemBaseAndSize(it.colC_Item).base.toUpperCase() === base.toUpperCase()
+    );
+    return siblings.length >= 2 ? { base, items: siblings } : null;
+  }, [selectedItem]);
 
   return (
     <div className="p-3 sm:p-5 space-y-4 text-gray-200 max-w-[1700px] mx-auto">
@@ -1452,7 +1783,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     Ubicaciones ({ubicacionesList.length})
                     {totalCerradasCount > 0 && (
                       <span className="ml-1 text-[10px] font-mono text-rose-400">
-                        • {totalCerradasCount} cerradas
+                        - {totalCerradasCount} cerradas
                       </span>
                     )}
                   </button>
@@ -1535,7 +1866,6 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                           )}
                         </label>
 
-                        {/* Candado de localidad: obligatorio abrirlo antes de poder seleccionar una localidad cerrada */}
                         <button
                           type="button"
                           onClick={(e) => {
@@ -1575,17 +1905,17 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
             )}
           </div>
 
-          {/* Buscador Global Inteligente de Código / Ítem */}
+          {/* Buscador Global Inteligente de Código / Ítem / Estilo+Color */}
           <div className="sm:col-span-2">
             <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">
-              Escanear Pistola o Escribir Código / Ítem (Búsqueda Global)
+              Escanear Pistola o Escribir Código / Estilo+Color (ej. M2606553W-38 B/RB/W/B)
             </label>
             <div className="flex gap-2">
               <div className="relative flex-1">
                 <input
                   ref={searchInputRef}
                   type="text"
-                  placeholder="Escanea o escribe el código y presiona Enter..."
+                  placeholder="Escribe código o estilo+color para cargar todos sus sizes..."
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && ejecutarBusqueda()}
@@ -1610,11 +1940,13 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       {/* Grid: Lista Izquierda | Formulario Derecho */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         
-        {/* LADO IZQUIERDO: Artículos de las Ubicaciones Seleccionadas */}
+        {/* LADO IZQUIERDO: Artículos de las Ubicaciones Seleccionadas o Sizes Filtrados */}
         <div className="lg:col-span-5 bg-[#12161f] border border-white/10 rounded-2xl p-4 flex flex-col max-h-[750px]">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/10 mb-2">
             <span className="text-xs font-black uppercase text-white tracking-wider">
-              Artículos en Ubicación ({itemsList.length})
+              {sizeCurveRows.length > 0
+                ? `Sizes Encontrados (${itemsList.length})`
+                : `Artículos en Ubicación (${itemsList.length})`}
             </span>
 
             <div className="flex flex-wrap items-center gap-1.5">
@@ -1641,16 +1973,22 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
           <div className="overflow-y-auto space-y-2 flex-1 custom-scrollbar pr-1">
             {itemsList.length > 0 ? (
               itemsList.map((it) => {
-                const bal = ((Number(it.colE_Newsoft) || 0) - (Number(it.colG_Salida) || 0)) + (Number(it.colN_Nave7) || 0);
+                const draftMatch = sizeCurveRows.find((r) => r.item.rowNumber === it.rowNumber);
+                const effE = draftMatch ? Number(draftMatch.colE) || 0 : Number(it.colE_Newsoft) || 0;
+                const effG = draftMatch ? Number(draftMatch.colG) || 0 : Number(it.colG_Salida) || 0;
+                const effN = draftMatch ? Number(draftMatch.colN) || 0 : Number(it.colN_Nave7) || 0;
+                const bal = (effE - effG) + effN;
                 const dif = bal - (Number(it.colD_NetSuite) || 0);
                 const itemEnRevision = !it.colI_Candado && tieneMarcaRevision(it.colL_Comentario);
+                const isHighlighted =
+                  selectedItem?.rowNumber === it.rowNumber || Boolean(draftMatch);
 
                 return (
                   <div
                     key={it.rowNumber}
                     onClick={() => seleccionarItemParaEditar(it)}
                     className={`p-3 rounded-xl border transition-all cursor-pointer flex items-center justify-between ${
-                      selectedItem?.rowNumber === it.rowNumber
+                      isHighlighted
                         ? 'bg-amber-500/15 border-amber-400 shadow-[0_0_12px_rgba(245,158,11,0.25)]'
                         : itemEnRevision
                         ? 'bg-orange-500/5 border-orange-500/30 hover:border-orange-400/50'
@@ -1660,7 +1998,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     <div className="space-y-1 truncate pr-2">
                       <div className="flex items-center gap-2">
                         <span className="font-mono text-xs font-bold text-amber-400">{it.colB_Codigo}</span>
-                        {selectedUbicaciones.length > 1 && it.colH_Ubicacion && (
+                        {it.colH_Ubicacion && (
                           <span className="px-1.5 py-0.2 rounded bg-white/10 text-[10px] font-mono text-gray-300">
                             {it.colH_Ubicacion}
                           </span>
@@ -1670,8 +2008,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                       <div className="flex items-center gap-3 text-[11px] text-gray-400">
                         <span>NS: <strong className="text-white">{it.colD_NetSuite}</strong></span>
                         <span>Bal. Newsoft: <strong className="text-cyan-300">{bal}</strong></span>
-                        {(Number(it.colN_Nave7) || 0) > 0 && (
-                          <span>N7: <strong className="text-purple-400">+{it.colN_Nave7}</strong></span>
+                        {effN > 0 && (
+                          <span>N7: <strong className="text-purple-400">+{effN}</strong></span>
                         )}
                         <span>DIF: <strong className={dif === 0 ? 'text-emerald-400' : 'text-rose-400'}>{dif}</strong></span>
                       </div>
@@ -1703,15 +2041,266 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
               })
             ) : (
               <div className="text-center py-16 text-gray-500 text-xs">
-                Marca una o varias ubicaciones arriba o usa el escáner global para cargar los artículos.
+                Marca una o varias ubicaciones arriba o busca un estilo+color para cargar todos sus sizes.
               </div>
             )}
           </div>
         </div>
 
-        {/* LADO DERECHO: Formulario de Conteo con Botón X de Cierre, Calculadora y Mover a Pestaña 0 */}
+        {/* LADO DERECHO: Formulario por Curva de Sizes O Formulario Individual */}
         <div className="lg:col-span-7 relative">
-          {selectedItem ? (
+          {sizeCurveRows.length > 0 ? (
+            <div className="bg-[#12161f] border border-emerald-500/40 rounded-2xl p-4 shadow-xl space-y-4">
+              {/* Cabecera del Modo Edición por Curva de Sizes */}
+              <div className="flex items-center justify-between gap-2">
+                {curveHasLockedRows ? (
+                  <div className="flex-1 p-2.5 bg-rose-500/15 border border-rose-500/40 rounded-xl flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-rose-300 text-xs font-bold">
+                      <Lock className="w-4 h-4 shrink-0" />
+                      <span>Esta curva tiene tallas cerradas con candado.</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowPinModal(true)}
+                      className="px-3 py-1 bg-rose-500 text-white rounded-lg text-xs font-bold flex items-center gap-1 hover:bg-rose-600 transition-colors cursor-pointer"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>Desbloquear con PIN</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex-1 p-2.5 bg-emerald-500/10 border border-emerald-500/30 rounded-xl flex flex-wrap items-center justify-between gap-2 text-emerald-400 text-xs font-bold">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Unlock className="w-4 h-4" />
+                      <span>Modo Edición por Curva de Sizes ({sizeCurveRows.length} tallas)</span>
+                      <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-amber-300 font-mono text-[11px]">
+                        {sizeCurveBaseLabel}
+                      </span>
+                    </div>
+                    <span className="text-[10px] text-gray-400 font-normal">
+                      Clic en una fila izquierda para editar 1 talla individual
+                    </span>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleCerrarFormulario}
+                  title="Cerrar Formulario"
+                  className="p-2 text-gray-400 hover:text-white hover:bg-white/10 rounded-xl transition-colors cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Casillas globales para aplicar a todos los sizes al guardar */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-[#0d1017] rounded-xl border border-white/10">
+                <label className="flex items-center gap-2 text-xs font-bold text-white cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={curveHasLockedRows}
+                    checked={curveColA}
+                    onChange={(e) => setCurveColA(e.target.checked)}
+                    className="w-4 h-4 accent-[#00f2fe] rounded cursor-pointer"
+                  />
+                  <span>Col A: Marcar todos los Sizes como Validados</span>
+                </label>
+
+                <label className="flex items-center gap-2 text-xs font-bold text-white cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={curveHasLockedRows}
+                    checked={curveColI}
+                    onChange={(e) => setCurveColI(e.target.checked)}
+                    className="w-4 h-4 accent-amber-400 rounded cursor-pointer"
+                  />
+                  <span>Col I: Cerrar Candado en los Sizes que cuadren</span>
+                </label>
+              </div>
+
+              {/* Tabla de Sizes del Estilo + Color */}
+              <div className="bg-[#0d1017] border border-white/10 rounded-xl overflow-hidden">
+                <div className="overflow-x-auto max-h-[360px] custom-scrollbar">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-[#161b26] border-b border-white/10 text-[10px] font-black uppercase text-gray-400 sticky top-0 z-10">
+                        <th className="py-2.5 px-3">Size</th>
+                        <th className="py-2.5 px-2">Código</th>
+                        <th className="py-2.5 px-2 text-center text-indigo-400">NS (D)</th>
+                        <th className="py-2.5 px-2 text-center text-amber-400 w-24">Qty Almacén (E)</th>
+                        <th className="py-2.5 px-2 text-center text-rose-400 w-20">Salida (G)</th>
+                        <th className="py-2.5 px-2 text-center text-cyan-400">Newsoft</th>
+                        <th className="py-2.5 px-2 text-center text-[#00f2fe]">DIF (F)</th>
+                        <th className="py-2.5 px-2 text-center">Estado</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5">
+                      {sizeCurveRows.map((draft, idx) => {
+                        const it = draft.item;
+                        const ns = Number(it.colD_NetSuite) || 0;
+                        const alm = Number(draft.colE) || 0;
+                        const sal = Number(draft.colG) || 0;
+                        const n7 = Number(draft.colN) || 0;
+                        const bal = (alm - sal) + n7;
+                        const dif = bal - ns;
+                        const rowLocked = Boolean(it.isLocked && !isUnlockedByPin);
+
+                        return (
+                          <tr key={it.rowNumber} className="hover:bg-white/[0.03]">
+                            <td className="py-2 px-3 font-black font-mono text-amber-300 whitespace-nowrap">
+                              {draft.sizeLabel}
+                            </td>
+                            <td className="py-2 px-2 font-mono text-[11px] text-gray-300">
+                              {it.colB_Codigo}
+                            </td>
+                            <td className="py-2 px-2 text-center font-bold text-indigo-300">
+                              {ns}
+                            </td>
+                            <td className="py-1.5 px-2 text-center">
+                              <input
+                                type="number"
+                                disabled={rowLocked}
+                                value={draft.colE}
+                                tabIndex={idx + 1}
+                                onFocus={(e) => e.target.select()}
+                                onChange={(e) =>
+                                  handleUpdateSizeCurveQty(it.rowNumber, 'colE', e.target.value)
+                                }
+                                className="w-20 bg-[#12161f] border border-amber-500/40 focus:border-amber-400 rounded-lg py-1.5 px-2 text-center font-black text-white outline-none disabled:opacity-50"
+                              />
+                            </td>
+                            <td className="py-1.5 px-2 text-center">
+                              <input
+                                type="number"
+                                disabled={rowLocked}
+                                value={draft.colG}
+                                onFocus={(e) => e.target.select()}
+                                onChange={(e) =>
+                                  handleUpdateSizeCurveQty(it.rowNumber, 'colG', e.target.value)
+                                }
+                                className="w-16 bg-[#12161f] border border-rose-500/35 focus:border-rose-400 rounded-lg py-1.5 px-1.5 text-center font-bold text-white outline-none disabled:opacity-50"
+                              />
+                            </td>
+                            <td className="py-2 px-2 text-center font-black text-cyan-300">
+                              {bal}
+                            </td>
+                            <td className="py-2 px-2 text-center">
+                              <span
+                                className={`inline-block min-w-[34px] px-1.5 py-0.5 rounded font-black text-[11px] ${
+                                  dif === 0
+                                    ? 'bg-emerald-500/15 text-emerald-400'
+                                    : 'bg-rose-500/15 text-rose-400'
+                                }`}
+                              >
+                                {dif}
+                              </span>
+                            </td>
+                            <td className="py-2 px-2 text-center">
+                              {it.colI_Candado ? (
+                                <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-400">
+                                  <Lock className="w-3 h-3" /> Cerrado
+                                </span>
+                              ) : it.colA_Validado ? (
+                                <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-400">
+                                  <Check className="w-3 h-3" /> Validado
+                                </span>
+                              ) : (
+                                <span className="text-[10px] text-gray-500">Pendiente</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot>
+                      <tr className="bg-[#161b26] border-t border-white/15 font-black text-xs">
+                        <td colSpan={2} className="py-2.5 px-3 text-gray-300 uppercase text-[10px]">
+                          Totales Curva ({sizeCurveRows.length} sizes)
+                        </td>
+                        <td className="py-2.5 px-2 text-center text-indigo-300">
+                          {curveTotals.sumNs}
+                        </td>
+                        <td className="py-2.5 px-2 text-center text-amber-300">
+                          {curveTotals.sumAlm}
+                        </td>
+                        <td className="py-2.5 px-2 text-center text-gray-500">—</td>
+                        <td className="py-2.5 px-2 text-center text-cyan-300">
+                          {curveTotals.sumBal}
+                        </td>
+                        <td className="py-2.5 px-2 text-center">
+                          <span
+                            className={`px-2 py-0.5 rounded ${
+                              curveTotals.sumDif === 0
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : 'bg-rose-500/20 text-rose-300'
+                            }`}
+                          >
+                            {curveTotals.sumDif}
+                          </span>
+                        </td>
+                        <td />
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </div>
+
+              {/* Ubicación y Comentario general opcional para todos los sizes */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold text-gray-400 uppercase flex items-center gap-1">
+                    <MapPin className="w-3.5 h-3.5 text-amber-400" /> Col H: Ubicación (Curva)
+                  </label>
+                  <input
+                    type="text"
+                    disabled={curveHasLockedRows}
+                    value={curveUbicacion}
+                    onChange={(e) => setCurveUbicacion(e.target.value)}
+                    className="w-full bg-[#0d1017] border border-white/10 rounded-xl p-2 text-xs text-white font-mono uppercase disabled:opacity-50"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold text-gray-400 uppercase">
+                    Col L: Comentario general (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    disabled={curveHasLockedRows}
+                    value={curveComentario}
+                    onChange={(e) => setCurveComentario(e.target.value)}
+                    placeholder="Aplicar observación a todas las tallas..."
+                    className="w-full bg-[#0d1017] border border-white/10 rounded-xl p-2 text-xs text-white disabled:opacity-50"
+                  />
+                </div>
+              </div>
+
+              {/* Botonera Guardar Todos los Sizes */}
+              <div className="pt-3 flex flex-wrap justify-between items-center gap-2 border-t border-white/10">
+                <button
+                  type="button"
+                  onClick={handleCerrarFormulario}
+                  className="px-5 py-2.5 rounded-xl border border-white/10 text-xs font-bold text-gray-300 hover:text-white hover:bg-white/5 transition-all cursor-pointer"
+                >
+                  Cancelar
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleSaveSizeCurve}
+                  disabled={saving || curveHasLockedRows}
+                  className="px-7 py-2.5 rounded-xl bg-emerald-500 text-black font-black text-xs hover:bg-emerald-400 shadow-[0_0_20px_rgba(16,185,129,0.3)] transition-all cursor-pointer flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>
+                    {saving
+                      ? savingCurveProgress || 'Guardando todos los sizes...'
+                      : `Confirmar & Guardar Todos los Sizes (${sizeCurveRows.length})`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          ) : selectedItem ? (
             <div className="bg-[#12161f] border border-amber-500/30 rounded-2xl p-4 shadow-xl space-y-4">
               
               {/* Barra Superior con Estatus y Botón X de Cierre */}
@@ -1745,6 +2334,22 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     </div>
                     
                     <div className="flex items-center gap-2">
+                      {activeItemCurveSiblingGroup && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            abrirCurvaSizesParaEditar(
+                              activeItemCurveSiblingGroup.base,
+                              activeItemCurveSiblingGroup.items
+                            )
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-black border border-amber-400/40 text-xs font-black flex items-center gap-1 transition-colors cursor-pointer"
+                        >
+                          <Layers className="w-3.5 h-3.5" />
+                          <span>Ver Todos los Sizes ({activeItemCurveSiblingGroup.items.length})</span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => setShowCalculator(!showCalculator)}
@@ -2049,7 +2654,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
               <Layers className="w-12 h-12 mx-auto opacity-20" />
               <p className="text-sm font-bold text-gray-400">Ningún artículo en edición</p>
               <p className="text-xs text-gray-500">
-                Selecciona cualquier artículo del listado izquierdo para abrir el formulario de conteo.
+                Selecciona cualquier artículo del listado izquierdo o busca un estilo+color para cargar todos sus sizes.
               </p>
             </div>
           )}
