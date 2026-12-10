@@ -90,13 +90,16 @@ function extractLogicalCsvRecords(csvText: string): string[] {
   return records;
 }
 
-// Detecta si el encabezado del CSV pertenece inequívocamente a DATABASE DE CONTRATOS
+// Detecta si el encabezado del CSV pertenece exclusivamente a DATABASE DE CONTRATOS (no a PO_NS como rf.csv)
 function detectTargetSheetFromCsvHeader(firstLine: string): string | null {
   const upperHeader = (firstLine || '').toUpperCase();
+  if (upperHeader.includes('CODIGO_COMPANIA') || upperHeader.includes('DESCRIPCION_CLIENTE')) {
+    return null;
+  }
   if (
-    upperHeader.includes('CODIGO_CONTRATO') ||
     upperHeader.includes('FECHA_EMISION_CONTRATO') ||
-    upperHeader.includes('TOTAL_CANTIDAD_PEDIDA')
+    upperHeader.includes('ESTATUS_EMBARQUE') ||
+    upperHeader.includes('CONTRATO_INTERNO_EXTERNO')
   ) {
     return 'DATABASE DE CONTRATOS';
   }
@@ -287,16 +290,9 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
       setTotalDetectedRecords(records.length);
       setPreviewLines(records.slice(0, 6).map((l) => l.trim()));
 
+      // Solo muestra aviso informativo, NUNCA sobrescribe la pestaña que el usuario seleccionó
       const autoDetected = detectTargetSheetFromCsvHeader(records[0] || '');
       setDetectedSheetHint(autoDetected);
-      if (autoDetected) {
-        setTargetSheet((prev) => {
-          const match = sheetsList.find(
-            (s) => s.name.trim().toUpperCase() === autoDetected.toUpperCase()
-          );
-          return match ? match.name : autoDetected || prev;
-        });
-      }
     };
     reader.readAsArrayBuffer(file);
     e.target.value = '';
@@ -451,10 +447,9 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
             <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-400/50 text-amber-200 text-[11px] flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
               <span>
-                Las columnas de este CSV pertenecen a{' '}
-                <strong className="text-white">{detectedSheetHint}</strong>, pero tienes
-                seleccionada <strong className="text-amber-300">{targetSheet}</strong>. Verifica la
-                pestaña destino antes de subir.
+                Aviso: Este CSV parece ser de{' '}
+                <strong className="text-white">{detectedSheetHint}</strong>, pero subirá a{' '}
+                <strong className="text-amber-300">{targetSheet}</strong> tal como elegiste.
               </span>
             </div>
           )}
