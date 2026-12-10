@@ -102,7 +102,7 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
-// Extrae base (estilo + color) y talla de un ítem tipo "M2606553W-38 B/RB/W/B-10 1/2"
+// Extrae base (estilo + color) y talla de un ítem tipo "M2606553W-38 B/RB/W/B-10 1/2" o "M2606553W-51 RB/GY/W/W-10.5"
 function splitItemBaseAndSize(itemDesc: string): { base: string; size: string } {
   const clean = String(itemDesc || '').trim();
   const lastDash = clean.lastIndexOf('-');
@@ -110,7 +110,8 @@ function splitItemBaseAndSize(itemDesc: string): { base: string; size: string } 
     return { base: clean, size: '' };
   }
   const suffix = clean.slice(lastDash + 1).trim();
-  if (/^(\d+(\s+\d+\/\d+)?|[XY]?[SML]|2XL|3XL|4XL|OSFA|OS)$/i.test(suffix)) {
+  // Soporta enteros (8, 10), decimales (8.5, 10.5), fracciones (8 1/2, 10 1/2) y letras (XS, S, M, L, XL, 2XL, OSFA, etc.)
+  if (/^(\d+(\.\d+|\s+\d+\/\d+)?|[XY]?[SML]|2XL|3XL|4XL|OSFA|OS)$/i.test(suffix)) {
     return {
       base: clean.slice(0, lastDash).trim(),
       size: suffix,
@@ -119,7 +120,7 @@ function splitItemBaseAndSize(itemDesc: string): { base: string; size: string } 
   return { base: clean, size: '' };
 }
 
-// Valor numérico de talla para ordenar 8, 8 1/2, 9, 9 1/2, 10, 10 1/2 en orden natural
+// Valor numérico de talla para ordenar 8, 8.5 (o 8 1/2), 9, 9.5, 10, 10.5, 11 en orden natural
 function sizeSortWeight(sizeLabel: string): number {
   const s = String(sizeLabel || '').trim().toUpperCase();
   const fracMatch = s.match(/^(\d+)\s+(\d+)\/(\d+)$/);
@@ -287,6 +288,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   const [breakdownUbicacion, setBreakdownUbicacion] = useState<string>('');
   const [breakdownComentario, setBreakdownComentario] = useState<string>('');
   const [savingBreakdownProgress, setSavingBreakdownProgress] = useState<string>('');
+  const [breakdownHasPendingChanges, setBreakdownHasPendingChanges] = useState<boolean>(false);
 
   // Modal de selección de filtro para imprimir localidad(es)
   const [showPrintModal, setShowPrintModal] = useState(false);
@@ -413,6 +415,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setIsCreatingBreakdown(false);
     setSizeBreakdownRows([]);
     setSizeBreakdownBaseLabel('');
+    setBreakdownHasPendingChanges(false);
     setItemsList([]);
     setNotification({
       type: 'success',
@@ -713,15 +716,21 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       };
     });
 
+    const allAlreadyValidated =
+      sorted.length > 0 && sorted.every((it) => it.colA_Validado);
+    const allAlreadyLocked =
+      sorted.length > 0 && sorted.every((it) => it.colI_Candado);
+
     setSelectedItem(null);
     setIsCreatingBreakdown(false);
     setLastNotFoundQuery('');
     setSizeBreakdownBaseLabel(baseLabel);
     setSizeBreakdownRows(drafts);
-    setBreakdownColA(true);
-    setBreakdownColI(false);
+    setBreakdownColA(allAlreadyValidated);
+    setBreakdownColI(allAlreadyLocked);
     setBreakdownUbicacion(sorted[0]?.colH_Ubicacion || selectedUbicaciones[0] || '');
     setBreakdownComentario('');
+    setBreakdownHasPendingChanges(false);
     setIsUnlockedByPin(false);
   };
 
@@ -767,6 +776,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setBreakdownColI(false);
     setBreakdownUbicacion(defaultUbi);
     setBreakdownComentario('');
+    setBreakdownHasPendingChanges(true);
     setIsUnlockedByPin(false);
   };
 
@@ -800,16 +810,22 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       colN: 0,
     };
     setSizeBreakdownRows((prev) => [...prev, newRow]);
+    setBreakdownHasPendingChanges(true);
   };
 
   const handleEliminarFilaNuevaSize = (tempId: string) => {
-    setSizeBreakdownRows((prev) => prev.filter((r) => r.tempId !== tempId));
+    setSizeBreakdownRows((prev) => {
+      const next = prev.filter((r) => r.tempId !== tempId);
+      setBreakdownHasPendingChanges(next.some((r) => r.isNew));
+      return next;
+    });
   };
 
   const seleccionarItemParaEditar = (it: InventoryItem) => {
     setIsCreatingBreakdown(false);
     setSizeBreakdownRows([]);
     setSizeBreakdownBaseLabel('');
+    setBreakdownHasPendingChanges(false);
     setLastNotFoundQuery('');
     setSelectedItem(it);
     setColA(it.colA_Validado);
@@ -900,6 +916,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
           setIsCreatingBreakdown(false);
           setSizeBreakdownRows([]);
           setSizeBreakdownBaseLabel('');
+          setBreakdownHasPendingChanges(false);
           setLastNotFoundQuery(queryTerm.trim());
           setNotification({
             type: 'error',
@@ -957,6 +974,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         setIsCreatingBreakdown(false);
         setSizeBreakdownRows([]);
         setSizeBreakdownBaseLabel('');
+        setBreakdownHasPendingChanges(false);
         if (ubisNorm.length === 0) {
           setItemsList(base.slice(0, 200));
           return;
@@ -1067,6 +1085,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setSelectedItem(null);
     setSizeBreakdownRows([]);
     setSizeBreakdownBaseLabel('');
+    setBreakdownHasPendingChanges(false);
     ejecutarBusqueda('', nextList);
   };
 
@@ -1081,6 +1100,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setSelectedItem(null);
     setSizeBreakdownRows([]);
     setSizeBreakdownBaseLabel('');
+    setBreakdownHasPendingChanges(false);
     ejecutarBusqueda('', []);
   };
 
@@ -1089,6 +1109,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setIsCreatingBreakdown(false);
     setSizeBreakdownRows([]);
     setSizeBreakdownBaseLabel('');
+    setBreakdownHasPendingChanges(false);
     setIsUnlockedByPin(false);
     setNotification(null);
     setShowCalculator(false);
@@ -1352,12 +1373,30 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
   const isLocked = Boolean(selectedItem?.isLocked && !isUnlockedByPin);
 
-  // Actualizar campo de una talla en el modo Size Breakdown
+  // Detectar si el ítem individual tiene cambios pendientes sin guardar
+  const hasIndividualChanges = useMemo(() => {
+    if (!selectedItem) return false;
+    return (
+      colA !== selectedItem.colA_Validado ||
+      colB.trim() !== selectedItem.colB_Codigo.trim() ||
+      colC.trim() !== selectedItem.colC_Item.trim() ||
+      (Number(colD) || 0) !== (Number(selectedItem.colD_NetSuite) || 0) ||
+      (Number(colE) || 0) !== (Number(selectedItem.colE_Newsoft) || 0) ||
+      (Number(colG) || 0) !== (Number(selectedItem.colG_Salida) || 0) ||
+      (Number(colN) || 0) !== (Number(selectedItem.colN_Nave7) || 0) ||
+      colH.trim().toUpperCase() !== selectedItem.colH_Ubicacion.trim().toUpperCase() ||
+      colI !== selectedItem.colI_Candado ||
+      colL !== (selectedItem.colL_Comentario || '')
+    );
+  }, [selectedItem, colA, colB, colC, colD, colE, colG, colN, colH, colI, colL]);
+
+  // Actualizar campo de una talla en el modo Size Breakdown y marcar cambios pendientes
   const handleUpdateSizeBreakdownField = (
     rowKey: string | number,
     field: 'sizeLabel' | 'colB' | 'colD' | 'colE' | 'colG' | 'colN',
     value: string
   ) => {
+    setBreakdownHasPendingChanges(true);
     setSizeBreakdownRows((prev) =>
       prev.map((r) => {
         const key = r.isNew ? r.tempId : r.item.rowNumber;
@@ -1368,7 +1407,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
   // Guardar todas las tallas del Size Breakdown (existentes en 1 llamada atómica + nuevas con CREATE_ITEM)
   const handleSaveSizeBreakdown = async () => {
-    if (sizeBreakdownRows.length === 0 || saving) return;
+    if (sizeBreakdownRows.length === 0 || saving || !breakdownHasPendingChanges) return;
 
     const baseClean = sizeBreakdownBaseLabel.trim().toUpperCase();
     const ubicacionFinal = breakdownUbicacion.trim().toUpperCase() || '-';
@@ -1599,6 +1638,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       setIsCreatingBreakdown(false);
       setLastNotFoundQuery('');
       abrirSizeBreakdownParaEditar(baseClean, finalGroupItems);
+      setBreakdownHasPendingChanges(false);
       setIsUnlockedByPin(false);
 
       const totalSavedCount = updatedMap.size + createdItemsList.length;
@@ -1708,7 +1748,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   };
 
   const handleSave = async () => {
-    if (!selectedItem) return;
+    if (!selectedItem || !hasIndividualChanges) return;
 
     if (isLocked) {
       setNotification({ type: 'error', text: 'El registro está bloqueado. Requiere PIN de desbloqueo.' });
@@ -1771,11 +1811,14 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
           ...selectedItem,
           ...payload,
           colA_Validado: colA,
+          colB_Codigo: colB,
+          colC_Item: colC,
           colD_NetSuite: Number(colD) || 0,
           colE_Newsoft: Number(colE) || 0,
           colG_Salida: Number(colG) || 0,
           colN_Nave7: Number(colN) || 0,
           colF_Diferencia: diferenciaCalculada,
+          colH_Ubicacion: colH.trim().toUpperCase(),
           colI_Candado: colI,
           colL_Comentario: comentarioFinal,
           isLocked: willBeLocked
@@ -2424,7 +2467,10 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                   <input
                     type="text"
                     value={sizeBreakdownBaseLabel}
-                    onChange={(e) => setSizeBreakdownBaseLabel(e.target.value)}
+                    onChange={(e) => {
+                      setSizeBreakdownBaseLabel(e.target.value);
+                      setBreakdownHasPendingChanges(true);
+                    }}
                     placeholder="Ej. M2606553W-51 RB/GY/W/W"
                     className="w-full bg-[#0d1017] border border-[#00f2fe]/40 rounded-xl p-2 text-xs text-white font-mono uppercase outline-none focus:border-[#00f2fe]"
                   />
@@ -2438,7 +2484,10 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     type="checkbox"
                     disabled={breakdownAllRowsLocked}
                     checked={breakdownColA}
-                    onChange={(e) => setBreakdownColA(e.target.checked)}
+                    onChange={(e) => {
+                      setBreakdownColA(e.target.checked);
+                      setBreakdownHasPendingChanges(true);
+                    }}
                     className="w-4 h-4 accent-[#00f2fe] rounded cursor-pointer"
                   />
                   <span>Col A: Marcar todos los Sizes como Validados</span>
@@ -2450,7 +2499,10 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                       type="checkbox"
                       disabled={breakdownAllRowsLocked}
                       checked={breakdownColI}
-                      onChange={(e) => setBreakdownColI(e.target.checked)}
+                      onChange={(e) => {
+                        setBreakdownColI(e.target.checked);
+                        setBreakdownHasPendingChanges(true);
+                      }}
                       className="w-4 h-4 accent-amber-400 rounded cursor-pointer"
                     />
                     <span>Col I: Cerrar Candado en los Sizes que cuadren</span>
@@ -2656,7 +2708,10 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     list="pase-ubicaciones-datalist"
                     disabled={breakdownAllRowsLocked}
                     value={breakdownUbicacion}
-                    onChange={(e) => setBreakdownUbicacion(e.target.value)}
+                    onChange={(e) => {
+                      setBreakdownUbicacion(e.target.value);
+                      setBreakdownHasPendingChanges(true);
+                    }}
                     placeholder="Escribe ubicación (ej. H-1-7)..."
                     className="w-full bg-[#0d1017] border border-white/10 focus:border-amber-400 rounded-xl p-2 text-xs text-white font-mono uppercase outline-none disabled:opacity-50"
                   />
@@ -2675,7 +2730,10 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     type="text"
                     disabled={breakdownAllRowsLocked}
                     value={breakdownComentario}
-                    onChange={(e) => setBreakdownComentario(e.target.value)}
+                    onChange={(e) => {
+                      setBreakdownComentario(e.target.value);
+                      setBreakdownHasPendingChanges(true);
+                    }}
                     placeholder="Aplicar observación a todas las tallas..."
                     className="w-full bg-[#0d1017] border border-white/10 rounded-xl p-2 text-xs text-white disabled:opacity-50"
                   />
@@ -2695,13 +2753,15 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                 <button
                   type="button"
                   onClick={handleSaveSizeBreakdown}
-                  disabled={saving || breakdownAllRowsLocked}
+                  disabled={saving || breakdownAllRowsLocked || !breakdownHasPendingChanges}
                   className="px-7 py-2.5 rounded-xl bg-emerald-500 text-black font-black text-xs hover:bg-emerald-400 shadow-[0_0_20px_rgba(16,185,129,0.3)] transition-all cursor-pointer flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <Save className="w-4 h-4" />
                   <span>
                     {saving
                       ? savingBreakdownProgress || 'Guardando...'
+                      : !breakdownHasPendingChanges
+                      ? 'Sin cambios pendientes'
                       : isCreatingBreakdown
                       ? `Crear & Guardar Size Breakdown (${sizeBreakdownRows.length})`
                       : `Confirmar & Guardar Size Breakdown (${sizeBreakdownRows.length})`}
@@ -3060,11 +3120,17 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                   <button
                     type="button"
                     onClick={handleSave}
-                    disabled={saving || isLocked}
+                    disabled={saving || isLocked || !hasIndividualChanges}
                     className="px-7 py-2.5 rounded-xl bg-emerald-500 text-black font-black text-xs hover:bg-emerald-400 shadow-[0_0_20px_rgba(16,185,129,0.3)] transition-all cursor-pointer flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Save className="w-4 h-4" />
-                    <span>{saving ? 'Guardando en Sheets...' : 'Confirmar & Guardar Conteo'}</span>
+                    <span>
+                      {saving
+                        ? 'Guardando en Sheets...'
+                        : !hasIndividualChanges
+                        ? 'Sin cambios pendientes'
+                        : 'Confirmar & Guardar Conteo'}
+                    </span>
                   </button>
                 </div>
               </div>
