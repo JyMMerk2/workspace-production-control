@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Database,
   RefreshCw,
@@ -49,6 +49,9 @@ export const MasterDbView: React.FC = () => {
     text: string;
   } | null>(null);
 
+  const activeFetchAbortRef = useRef<AbortController | null>(null);
+  const fetchRequestSeqRef = useRef<number>(0);
+
   const fetchSheetsList = useCallback(async (preferredSheet?: string) => {
     setLoadingSheets(true);
     try {
@@ -77,6 +80,14 @@ export const MasterDbView: React.FC = () => {
   const fetchSheetRows = useCallback(
     async (sheetName: string, queryText = '') => {
       if (!sheetName) return;
+
+      if (activeFetchAbortRef.current) {
+        activeFetchAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      activeFetchAbortRef.current = controller;
+      const reqId = ++fetchRequestSeqRef.current;
+
       setLoadingData(true);
       try {
         const params = new URLSearchParams({
@@ -85,25 +96,32 @@ export const MasterDbView: React.FC = () => {
           query: queryText.trim(),
           limit: '1500',
         });
-        const res = await fetch(`${MASTER_DB_APPS_SCRIPT_URL}?${params.toString()}`);
-        if (res.ok) {
-          const data = await res.json();
-          if (data && data.success) {
-            setRows(Array.isArray(data.rows) ? data.rows : []);
-            setTotalRows(Number(data.totalRows) || 0);
-            setPage(1);
-            setLastSync(new Date().toLocaleTimeString());
-          } else if (data?.error) {
-            setNotification({ type: 'error', text: data.error });
-          }
+        const res = await fetch(`${MASTER_DB_APPS_SCRIPT_URL}?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        if (!res.ok || reqId !== fetchRequestSeqRef.current) return;
+
+        const data = await res.json();
+        if (reqId !== fetchRequestSeqRef.current) return;
+
+        if (data && data.success) {
+          setRows(Array.isArray(data.rows) ? data.rows : []);
+          setTotalRows(Number(data.totalRows) || 0);
+          setPage(1);
+          setLastSync(new Date().toLocaleTimeString());
+        } else if (data?.error) {
+          setNotification({ type: 'error', text: data.error });
         }
       } catch (err: any) {
+        if (err?.name === 'AbortError' || reqId !== fetchRequestSeqRef.current) return;
         setNotification({
           type: 'error',
           text: 'Error cargando pestaña maestra: ' + (err.message || String(err)),
         });
       } finally {
-        setLoadingData(false);
+        if (reqId === fetchRequestSeqRef.current) {
+          setLoadingData(false);
+        }
       }
     },
     []
@@ -111,6 +129,9 @@ export const MasterDbView: React.FC = () => {
 
   useEffect(() => {
     fetchSheetsList();
+    return () => {
+      activeFetchAbortRef.current?.abort();
+    };
   }, [fetchSheetsList]);
 
   useEffect(() => {
@@ -119,6 +140,14 @@ export const MasterDbView: React.FC = () => {
     }, 250);
     return () => clearTimeout(timer);
   }, [activeSheet, searchTerm, fetchSheetRows]);
+
+  const handleSelectSheetTab = (sheetName: string) => {
+    if (sheetName === activeSheet) return;
+    setRows([]);
+    setTotalRows(0);
+    setPage(1);
+    setActiveSheet(sheetName);
+  };
 
   const headerRow = useMemo(() => (rows.length > 0 ? rows[0] : []), [rows]);
   const dataRows = useMemo(() => (rows.length > 1 ? rows.slice(1) : []), [rows]);
@@ -215,7 +244,7 @@ export const MasterDbView: React.FC = () => {
               <button
                 key={sh.name}
                 type="button"
-                onClick={() => setActiveSheet(sh.name)}
+                onClick={() => handleSelectSheetTab(sh.name)}
                 className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer ${
                   isSel
                     ? 'bg-emerald-500 text-black shadow-[0_0_12px_rgba(16,185,129,0.3)]'
@@ -393,6 +422,8 @@ export const MasterDbView: React.FC = () => {
             localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY);
             localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY_M);
           } catch {}
+          setRows([]);
+          setTotalRows(0);
           setActiveSheet(uploadedSheet);
           fetchSheetsList(uploadedSheet);
           fetchSheetRows(uploadedSheet, searchTerm);
