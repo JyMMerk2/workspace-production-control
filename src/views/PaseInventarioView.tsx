@@ -19,7 +19,9 @@ import {
   AlertTriangle,
   Printer,
   UserCheck,
-  Archive
+  Archive,
+  Plus,
+  Trash2
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
 import { Nave6ActivityEvent } from './InventarioKpiUsuariosView';
@@ -41,8 +43,12 @@ interface InventoryItem {
 }
 
 interface SizeBreakdownDraftRow {
+  tempId?: string;
+  isNew?: boolean;
   item: InventoryItem;
   sizeLabel: string;
+  colB: string;
+  colD: number | string;
   colE: number | string;
   colG: number | string;
   colN: number | string;
@@ -104,7 +110,6 @@ function splitItemBaseAndSize(itemDesc: string): { base: string; size: string } 
     return { base: clean, size: '' };
   }
   const suffix = clean.slice(lastDash + 1).trim();
-  // Si el sufijo parece una talla (ej. 8, 8 1/2, 10, XL, 2XL, OSFA, YL, M, S, L)
   if (/^(\d+(\s+\d+\/\d+)?|[XY]?[SML]|2XL|3XL|4XL|OSFA|OS)$/i.test(suffix)) {
     return {
       base: clean.slice(0, lastDash).trim(),
@@ -271,8 +276,10 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   const [notification, setNotification] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [baseListaEnMemoria, setBaseListaEnMemoria] = useState(false);
   const [activePaseSessions, setActivePaseSessions] = useState<PaseActiveSession[]>([]);
+  const [lastNotFoundQuery, setLastNotFoundQuery] = useState<string>('');
 
-  // --- MODO EDICIÓN POR SIZE BREAKDOWN (ESTILO + COLOR SIN TALLA ESPECÍFICA) ---
+  // --- MODO EDICIÓN / CREACIÓN POR SIZE BREAKDOWN ---
+  const [isCreatingBreakdown, setIsCreatingBreakdown] = useState<boolean>(false);
   const [sizeBreakdownBaseLabel, setSizeBreakdownBaseLabel] = useState<string>('');
   const [sizeBreakdownRows, setSizeBreakdownRows] = useState<SizeBreakdownDraftRow[]>([]);
   const [breakdownColA, setBreakdownColA] = useState<boolean>(true);
@@ -403,6 +410,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setForceClosedUbicaciones(allKeys);
     setSelectedUbicaciones([]);
     setSelectedItem(null);
+    setIsCreatingBreakdown(false);
     setSizeBreakdownRows([]);
     setSizeBreakdownBaseLabel('');
     setItemsList([]);
@@ -635,7 +643,6 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         setBaseListaEnMemoria(true);
         recomputeUbicacionesEstado(parsedAll);
 
-        // Si hay ubicaciones seleccionadas y NO hay búsqueda activa de texto, mantener lista izquierda al día
         const ubisActivas = selectedUbicacionesRef.current.map((u) => u.trim().toLowerCase());
         if (ubisActivas.length > 0 && !searchTerm.trim() && !saving && !archivingZeroRows) {
           const setActivas = new Set(ubisActivas);
@@ -698,6 +705,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       return {
         item: it,
         sizeLabel: size || it.colC_Item,
+        colB: it.colB_Codigo,
+        colD: it.colD_NetSuite,
         colE: it.colE_Newsoft,
         colG: it.colG_Salida,
         colN: it.colN_Nave7,
@@ -705,18 +714,103 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     });
 
     setSelectedItem(null);
+    setIsCreatingBreakdown(false);
+    setLastNotFoundQuery('');
     setSizeBreakdownBaseLabel(baseLabel);
     setSizeBreakdownRows(drafts);
-    setBreakdownColA(true); // Por defecto marcado como Validado al guardar Size Breakdown
+    setBreakdownColA(true);
     setBreakdownColI(false);
-    setBreakdownUbicacion(sorted[0]?.colH_Ubicacion || '');
+    setBreakdownUbicacion(sorted[0]?.colH_Ubicacion || selectedUbicaciones[0] || '');
     setBreakdownComentario('');
     setIsUnlockedByPin(false);
   };
 
+  // Abre el formulario para crear un ítem o Size Breakdown desde cero cuando no existe en el sistema
+  const abrirCrearNuevoSizeBreakdown = (initialBaseText = '') => {
+    const cleanInput = (initialBaseText || searchTerm).trim().toUpperCase();
+    const { base, size } = splitItemBaseAndSize(cleanInput);
+    const defaultUbi =
+      selectedUbicaciones[0] || ubicacionInput.trim().toUpperCase() || '';
+
+    const newRow: SizeBreakdownDraftRow = {
+      tempId: `new_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      isNew: true,
+      item: {
+        rowNumber: -1,
+        colA_Validado: true,
+        colB_Codigo: '',
+        colC_Item: cleanInput,
+        colD_NetSuite: 0,
+        colE_Newsoft: 0,
+        colF_Diferencia: 0,
+        colG_Salida: 0,
+        colH_Ubicacion: defaultUbi,
+        colI_Candado: false,
+        colL_Comentario: '',
+        colN_Nave7: 0,
+        isLocked: false,
+      },
+      sizeLabel: size || '',
+      colB: '',
+      colD: 0,
+      colE: 0,
+      colG: 0,
+      colN: 0,
+    };
+
+    setNotification(null);
+    setSelectedItem(null);
+    setIsCreatingBreakdown(true);
+    setSizeBreakdownBaseLabel(base || cleanInput);
+    setSizeBreakdownRows([newRow]);
+    setBreakdownColA(true);
+    setBreakdownColI(false);
+    setBreakdownUbicacion(defaultUbi);
+    setBreakdownComentario('');
+    setIsUnlockedByPin(false);
+  };
+
+  // Añadir una fila nueva de Size (existente o en modo creación) con código editable
+  const handleAgregarFilaSize = () => {
+    const defaultUbi =
+      breakdownUbicacion.trim().toUpperCase() || selectedUbicaciones[0] || '';
+    const newRow: SizeBreakdownDraftRow = {
+      tempId: `new_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      isNew: true,
+      item: {
+        rowNumber: -1,
+        colA_Validado: breakdownColA,
+        colB_Codigo: '',
+        colC_Item: sizeBreakdownBaseLabel,
+        colD_NetSuite: 0,
+        colE_Newsoft: 0,
+        colF_Diferencia: 0,
+        colG_Salida: 0,
+        colH_Ubicacion: defaultUbi,
+        colI_Candado: false,
+        colL_Comentario: '',
+        colN_Nave7: 0,
+        isLocked: false,
+      },
+      sizeLabel: '',
+      colB: '',
+      colD: 0,
+      colE: 0,
+      colG: 0,
+      colN: 0,
+    };
+    setSizeBreakdownRows((prev) => [...prev, newRow]);
+  };
+
+  const handleEliminarFilaNuevaSize = (tempId: string) => {
+    setSizeBreakdownRows((prev) => prev.filter((r) => r.tempId !== tempId));
+  };
+
   const seleccionarItemParaEditar = (it: InventoryItem) => {
+    setIsCreatingBreakdown(false);
     setSizeBreakdownRows([]);
     setSizeBreakdownBaseLabel('');
+    setLastNotFoundQuery('');
     setSelectedItem(it);
     setColA(it.colA_Validado);
     setColB(it.colB_Codigo);
@@ -741,12 +835,10 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     }
     const qClean = busquedaRaw.trim();
     const { size: queryHasSize } = splitItemBaseAndSize(qClean);
-    // Si el usuario buscó explícitamente una talla (ej. "M2606553W-38 B/RB/W/B-10"), editar ese ítem individual
     if (queryHasSize) {
       return { isBreakdown: false, baseLabel: '', breakdownItems: [] };
     }
 
-    // Agrupar por base (estilo + color)
     const groups = new Map<string, { label: string; items: InventoryItem[] }>();
     for (const it of encontrados) {
       const { base } = splitItemBaseAndSize(it.colC_Item);
@@ -757,7 +849,6 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       groups.get(key)!.items.push(it);
     }
 
-    // Buscar si un grupo coincide exactamente con lo buscado o es el único grupo con >= 2 tallas
     const exactGroup = groups.get(qClean.toUpperCase());
     if (exactGroup && exactGroup.items.length >= 2) {
       return { isBreakdown: true, baseLabel: exactGroup.label, breakdownItems: exactGroup.items };
@@ -780,6 +871,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   ) => {
     setNotification(null);
     setIsUnlockedByPin(false);
+    setLastNotFoundQuery('');
 
     const busqueda = queryTerm.trim().toLowerCase();
     const ubisNorm = ubisList.map((u) => u.trim().toLowerCase()).filter(Boolean);
@@ -805,13 +897,17 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         if (encontrados.length === 0) {
           setItemsList([]);
           setSelectedItem(null);
+          setIsCreatingBreakdown(false);
           setSizeBreakdownRows([]);
           setSizeBreakdownBaseLabel('');
-          setNotification({ type: 'error', text: 'No se encontraron artículos con ese criterio.' });
+          setLastNotFoundQuery(queryTerm.trim());
+          setNotification({
+            type: 'error',
+            text: `No se encontraron artículos con "${queryTerm.trim()}". Puedes crearlo ahora mismo con su código y ubicación.`,
+          });
           return;
         }
 
-        // Ordenar resultados por talla si comparten estilo+color
         const ordenados = [...encontrados].sort((a, b) => {
           const sa = splitItemBaseAndSize(a.colC_Item).size;
           const sb = splitItemBaseAndSize(b.colC_Item).size;
@@ -834,7 +930,6 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
             setSelectedUbicaciones(ubisUnicas);
             setUbicacionInput('');
           }
-          // Mostrar en el listado izquierdo los sizes de ese estilo+color
           setItemsList(breakdownCheck.breakdownItems);
           abrirSizeBreakdownParaEditar(breakdownCheck.baseLabel, breakdownCheck.breakdownItems);
           return;
@@ -859,7 +954,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         seleccionarItemParaEditar(primerItem);
         return;
       } else {
-        // Filtro por una o varias ubicaciones marcadas con casilla
+        setIsCreatingBreakdown(false);
         setSizeBreakdownRows([]);
         setSizeBreakdownBaseLabel('');
         if (ubisNorm.length === 0) {
@@ -938,6 +1033,9 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         }
       } else {
         setItemsList([]);
+        if (tieneTerminoArticulo) {
+          setLastNotFoundQuery(queryTerm.trim());
+        }
         setNotification({ type: 'error', text: data?.error || 'No se encontraron artículos con ese criterio.' });
       }
     } catch (err: any) {
@@ -963,6 +1061,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       : [...selectedUbicaciones, ubi];
 
     setSearchTerm('');
+    setLastNotFoundQuery('');
+    setIsCreatingBreakdown(false);
     setSelectedUbicaciones(nextList);
     setSelectedItem(null);
     setSizeBreakdownRows([]);
@@ -973,6 +1073,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   // Limpiar todas las ubicaciones seleccionadas o mostrar todas
   const handleClearUbicaciones = () => {
     setSearchTerm('');
+    setLastNotFoundQuery('');
+    setIsCreatingBreakdown(false);
     setSelectedUbicaciones([]);
     setUbicacionInput('');
     setShowUbiDropdown(false);
@@ -984,6 +1086,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
   const handleCerrarFormulario = () => {
     setSelectedItem(null);
+    setIsCreatingBreakdown(false);
     setSizeBreakdownRows([]);
     setSizeBreakdownBaseLabel('');
     setIsUnlockedByPin(false);
@@ -1249,62 +1352,97 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
   const isLocked = Boolean(selectedItem?.isLocked && !isUnlockedByPin);
 
-  // Actualizar cantidad de una talla en el modo Size Breakdown
-  const handleUpdateSizeBreakdownQty = (
-    rowNumber: number,
-    field: 'colE' | 'colG' | 'colN',
+  // Actualizar campo de una talla en el modo Size Breakdown
+  const handleUpdateSizeBreakdownField = (
+    rowKey: string | number,
+    field: 'sizeLabel' | 'colB' | 'colD' | 'colE' | 'colG' | 'colN',
     value: string
   ) => {
     setSizeBreakdownRows((prev) =>
-      prev.map((r) => (r.item.rowNumber === rowNumber ? { ...r, [field]: value } : r))
+      prev.map((r) => {
+        const key = r.isNew ? r.tempId : r.item.rowNumber;
+        return key === rowKey ? { ...r, [field]: value } : r;
+      })
     );
   };
 
-  // Guardar todas las tallas del Size Breakdown en 1 sola llamada atómica
+  // Guardar todas las tallas del Size Breakdown (existentes en 1 llamada atómica + nuevas con CREATE_ITEM)
   const handleSaveSizeBreakdown = async () => {
     if (sizeBreakdownRows.length === 0 || saving) return;
 
-    const hasLockedRows = sizeBreakdownRows.some((r) => r.item.isLocked) && !isUnlockedByPin;
-    if (hasLockedRows) {
+    const baseClean = sizeBreakdownBaseLabel.trim().toUpperCase();
+    const ubicacionFinal = breakdownUbicacion.trim().toUpperCase() || '-';
+
+    if (!baseClean) {
       setNotification({
         type: 'error',
-        text: 'Hay tallas bloqueadas con candado en este Size Breakdown. Desbloquea con PIN primero.',
+        text: 'Debes escribir el Estilo + Color / Nombre del Ítem.',
       });
       return;
     }
 
+    const newRows = sizeBreakdownRows.filter((r) => r.isNew);
+    const existingEditableRows = sizeBreakdownRows.filter(
+      (r) => !r.isNew && (!r.item.isLocked || isUnlockedByPin)
+    );
+
+    if (newRows.length === 0 && existingEditableRows.length === 0) {
+      setNotification({
+        type: 'error',
+        text: 'Todas las tallas de este Size Breakdown están cerradas con candado. Desbloquea con PIN para editarlas o agrega una talla nueva.',
+      });
+      return;
+    }
+
+    // Validar que las filas nuevas tengan Código Componente (Col B)
+    for (let i = 0; i < newRows.length; i++) {
+      const nr = newRows[i];
+      if (!String(nr.colB || '').trim()) {
+        setNotification({
+          type: 'error',
+          text: `Falta el Código Componente (Col B) en la fila nueva${nr.sizeLabel ? ` (Size ${nr.sizeLabel})` : ''}.`,
+        });
+        return;
+      }
+    }
+
     setSaving(true);
     setNotification(null);
-    setSavingBreakdownProgress(`Guardando ${sizeBreakdownRows.length} tallas en 1 sola llamada...`);
+    setSavingBreakdownProgress(
+      newRows.length > 0 && existingEditableRows.length === 0
+        ? `Creando ${newRows.length} artículo(s) nuevo(s)...`
+        : `Guardando Size Breakdown (${existingEditableRows.length + newRows.length} tallas)...`
+    );
 
     const updatedMap = new Map<number, InventoryItem>();
+    const createdItemsList: InventoryItem[] = [];
     const batchPayloads: Record<string, any>[] = [];
 
-    for (let i = 0; i < sizeBreakdownRows.length; i++) {
-      const draft = sizeBreakdownRows[i];
+    for (let i = 0; i < existingEditableRows.length; i++) {
+      const draft = existingEditableRows[i];
       const orig = draft.item;
 
-      const nsVal = Number(orig.colD_NetSuite) || 0;
+      const nsVal = Number(draft.colD) || 0;
       const almVal = Number(draft.colE) || 0;
       const salVal = Number(draft.colG) || 0;
       const n7Val = Number(draft.colN) || 0;
       const balVal = (almVal - salVal) + n7Val;
       const difVal = balVal - nsVal;
       const canLockThisRow = Boolean(breakdownColI && balVal === nsVal);
-      const ubicacionFinal = breakdownUbicacion.trim() || orig.colH_Ubicacion;
+      const codeFinal = String(draft.colB || orig.colB_Codigo).trim();
       const baseComent = breakdownComentario.trim() ? breakdownComentario.trim() : orig.colL_Comentario;
       const comentarioFinal = canLockThisRow ? limpiarEtiquetaRevision(baseComent) : baseComent;
 
       batchPayloads.push({
         rowNumber: orig.rowNumber,
-        codigo: orig.colB_Codigo,
+        codigo: codeFinal,
         colA: breakdownColA,
-        colB: orig.colB_Codigo,
+        colB: codeFinal,
         colC: orig.colC_Item,
         colD: nsVal,
         colE: almVal,
         colG: salVal,
-        colH: ubicacionFinal,
+        colH: ubicacionFinal !== '-' ? ubicacionFinal : orig.colH_Ubicacion,
         colI: canLockThisRow,
         ...(canLockThisRow ? { colO: true, usuario: activeUserLabel } : {}),
         colL: comentarioFinal,
@@ -1314,11 +1452,13 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       updatedMap.set(orig.rowNumber, {
         ...orig,
         colA_Validado: breakdownColA,
+        colB_Codigo: codeFinal,
+        colD_NetSuite: nsVal,
         colE_Newsoft: almVal,
         colG_Salida: salVal,
         colN_Nave7: n7Val,
         colF_Diferencia: difVal,
-        colH_Ubicacion: ubicacionFinal,
+        colH_Ubicacion: ubicacionFinal !== '-' ? ubicacionFinal : orig.colH_Ubicacion,
         colI_Candado: canLockThisRow,
         colL_Comentario: comentarioFinal,
         isLocked: Boolean(breakdownColA && canLockThisRow),
@@ -1326,62 +1466,145 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     }
 
     try {
-      // 1 sola llamada atómica al servidor
-      const batchRes = await postGAS({
-        action: 'BATCH_UPDATE_ITEMS',
-        payload: {
-          forceUnlock: isUnlockedByPin,
-          items: batchPayloads,
-        },
+      // 1. Guardar las filas existentes en 1 sola llamada atómica
+      if (batchPayloads.length > 0) {
+        const batchRes = await postGAS({
+          action: 'BATCH_UPDATE_ITEMS',
+          payload: {
+            forceUnlock: isUnlockedByPin,
+            items: batchPayloads,
+          },
+        });
+
+        if (batchRes && batchRes.error === 'Acción desconocida') {
+          for (let i = 0; i < batchPayloads.length; i++) {
+            const itemPayload = { ...batchPayloads[i], forceUnlock: isUnlockedByPin };
+            const singleRes = await postGAS({
+              action: 'UPDATE_ITEM',
+              payload: itemPayload,
+            });
+            if (!singleRes || !singleRes.success) {
+              throw new Error(
+                singleRes?.error || `Error guardando la talla ${existingEditableRows[i].sizeLabel}.`
+              );
+            }
+          }
+        } else if (!batchRes || !batchRes.success) {
+          throw new Error(batchRes?.error || 'No se pudo guardar el Size Breakdown.');
+        }
+
+        for (const upd of updatedMap.values()) {
+          const balVal = (upd.colE_Newsoft - upd.colG_Salida) + upd.colN_Nave7;
+          recordOperatorActivity(
+            upd.colI_Candado ? 'CERRADO' : upd.colA_Validado ? 'VALIDADO' : 'EDICION',
+            {
+              codigo: upd.colB_Codigo,
+              item: upd.colC_Item,
+              ubicacion: upd.colH_Ubicacion,
+              cantidad: balVal,
+            }
+          );
+        }
+      }
+
+      // 2. Crear las filas nuevas con CREATE_ITEM (anti-duplicados)
+      for (let j = 0; j < newRows.length; j++) {
+        const nr = newRows[j];
+        const sizeClean = String(nr.sizeLabel || '').trim().toUpperCase();
+        const codeClean = String(nr.colB || '').trim();
+        const fullItemDesc = sizeClean ? `${baseClean}-${sizeClean}` : baseClean;
+        const nsVal = Number(nr.colD) || 0;
+        const almVal = Number(nr.colE) || 0;
+        const salVal = Number(nr.colG) || 0;
+        const n7Val = Number(nr.colN) || 0;
+        const balVal = (almVal - salVal) + n7Val;
+        const difVal = balVal - nsVal;
+
+        setSavingBreakdownProgress(
+          `Creando talla nueva ${j + 1}/${newRows.length} (${sizeClean || fullItemDesc})...`
+        );
+
+        const createRes = await postGAS({
+          action: 'CREATE_ITEM',
+          payload: {
+            codigo: codeClean,
+            item: fullItemDesc,
+            ns: nsVal,
+            almacen: almVal,
+            salida: salVal,
+            nave7: n7Val,
+            ubicacion: ubicacionFinal,
+            comentario: breakdownComentario.trim(),
+            validado: breakdownColA,
+          },
+        });
+
+        if (!createRes || !createRes.success) {
+          throw new Error(
+            createRes?.error || `No se pudo crear el ítem "${codeClean} - ${fullItemDesc}".`
+          );
+        }
+
+        const newInventoryItem: InventoryItem = {
+          rowNumber: Number(createRes.rowNumber) || allInventoryRef.current.length + 4,
+          colA_Validado: breakdownColA,
+          colB_Codigo: codeClean,
+          colC_Item: fullItemDesc,
+          colD_NetSuite: nsVal,
+          colE_Newsoft: almVal,
+          colF_Diferencia: difVal,
+          colG_Salida: salVal,
+          colH_Ubicacion: ubicacionFinal,
+          colI_Candado: false,
+          colL_Comentario: breakdownComentario.trim(),
+          colN_Nave7: n7Val,
+          isLocked: false,
+        };
+
+        createdItemsList.push(newInventoryItem);
+
+        recordOperatorActivity('CREACION', {
+          codigo: codeClean,
+          item: fullItemDesc,
+          ubicacion: ubicacionFinal,
+          cantidad: balVal,
+        });
+      }
+
+      // Actualizar caché en memoria y listas en pantalla
+      const mergedAll = [
+        ...allInventoryRef.current.map((it) => updatedMap.get(it.rowNumber) || it),
+        ...createdItemsList,
+      ];
+      allInventoryRef.current = mergedAll;
+      recomputeUbicacionesEstado(mergedAll);
+
+      const finalGroupItems = [
+        ...sizeBreakdownRows
+          .filter((r) => !r.isNew)
+          .map((r) => updatedMap.get(r.item.rowNumber) || r.item),
+        ...createdItemsList,
+      ].sort((a, b) => {
+        const sa = splitItemBaseAndSize(a.colC_Item).size;
+        const sb = splitItemBaseAndSize(b.colC_Item).size;
+        const diff = sizeSortWeight(sa) - sizeSortWeight(sb);
+        if (diff !== 0) return diff;
+        return a.colC_Item.localeCompare(b.colC_Item);
       });
 
-      // Respaldo automático si aún no se ha publicado la versión con BATCH_UPDATE_ITEMS
-      if (batchRes && batchRes.error === 'Acción desconocida') {
-        for (let i = 0; i < batchPayloads.length; i++) {
-          const itemPayload = { ...batchPayloads[i], forceUnlock: isUnlockedByPin };
-          const singleRes = await postGAS({
-            action: 'UPDATE_ITEM',
-            payload: itemPayload,
-          });
-          if (!singleRes || !singleRes.success) {
-            throw new Error(
-              singleRes?.error || `Error guardando la talla ${sizeBreakdownRows[i].sizeLabel}.`
-            );
-          }
-        }
-      } else if (!batchRes || !batchRes.success) {
-        throw new Error(batchRes?.error || 'No se pudo guardar el Size Breakdown.');
+      if (ubicacionFinal && ubicacionFinal !== '-') {
+        setSelectedUbicaciones([ubicacionFinal]);
       }
-
-      for (const upd of updatedMap.values()) {
-        const balVal = (upd.colE_Newsoft - upd.colG_Salida) + upd.colN_Nave7;
-        recordOperatorActivity(
-          upd.colI_Candado ? 'CERRADO' : upd.colA_Validado ? 'VALIDADO' : 'EDICION',
-          {
-            codigo: upd.colB_Codigo,
-            item: upd.colC_Item,
-            ubicacion: upd.colH_Ubicacion,
-            cantidad: balVal,
-          }
-        );
-      }
-
-      const nextAll = allInventoryRef.current.map((it) => updatedMap.get(it.rowNumber) || it);
-      allInventoryRef.current = nextAll;
-      recomputeUbicacionesEstado(nextAll);
-
-      setItemsList((prev) => prev.map((it) => updatedMap.get(it.rowNumber) || it));
-      setSizeBreakdownRows((prev) =>
-        prev.map((r) => {
-          const upd = updatedMap.get(r.item.rowNumber);
-          return upd ? { ...r, item: upd } : r;
-        })
-      );
-
+      setItemsList(finalGroupItems);
+      setIsCreatingBreakdown(false);
+      setLastNotFoundQuery('');
+      abrirSizeBreakdownParaEditar(baseClean, finalGroupItems);
       setIsUnlockedByPin(false);
+
+      const totalSavedCount = updatedMap.size + createdItemsList.length;
       setNotification({
         type: 'success',
-        text: `¡${updatedMap.size} tallas de Size Breakdown (${sizeBreakdownBaseLabel}) guardadas${breakdownColA ? ' y marcadas como Validadas' : ''} en una sola operación!`,
+        text: `¡${totalSavedCount} talla(s) de Size Breakdown (${baseClean}) guardadas${createdItemsList.length > 0 ? ` (${createdItemsList.length} nueva(s) creada(s))` : ''} correctamente!`,
       });
     } catch (err: any) {
       setNotification({
@@ -1638,7 +1861,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     let sumAlm = 0;
     let sumBal = 0;
     for (const r of sizeBreakdownRows) {
-      const ns = Number(r.item.colD_NetSuite) || 0;
+      const ns = Number(r.colD) || 0;
       const alm = Number(r.colE) || 0;
       const sal = Number(r.colG) || 0;
       const n7 = Number(r.colN) || 0;
@@ -1649,8 +1872,16 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     return { sumNs, sumAlm, sumBal, sumDif: sumBal - sumNs };
   }, [sizeBreakdownRows]);
 
-  const breakdownHasLockedRows = useMemo(
-    () => sizeBreakdownRows.some((r) => r.item.isLocked) && !isUnlockedByPin,
+  const breakdownHasSomeLockedRows = useMemo(
+    () => sizeBreakdownRows.some((r) => !r.isNew && r.item.isLocked) && !isUnlockedByPin,
+    [sizeBreakdownRows, isUnlockedByPin]
+  );
+
+  const breakdownAllRowsLocked = useMemo(
+    () =>
+      sizeBreakdownRows.length > 0 &&
+      sizeBreakdownRows.every((r) => !r.isNew && r.item.isLocked) &&
+      !isUnlockedByPin,
     [sizeBreakdownRows, isUnlockedByPin]
   );
 
@@ -1703,15 +1934,28 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         </div>
       </div>
 
-      {/* Notificaciones */}
+      {/* Notificaciones + Botón directo para Crear si la búsqueda no arrojó resultados */}
       {notification && (
-        <div className={`p-3 rounded-xl text-xs flex items-center gap-2 ${
+        <div className={`p-3 rounded-xl text-xs flex flex-wrap items-center justify-between gap-2 ${
           notification.type === 'success' 
             ? 'bg-emerald-500/15 border border-emerald-500/40 text-emerald-300' 
             : 'bg-rose-500/15 border border-rose-500/40 text-rose-300'
         }`}>
-          {notification.type === 'success' ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
-          <span>{notification.text}</span>
+          <div className="flex items-center gap-2">
+            {notification.type === 'success' ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
+            <span>{notification.text}</span>
+          </div>
+
+          {lastNotFoundQuery && (
+            <button
+              type="button"
+              onClick={() => abrirCrearNuevoSizeBreakdown(lastNotFoundQuery)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-black font-black text-xs cursor-pointer transition-colors shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Crear "{lastNotFoundQuery}"</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -1822,7 +2066,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     Ubicaciones ({ubicacionesList.length})
                     {totalCerradasCount > 0 && (
                       <span className="ml-1 text-[10px] font-mono text-rose-400">
-- {totalCerradasCount} cerradas
+                        - {totalCerradasCount} cerradas
                       </span>
                     )}
                   </button>
@@ -1983,7 +2227,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         <div className="lg:col-span-5 bg-[#12161f] border border-white/10 rounded-2xl p-4 flex flex-col max-h-[750px]">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/10 mb-2">
             <span className="text-xs font-black uppercase text-white tracking-wider">
-              {sizeBreakdownRows.length > 0
+              {sizeBreakdownRows.length > 0 && !isCreatingBreakdown
                 ? `Size Breakdown (${itemsList.length})`
                 : `Artículos en Ubicación (${itemsList.length})`}
             </span>
@@ -2012,7 +2256,9 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
           <div className="overflow-y-auto space-y-2 flex-1 custom-scrollbar pr-1">
             {itemsList.length > 0 ? (
               itemsList.map((it) => {
-                const draftMatch = sizeBreakdownRows.find((r) => r.item.rowNumber === it.rowNumber);
+                const draftMatch = sizeBreakdownRows.find(
+                  (r) => !r.isNew && r.item.rowNumber === it.rowNumber
+                );
                 const effE = draftMatch ? Number(draftMatch.colE) || 0 : Number(it.colE_Newsoft) || 0;
                 const effG = draftMatch ? Number(draftMatch.colG) || 0 : Number(it.colG_Salida) || 0;
                 const effN = draftMatch ? Number(draftMatch.colN) || 0 : Number(it.colN_Nave7) || 0;
@@ -2079,24 +2325,34 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                 );
               })
             ) : (
-              <div className="text-center py-16 text-gray-500 text-xs">
-                Marca una o varias ubicaciones arriba o busca un estilo+color para cargar su Size Breakdown.
+              <div className="text-center py-16 text-gray-500 text-xs space-y-3">
+                <p>Marca una o varias ubicaciones arriba o busca un estilo+color para cargar su Size Breakdown.</p>
+                {lastNotFoundQuery && (
+                  <button
+                    type="button"
+                    onClick={() => abrirCrearNuevoSizeBreakdown(lastNotFoundQuery)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#00f2fe]/15 hover:bg-[#00f2fe] text-[#00f2fe] hover:text-black border border-[#00f2fe]/40 font-black text-xs transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Crear Nuevo Artículo / Size Breakdown</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
         </div>
 
-        {/* LADO DERECHO: Formulario por Size Breakdown O Formulario Individual */}
+        {/* LADO DERECHO: Formulario por Size Breakdown (Edición o Creación) O Formulario Individual */}
         <div className="lg:col-span-7 relative">
           {sizeBreakdownRows.length > 0 ? (
             <div className="bg-[#12161f] border border-emerald-500/40 rounded-2xl p-4 shadow-xl space-y-4">
-              {/* Cabecera del Modo Edición por Size Breakdown */}
+              {/* Cabecera del Modo Edición / Creación por Size Breakdown */}
               <div className="flex items-center justify-between gap-2">
-                {breakdownHasLockedRows ? (
+                {breakdownAllRowsLocked ? (
                   <div className="flex-1 p-2.5 bg-rose-500/15 border border-rose-500/40 rounded-xl flex items-center justify-between">
                     <div className="flex items-center gap-2 text-rose-300 text-xs font-bold">
                       <Lock className="w-4 h-4 shrink-0" />
-                      <span>Este Size Breakdown tiene tallas cerradas con candado.</span>
+                      <span>Todas las tallas de este Size Breakdown están cerradas con candado.</span>
                     </div>
                     <button
                       type="button"
@@ -2110,15 +2366,42 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                 ) : (
                   <div className="flex-1 p-2.5 bg-emerald-500/10 border border-emerald-500/30 rounded-xl flex flex-wrap items-center justify-between gap-2 text-emerald-400 text-xs font-bold">
                     <div className="flex flex-wrap items-center gap-2">
-                      <Unlock className="w-4 h-4" />
-                      <span>Modo Edición • Size Breakdown ({sizeBreakdownRows.length} tallas)</span>
-                      <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-amber-300 font-mono text-[11px]">
-                        {sizeBreakdownBaseLabel}
+                      {isCreatingBreakdown ? (
+                        <Plus className="w-4 h-4 text-[#00f2fe]" />
+                      ) : (
+                        <Unlock className="w-4 h-4" />
+                      )}
+                      <span>
+                        {isCreatingBreakdown
+                          ? `Crear Nuevo • Size Breakdown (${sizeBreakdownRows.length})`
+                          : `Modo Edición • Size Breakdown (${sizeBreakdownRows.length} tallas)`}
                       </span>
+                      {!isCreatingBreakdown && (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-amber-300 font-mono text-[11px]">
+                          {sizeBreakdownBaseLabel}
+                        </span>
+                      )}
+                      {breakdownHasSomeLockedRows && (
+                        <button
+                          type="button"
+                          onClick={() => setShowPinModal(true)}
+                          title="Hay tallas cerradas con candado en esta lista. Haz clic para desbloquearlas con PIN."
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/20 hover:bg-rose-500 text-rose-300 hover:text-white border border-rose-500/40 text-[10px] font-black cursor-pointer transition-colors"
+                        >
+                          <Lock className="w-3 h-3" />
+                          <span>Desbloquear cerradas</span>
+                        </button>
+                      )}
                     </div>
-                    <span className="text-[10px] text-gray-400 font-normal">
-                      Clic en una fila izquierda para editar 1 talla individual
-                    </span>
+
+                    <button
+                      type="button"
+                      onClick={handleAgregarFilaSize}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#00f2fe]/15 hover:bg-[#00f2fe] text-[#00f2fe] hover:text-black border border-[#00f2fe]/40 text-[11px] font-black transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Agregar Size</span>
+                    </button>
                   </div>
                 )}
 
@@ -2132,12 +2415,28 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                 </button>
               </div>
 
+              {/* Si estamos creando un artículo/Size Breakdown nuevo, permitir editar el Estilo+Color base */}
+              {isCreatingBreakdown && (
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold text-[#00f2fe] uppercase">
+                    Estilo + Color / Nombre Base del Ítem (se le añadirá "-SIZE" si indicas talla)
+                  </label>
+                  <input
+                    type="text"
+                    value={sizeBreakdownBaseLabel}
+                    onChange={(e) => setSizeBreakdownBaseLabel(e.target.value)}
+                    placeholder="Ej. M2606553W-51 RB/GY/W/W"
+                    className="w-full bg-[#0d1017] border border-[#00f2fe]/40 rounded-xl p-2 text-xs text-white font-mono uppercase outline-none focus:border-[#00f2fe]"
+                  />
+                </div>
+              )}
+
               {/* Casillas globales para aplicar a todos los sizes al guardar */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-[#0d1017] rounded-xl border border-white/10">
                 <label className="flex items-center gap-2 text-xs font-bold text-white cursor-pointer">
                   <input
                     type="checkbox"
-                    disabled={breakdownHasLockedRows}
+                    disabled={breakdownAllRowsLocked}
                     checked={breakdownColA}
                     onChange={(e) => setBreakdownColA(e.target.checked)}
                     className="w-4 h-4 accent-[#00f2fe] rounded cursor-pointer"
@@ -2145,16 +2444,18 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                   <span>Col A: Marcar todos los Sizes como Validados</span>
                 </label>
 
-                <label className="flex items-center gap-2 text-xs font-bold text-white cursor-pointer">
-                  <input
-                    type="checkbox"
-                    disabled={breakdownHasLockedRows}
-                    checked={breakdownColI}
-                    onChange={(e) => setBreakdownColI(e.target.checked)}
-                    className="w-4 h-4 accent-amber-400 rounded cursor-pointer"
-                  />
-                  <span>Col I: Cerrar Candado en los Sizes que cuadren</span>
-                </label>
+                {!isCreatingBreakdown && (
+                  <label className="flex items-center gap-2 text-xs font-bold text-white cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={breakdownAllRowsLocked}
+                      checked={breakdownColI}
+                      onChange={(e) => setBreakdownColI(e.target.checked)}
+                      className="w-4 h-4 accent-amber-400 rounded cursor-pointer"
+                    />
+                    <span>Col I: Cerrar Candado en los Sizes que cuadren</span>
+                  </label>
+                )}
               </div>
 
               {/* Tabla de Size Breakdown del Estilo + Color */}
@@ -2164,7 +2465,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     <thead>
                       <tr className="bg-[#161b26] border-b border-white/10 text-[10px] font-black uppercase text-gray-400 sticky top-0 z-10">
                         <th className="py-2.5 px-3">Size</th>
-                        <th className="py-2.5 px-2">Código</th>
+                        <th className="py-2.5 px-2">Código (Col B)</th>
                         <th className="py-2.5 px-2 text-center text-indigo-400">NS (D)</th>
                         <th className="py-2.5 px-2 text-center text-amber-400 w-24">Qty Almacén (E)</th>
                         <th className="py-2.5 px-2 text-center text-rose-400 w-20">Salida (G)</th>
@@ -2176,25 +2477,65 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     <tbody className="divide-y divide-white/5">
                       {sizeBreakdownRows.map((draft, idx) => {
                         const it = draft.item;
-                        const ns = Number(it.colD_NetSuite) || 0;
+                        const rowKey = draft.isNew ? (draft.tempId || idx) : it.rowNumber;
+                        const ns = Number(draft.colD) || 0;
                         const alm = Number(draft.colE) || 0;
                         const sal = Number(draft.colG) || 0;
                         const n7 = Number(draft.colN) || 0;
                         const bal = (alm - sal) + n7;
                         const dif = bal - ns;
-                        const rowLocked = Boolean(it.isLocked && !isUnlockedByPin);
+                        const rowLocked = Boolean(!draft.isNew && it.isLocked && !isUnlockedByPin);
 
                         return (
-                          <tr key={it.rowNumber} className="hover:bg-white/[0.03]">
+                          <tr key={rowKey} className="hover:bg-white/[0.03]">
                             <td className="py-2 px-3 font-black font-mono text-amber-300 whitespace-nowrap">
-                              {draft.sizeLabel}
+                              {draft.isNew ? (
+                                <input
+                                  type="text"
+                                  value={draft.sizeLabel}
+                                  placeholder="Ej. 11"
+                                  onChange={(e) =>
+                                    handleUpdateSizeBreakdownField(rowKey, 'sizeLabel', e.target.value)
+                                  }
+                                  className="w-16 bg-[#12161f] border border-[#00f2fe]/40 focus:border-[#00f2fe] rounded-lg py-1 px-2 text-xs font-mono font-black text-amber-300 uppercase outline-none"
+                                />
+                              ) : (
+                                draft.sizeLabel
+                              )}
                             </td>
+
                             <td className="py-2 px-2 font-mono text-[11px] text-gray-300">
-                              {it.colB_Codigo}
+                              {draft.isNew ? (
+                                <input
+                                  type="text"
+                                  value={draft.colB}
+                                  placeholder="Código Col B..."
+                                  onChange={(e) =>
+                                    handleUpdateSizeBreakdownField(rowKey, 'colB', e.target.value)
+                                  }
+                                  className="w-28 bg-[#12161f] border border-[#00f2fe]/40 focus:border-[#00f2fe] rounded-lg py-1 px-2 text-xs font-mono text-white outline-none"
+                                />
+                              ) : (
+                                draft.colB
+                              )}
                             </td>
+
                             <td className="py-2 px-2 text-center font-bold text-indigo-300">
-                              {ns}
+                              {draft.isNew ? (
+                                <input
+                                  type="number"
+                                  value={draft.colD}
+                                  onFocus={(e) => e.target.select()}
+                                  onChange={(e) =>
+                                    handleUpdateSizeBreakdownField(rowKey, 'colD', e.target.value)
+                                  }
+                                  className="w-16 bg-[#12161f] border border-indigo-500/40 focus:border-indigo-400 rounded-lg py-1 px-1.5 text-center font-bold text-white outline-none"
+                                />
+                              ) : (
+                                ns
+                              )}
                             </td>
+
                             <td className="py-1.5 px-2 text-center">
                               <input
                                 type="number"
@@ -2203,11 +2544,12 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                                 tabIndex={idx + 1}
                                 onFocus={(e) => e.target.select()}
                                 onChange={(e) =>
-                                  handleUpdateSizeBreakdownQty(it.rowNumber, 'colE', e.target.value)
+                                  handleUpdateSizeBreakdownField(rowKey, 'colE', e.target.value)
                                 }
                                 className="w-20 bg-[#12161f] border border-amber-500/40 focus:border-amber-400 rounded-lg py-1.5 px-2 text-center font-black text-white outline-none disabled:opacity-50"
                               />
                             </td>
+
                             <td className="py-1.5 px-2 text-center">
                               <input
                                 type="number"
@@ -2215,14 +2557,16 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                                 value={draft.colG}
                                 onFocus={(e) => e.target.select()}
                                 onChange={(e) =>
-                                  handleUpdateSizeBreakdownQty(it.rowNumber, 'colG', e.target.value)
+                                  handleUpdateSizeBreakdownField(rowKey, 'colG', e.target.value)
                                 }
                                 className="w-16 bg-[#12161f] border border-rose-500/35 focus:border-rose-400 rounded-lg py-1.5 px-1.5 text-center font-bold text-white outline-none disabled:opacity-50"
                               />
                             </td>
+
                             <td className="py-2 px-2 text-center font-black text-cyan-300">
                               {bal}
                             </td>
+
                             <td className="py-2 px-2 text-center">
                               <span
                                 className={`inline-block min-w-[34px] px-1.5 py-0.5 rounded font-black text-[11px] ${
@@ -2234,8 +2578,25 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                                 {dif}
                               </span>
                             </td>
+
                             <td className="py-2 px-2 text-center">
-                              {it.colI_Candado ? (
+                              {draft.isNew ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <span className="px-1.5 py-0.5 rounded bg-[#00f2fe]/15 text-[#00f2fe] text-[10px] font-black">
+                                    Nuevo
+                                  </span>
+                                  {sizeBreakdownRows.length > 1 && draft.tempId && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleEliminarFilaNuevaSize(draft.tempId!)}
+                                      title="Quitar fila nueva"
+                                      className="text-gray-400 hover:text-rose-400 cursor-pointer p-0.5"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              ) : it.colI_Candado ? (
                                 <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-400">
                                   <Lock className="w-3 h-3" /> Cerrado
                                 </span>
@@ -2284,7 +2645,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                 </div>
               </div>
 
-              {/* Ubicación y Comentario general opcional para todos los sizes */}
+              {/* Ubicación (escribible libremente con sugerencias) y Comentario general opcional */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="text-[10px] font-bold text-gray-400 uppercase flex items-center gap-1">
@@ -2292,11 +2653,18 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                   </label>
                   <input
                     type="text"
-                    disabled={breakdownHasLockedRows}
+                    list="pase-ubicaciones-datalist"
+                    disabled={breakdownAllRowsLocked}
                     value={breakdownUbicacion}
                     onChange={(e) => setBreakdownUbicacion(e.target.value)}
-                    className="w-full bg-[#0d1017] border border-white/10 rounded-xl p-2 text-xs text-white font-mono uppercase disabled:opacity-50"
+                    placeholder="Escribe ubicación (ej. H-1-7)..."
+                    className="w-full bg-[#0d1017] border border-white/10 focus:border-amber-400 rounded-xl p-2 text-xs text-white font-mono uppercase outline-none disabled:opacity-50"
                   />
+                  <datalist id="pase-ubicaciones-datalist">
+                    {ubicacionesList.map((u) => (
+                      <option key={u} value={u} />
+                    ))}
+                  </datalist>
                 </div>
 
                 <div className="space-y-1">
@@ -2305,7 +2673,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                   </label>
                   <input
                     type="text"
-                    disabled={breakdownHasLockedRows}
+                    disabled={breakdownAllRowsLocked}
                     value={breakdownComentario}
                     onChange={(e) => setBreakdownComentario(e.target.value)}
                     placeholder="Aplicar observación a todas las tallas..."
@@ -2327,13 +2695,15 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                 <button
                   type="button"
                   onClick={handleSaveSizeBreakdown}
-                  disabled={saving || breakdownHasLockedRows}
+                  disabled={saving || breakdownAllRowsLocked}
                   className="px-7 py-2.5 rounded-xl bg-emerald-500 text-black font-black text-xs hover:bg-emerald-400 shadow-[0_0_20px_rgba(16,185,129,0.3)] transition-all cursor-pointer flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <Save className="w-4 h-4" />
                   <span>
                     {saving
-                      ? savingBreakdownProgress || 'Guardando todos los sizes...'
+                      ? savingBreakdownProgress || 'Guardando...'
+                      : isCreatingBreakdown
+                      ? `Crear & Guardar Size Breakdown (${sizeBreakdownRows.length})`
                       : `Confirmar & Guardar Size Breakdown (${sizeBreakdownRows.length})`}
                   </span>
                 </button>
@@ -2373,7 +2743,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     </div>
                     
                     <div className="flex items-center gap-2">
-                      {activeItemBreakdownSiblingGroup && (
+                      {activeItemBreakdownSiblingGroup ? (
                         <button
                           type="button"
                           onClick={() =>
@@ -2386,6 +2756,18 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                         >
                           <Layers className="w-3.5 h-3.5" />
                           <span>Ver Size Breakdown ({activeItemBreakdownSiblingGroup.items.length})</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const { base } = splitItemBaseAndSize(selectedItem.colC_Item);
+                            abrirSizeBreakdownParaEditar(base || selectedItem.colC_Item, [selectedItem]);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-[#00f2fe]/15 hover:bg-[#00f2fe] text-[#00f2fe] hover:text-black border border-[#00f2fe]/40 text-xs font-black flex items-center gap-1 transition-colors cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Size Breakdown / + Size</span>
                         </button>
                       )}
 
@@ -2689,12 +3071,26 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
             </div>
           ) : (
-            <div className="bg-[#12161f] border border-white/10 rounded-2xl p-16 text-center text-gray-500 space-y-2">
+            <div className="bg-[#12161f] border border-white/10 rounded-2xl p-16 text-center text-gray-500 space-y-3">
               <Layers className="w-12 h-12 mx-auto opacity-20" />
               <p className="text-sm font-bold text-gray-400">Ningún artículo en edición</p>
               <p className="text-xs text-gray-500">
                 Selecciona cualquier artículo del listado izquierdo o busca un estilo+color para cargar su Size Breakdown.
               </p>
+              <div className="pt-2">
+                <button
+                  type="button"
+                  onClick={() => abrirCrearNuevoSizeBreakdown(lastNotFoundQuery || searchTerm)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#00f2fe]/15 hover:bg-[#00f2fe] text-[#00f2fe] hover:text-black border border-[#00f2fe]/40 font-black text-xs transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>
+                    {lastNotFoundQuery
+                      ? `Crear "${lastNotFoundQuery}"`
+                      : 'Crear Nuevo Artículo / Size Breakdown'}
+                  </span>
+                </button>
+              </div>
             </div>
           )}
         </div>
