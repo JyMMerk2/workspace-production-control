@@ -256,6 +256,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
   const mutationQueueRef = useRef<PendingCellMutation[]>([]);
   const isProcessingQueueRef = useRef<boolean>(false);
+  const inFlightMutationKeysRef = useRef<Set<string>>(new Set());
+  const skipGlobalBlurKeyRef = useRef<string | null>(null);
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   const [isReportModalOpen, setIsReportModalOpen] = useState<boolean>(false);
@@ -562,6 +564,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       try {
         const res = await callCuadreMGAS({ action: 'GET_DAY_DATA', fileId, day: dayKey });
         if (res && res.success && res.lines) {
+          // Si hay mutaciones en vuelo o en cola para este día, no pisar con lectura remota atrasada
+          if (
+            inFlightMutationKeysRef.current.size > 0 ||
+            mutationQueueRef.current.some((m) => m.day === dayKey)
+          ) {
+            return;
+          }
           const enrichedDay = enrichDayBlocksWithMasterCatalogM(
             res.lines,
             masterCatalogRef.current
@@ -592,6 +601,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       try {
         const res = await callCuadreMGAS({ action: 'GET_WEEK_DATA', fileId });
         if (res && res.success && res.weekLines) {
+          // Si hay ediciones guardándose ahora mismo, evitar pisarlas con datos viejos
+          if (
+            inFlightMutationKeysRef.current.size > 0 ||
+            mutationQueueRef.current.length > 0
+          ) {
+            return;
+          }
           const enriched = enrichWeekDataWithMasterCatalogM(
             res.weekLines,
             masterCatalogRef.current
@@ -887,6 +903,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       setPendingSyncCount(mutationQueueRef.current.length + 1);
       if (!task) continue;
 
+      const mutKey = `${task.day}_${task.line}_${task.rowNumber}_${task.field}`;
+      inFlightMutationKeysRef.current.add(mutKey);
+
       try {
         const res = await callCuadreMGAS({
           action: 'UPDATE_CELL',
@@ -898,7 +917,15 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           value: task.value,
         });
 
-        if (res && res.success && res.row) {
+        const hasNewerQueuedEdit = mutationQueueRef.current.some(
+          (m) =>
+            m.day === task.day &&
+            m.line === task.line &&
+            m.rowNumber === task.rowNumber &&
+            m.field === task.field
+        );
+
+        if (res && res.success && res.row && !hasNewerQueuedEdit) {
           setWeekData((prev) => {
             const dayBlocks = prev[task.day] || {};
             const currentBlock = dayBlocks[task.line];
@@ -908,6 +935,11 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             const nextRows = currentBlock.rows.map((r) => {
               if (r.rowNumber !== task.rowNumber) return r;
               const merged = { ...r, ...res.row, isEmpty: false };
+              // Respetar siempre el valor exacto enviado en esta mutación
+              if (task.field === 'orden') merged.orden = task.value;
+              else if (task.field === 'comentario') merged.comentario = task.value;
+              else if (task.field === 'reportado') merged.reportado = parseFloat(task.value) || 0;
+
               const cleanOrd = (merged.orden || '').trim().toUpperCase();
               if (cleanOrd && !currentBlock.isLegacyUbl4 && catalog) {
                 const cHit = catalog.contracts[cleanOrd];
@@ -974,6 +1006,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           type: 'error',
           text: 'Error al sincronizar fila #' + task.rowNumber + ': ' + err.message,
         });
+      } finally {
+        inFlightMutationKeysRef.current.delete(mutKey);
       }
     }
 
@@ -2758,24 +2792,37 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                                     }))
                                   }
                                   onBlur={(e) => {
-                                    const val = e.target.value;
-                                    setDraftCells((prev) => {
-                                      const next = { ...prev };
-                                      delete next[ordenKey];
-                                      return next;
-                                    });
-                                    commitCellChange(row, 'orden', val, rowModule);
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      const val = (e.target as HTMLInputElement).value;
+                                    if (skipGlobalBlurKeyRef.current === ordenKey) {
+                                      skipGlobalBlurKeyRef.current = null;
+                                      return;
+                                    }
+                                    const val = e.target.value.toUpperCase();
+                                    if (val.trim() !== String(row.orden || '').trim().toUpperCase()) {
+                                      setDraftCells((prev) => ({ ...prev, [ordenKey]: val }));
+                                      commitCellChange(row, 'orden', val, rowModule);
+                                    } else {
                                       setDraftCells((prev) => {
                                         const next = { ...prev };
                                         delete next[ordenKey];
                                         return next;
                                       });
-                                      commitCellChange(row, 'orden', val, rowModule);
+                                    }
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      skipGlobalBlurKeyRef.current = ordenKey;
+                                      const val = (e.target as HTMLInputElement).value.toUpperCase();
+                                      if (val.trim() !== String(row.orden || '').trim().toUpperCase()) {
+                                        setDraftCells((prev) => ({ ...prev, [ordenKey]: val }));
+                                        commitCellChange(row, 'orden', val, rowModule);
+                                      } else {
+                                        setDraftCells((prev) => {
+                                          const next = { ...prev };
+                                          delete next[ordenKey];
+                                          return next;
+                                        });
+                                      }
                                       focusNextField(rowIndex, 'orden', visibleLineRows);
                                     }
                                   }}
@@ -2801,24 +2848,37 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                                     setDraftCells((prev) => ({ ...prev, [repKey]: e.target.value }))
                                   }
                                   onBlur={(e) => {
+                                    if (skipGlobalBlurKeyRef.current === repKey) {
+                                      skipGlobalBlurKeyRef.current = null;
+                                      return;
+                                    }
                                     const val = e.target.value;
-                                    setDraftCells((prev) => {
-                                      const next = { ...prev };
-                                      delete next[repKey];
-                                      return next;
-                                    });
-                                    commitCellChange(row, 'reportado', val, rowModule);
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      const val = (e.target as HTMLInputElement).value;
+                                    if ((Number(val) || 0) !== (Number(row.reportado) || 0)) {
+                                      setDraftCells((prev) => ({ ...prev, [repKey]: val }));
+                                      commitCellChange(row, 'reportado', val, rowModule);
+                                    } else {
                                       setDraftCells((prev) => {
                                         const next = { ...prev };
                                         delete next[repKey];
                                         return next;
                                       });
-                                      commitCellChange(row, 'reportado', val, rowModule);
+                                    }
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      skipGlobalBlurKeyRef.current = repKey;
+                                      const val = (e.target as HTMLInputElement).value;
+                                      if ((Number(val) || 0) !== (Number(row.reportado) || 0)) {
+                                        setDraftCells((prev) => ({ ...prev, [repKey]: val }));
+                                        commitCellChange(row, 'reportado', val, rowModule);
+                                      } else {
+                                        setDraftCells((prev) => {
+                                          const next = { ...prev };
+                                          delete next[repKey];
+                                          return next;
+                                        });
+                                      }
                                       focusNextField(rowIndex, 'reportado', visibleLineRows);
                                     }
                                   }}
@@ -2851,24 +2911,37 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                                     setDraftCells((prev) => ({ ...prev, [comKey]: e.target.value }))
                                   }
                                   onBlur={(e) => {
+                                    if (skipGlobalBlurKeyRef.current === comKey) {
+                                      skipGlobalBlurKeyRef.current = null;
+                                      return;
+                                    }
                                     const val = e.target.value;
-                                    setDraftCells((prev) => {
-                                      const next = { ...prev };
-                                      delete next[comKey];
-                                      return next;
-                                    });
-                                    commitCellChange(row, 'comentario', val, rowModule);
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      const val = (e.target as HTMLInputElement).value;
+                                    if (val.trim() !== String(row.comentario || '').trim()) {
+                                      setDraftCells((prev) => ({ ...prev, [comKey]: val }));
+                                      commitCellChange(row, 'comentario', val, rowModule);
+                                    } else {
                                       setDraftCells((prev) => {
                                         const next = { ...prev };
                                         delete next[comKey];
                                         return next;
                                       });
-                                      commitCellChange(row, 'comentario', val, rowModule);
+                                    }
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      skipGlobalBlurKeyRef.current = comKey;
+                                      const val = (e.target as HTMLInputElement).value;
+                                      if (val.trim() !== String(row.comentario || '').trim()) {
+                                        setDraftCells((prev) => ({ ...prev, [comKey]: val }));
+                                        commitCellChange(row, 'comentario', val, rowModule);
+                                      } else {
+                                        setDraftCells((prev) => {
+                                          const next = { ...prev };
+                                          delete next[comKey];
+                                          return next;
+                                        });
+                                      }
                                       focusNextField(rowIndex, 'comentario', visibleLineRows);
                                     }
                                   }}
