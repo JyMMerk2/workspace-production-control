@@ -125,12 +125,8 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
   const [insertPosition, setInsertPosition] = useState<'above' | 'below'>('above');
   const [anchorRow, setAnchorRow] = useState<number>(2);
 
-  // PO activo en edición (solo muestra el panel izquierdo cuando la casilla de Orden está activa)
-  const [activePoTyping, setActivePoTyping] = useState<{
-    cellKey: string;
-    query: string;
-    rowModule: LineaProduccion;
-  } | null>(null);
+  // Consulta fija de PO en columna izquierda (buscador manual + sincronización al escribir en fila)
+  const [poLookupQuery, setPoLookupQuery] = useState<string>('');
 
   // Widget de múltiples notas globales (visibles desde cualquier día)
   const [notes, setNotes] = useState<DigitacionNoteItemM[]>(() => {
@@ -273,13 +269,12 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
 
   useEffect(() => {
     setSelectedRows([]);
-    setActivePoTyping(null);
   }, [selectedDay, selectedLine]);
 
-  // Coincidencias en vivo en el panel izquierdo mientras escribes un PO
+  // Coincidencias en vivo en el panel izquierdo fijo: muestra partes capturadas, dónde y cuánto falta por capturar
   const livePoPartsMatches = useMemo(() => {
-    if (!activePoTyping || !masterCatalog) return [];
-    const q = activePoTyping.query.trim().toUpperCase();
+    if (!masterCatalog) return [];
+    const q = poLookupQuery.trim().toUpperCase();
     if (q.length < 2) return [];
 
     const results: {
@@ -289,6 +284,7 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
       pide: number;
       parts: { module: string; qty: number }[];
       totalCaptured: number;
+      faltaPorCapturar: number;
     }[] = [];
 
     const seen = new Set<string>();
@@ -307,13 +303,16 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
           totalCaptured = roundCleanM(totalCaptured + qVal);
         }
       }
+      const pideVal = cInfo ? roundCleanM(Number(cInfo[2]) || 0) : 0;
+      const faltaVal = pideVal > 0 ? Math.max(0, roundCleanM(pideVal - totalCaptured)) : 0;
       results.push({
         po: poKey,
         estilo: cInfo ? cInfo[0] : '',
         color: cInfo ? cInfo[1] : '',
-        pide: cInfo ? Number(cInfo[2]) || 0 : 0,
+        pide: pideVal,
         parts,
         totalCaptured,
+        faltaPorCapturar: faltaVal,
       });
     };
 
@@ -322,18 +321,18 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
     }
 
     for (const key of Object.keys(masterCatalog.contracts)) {
-      if (results.length >= 18) break;
+      if (results.length >= 20) break;
       if (key.includes(q)) pushEntry(key);
     }
-    if (results.length < 18 && masterCatalog.poNsM) {
+    if (results.length < 20 && masterCatalog.poNsM) {
       for (const key of Object.keys(masterCatalog.poNsM)) {
-        if (results.length >= 18) break;
+        if (results.length >= 20) break;
         if (key.includes(q)) pushEntry(key);
       }
     }
 
     return results;
-  }, [activePoTyping, masterCatalog]);
+  }, [poLookupQuery, masterCatalog]);
 
   const linesData = useMemo(() => weekData[selectedDay] || {}, [weekData, selectedDay]);
   const currentLineBlock = linesData[selectedLine];
@@ -830,66 +829,137 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
         )}
       </div>
 
-      {/* Área Central con Columna Izquierda Contextual (Partes del PO) + Tabla + Columna Derecha (Notas) */}
+      {/* Área Central con Columna Izquierda FIJA (Partes, Capturado y Falta por Capturar) + Tabla + Columna Derecha (Notas) */}
       <div className="flex-1 min-h-0 flex overflow-hidden bg-slate-50">
-        {/* COLUMNA IZQUIERDA: Solo aparece cuando estás escribiendo en una casilla de PO */}
-        {activePoTyping && activePoTyping.query.trim().length >= 2 && (
-          <aside className="w-72 shrink-0 border-r border-slate-300 bg-slate-900 text-white flex flex-col overflow-hidden">
-            <div className="px-3 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+        {/* COLUMNA IZQUIERDA FIJA SIEMPRE VISIBLE: Consulta de PO / Partes Capturadas / Falta por Capturar */}
+        <aside className="w-72 shrink-0 border-r border-slate-300 bg-slate-900 text-white flex flex-col overflow-hidden">
+          <div className="p-2.5 bg-slate-950 border-b border-slate-800 space-y-2 shrink-0">
+            <div className="flex items-center justify-between">
               <span className="text-[11px] font-black uppercase text-cyan-300 flex items-center gap-1.5">
                 <Package className="w-3.5 h-3.5" /> Partes y Cantidades PO
               </span>
-              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200">
-                {activePoTyping.query.trim().toUpperCase()}
-              </span>
+              {poLookupQuery.trim() && (
+                <button
+                  type="button"
+                  onClick={() => setPoLookupQuery('')}
+                  className="text-[10px] font-bold text-slate-400 hover:text-white cursor-pointer"
+                >
+                  Limpiar
+                </button>
+              )}
             </div>
-            <div className="flex-1 overflow-y-auto p-2.5 space-y-2 text-xs">
-              {livePoPartsMatches.length === 0 ? (
-                <div className="p-4 text-center text-[11px] text-slate-400">
-                  Sin coincidencias en DB Maestra para "{activePoTyping.query.trim().toUpperCase()}"
+
+            {/* Buscador manual directo en el panel izquierdo */}
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={poLookupQuery}
+                onChange={(e) => setPoLookupQuery(e.target.value.toUpperCase())}
+                placeholder="Consultar PO / Contrato..."
+                className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-slate-900 border border-slate-700 focus:border-cyan-400 font-mono text-xs font-bold text-white placeholder-slate-500 uppercase outline-none"
+              />
+              {poLookupQuery && (
+                <button
+                  type="button"
+                  onClick={() => setPoLookupQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 text-xs">
+            {poLookupQuery.trim().length < 2 ? (
+              <div className="p-4 rounded-xl bg-slate-800/50 border border-slate-800 text-center space-y-1.5 text-slate-400">
+                <Package className="w-6 h-6 mx-auto text-slate-500" />
+                <div className="text-[11px] font-bold text-slate-300">
+                  Consulta rápida de PO
                 </div>
-              ) : (
-                livePoPartsMatches.map((item) => (
+                <p className="text-[10px] leading-relaxed">
+                  Escribe un PO arriba o en cualquier fila para ver qué partes ya están capturadas, dónde y cuántas piezas faltan por capturar.
+                </p>
+              </div>
+            ) : livePoPartsMatches.length === 0 ? (
+              <div className="p-4 text-center text-[11px] text-slate-400">
+                Sin coincidencias en DB Maestra para "{poLookupQuery.trim().toUpperCase()}"
+              </div>
+            ) : (
+              livePoPartsMatches.map((item) => {
+                const isComplete = item.pide > 0 && item.faltaPorCapturar === 0;
+                return (
                   <div
                     key={item.po}
-                    className="p-2.5 rounded-xl bg-slate-800/90 border border-slate-700 space-y-1.5"
+                    className="p-2.5 rounded-xl bg-slate-800/95 border border-slate-700 space-y-2"
                   >
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-1">
                       <span className="font-mono font-black text-cyan-300 text-xs">{item.po}</span>
-                      {item.pide > 0 && (
+                      {item.pide > 0 ? (
                         <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono text-[10px] font-bold">
-                          Pide: {item.pide}
+                          Pide: {item.pide.toLocaleString()}
+                        </span>
+                      ) : (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-700 text-slate-300 font-mono text-[9px]">
+                          Sin Pide DB
                         </span>
                       )}
                     </div>
+
                     {(item.estilo || item.color) && (
-                      <div className="text-[11px] text-slate-200 font-bold">
+                      <div className="text-[11px] text-slate-200 font-bold leading-tight">
                         {item.estilo || '—'} • <span className="text-slate-400">{item.color || '—'}</span>
                       </div>
                     )}
-                    {item.parts.length > 0 ? (
-                      <div className="pt-1 border-t border-slate-700/80 space-y-1">
-                        {item.parts.map((pt) => (
+
+                    {/* Desglose de partes ya capturadas y en qué línea */}
+                    <div className="pt-1.5 border-t border-slate-700/80 space-y-1">
+                      <div className="text-[9px] font-black uppercase text-slate-400">
+                        Capturado por Línea (PO_NS):
+                      </div>
+                      {item.parts.length > 0 ? (
+                        item.parts.map((pt) => (
                           <div
                             key={pt.module}
-                            className="flex items-center justify-between text-[11px] bg-slate-900/80 px-2 py-0.5 rounded"
+                            className="flex items-center justify-between text-[11px] bg-slate-900/90 px-2 py-1 rounded border border-slate-700/70"
                           >
                             <span className="font-bold text-emerald-300">{pt.module}</span>
-                            <span className="font-mono font-black text-white">{pt.qty} pcs</span>
+                            <span className="font-mono font-black text-white">
+                              {pt.qty.toLocaleString()} pcs
+                            </span>
                           </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="text-[10px] text-slate-400 italic">
-                        Sin captura aún en PO_NS
-                      </div>
-                    )}
+                        ))
+                      ) : (
+                        <div className="text-[10px] text-slate-400 italic bg-slate-900/60 px-2 py-1 rounded">
+                          Aún sin captura en PO_NS
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Resumen Capturado vs Falta por Capturar */}
+                    <div className="pt-1.5 border-t border-slate-700/80 flex items-center justify-between text-[11px] font-mono">
+                      <span className="text-slate-300">
+                        Cap: <strong className="text-emerald-400">{item.totalCaptured.toLocaleString()}</strong>
+                      </span>
+                      {item.pide > 0 ? (
+                        isComplete ? (
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 font-black text-[10px]">
+                            ✓ Completo (0)
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded bg-rose-600 text-white font-black text-[10px]">
+                            Falta: {item.faltaPorCapturar.toLocaleString()}
+                          </span>
+                        )
+                      ) : null}
+                    </div>
                   </div>
-                ))
-              )}
-            </div>
-          </aside>
-        )}
+                );
+              })
+            )}
+          </div>
+        </aside>
 
         {/* TABLA CENTRAL DE DIGITACIÓN */}
         <div className="flex-1 min-w-0 overflow-auto bg-white">
@@ -967,7 +1037,6 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
                     const comDisplay =
                       draftCells[comKey] !== undefined ? draftCells[comKey] : row.comentario;
 
-                    // Vista previa instantánea al escribir el PO sin esperar a salir de la casilla
                     const typedOrdenClean = ordenDisplay.trim().toUpperCase();
                     const liveContractHit =
                       typedOrdenClean && masterCatalog
@@ -1010,7 +1079,7 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
                         detectsTeamSpirit(ordenDisplay, comDisplay, displayEstilo)
                     );
                     const isRowSharedPO = Boolean(
-                      detectsSharedCommentF(comDisplay) || poStatus?.isSharedPO
+                      detectsSharedComment(comDisplay) || poStatus?.isSharedPO
                     );
 
                     const missingInDb = Boolean(
@@ -1123,7 +1192,7 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
                           )}
                         </td>
 
-                        {/* 1. ORDEN (Resultados en vivo al escribir + activa panel izquierdo) */}
+                        {/* 1. ORDEN */}
                         <td className="py-1.5 px-3 border-r border-slate-200">
                           <div className="flex items-center gap-1.5">
                             <input
@@ -1136,29 +1205,22 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
                               disabled={isReadOnlyBackup}
                               value={ordenDisplay}
                               placeholder="+ Orden..."
-                              onFocus={() =>
-                                setActivePoTyping({
-                                  cellKey: ordenKey,
-                                  query: ordenDisplay,
-                                  rowModule,
-                                })
-                              }
+                              onFocus={() => {
+                                if (ordenDisplay.trim()) {
+                                  setPoLookupQuery(ordenDisplay.trim().toUpperCase());
+                                }
+                              }}
                               onChange={(e) => {
                                 const upper = e.target.value.toUpperCase();
                                 setDraftCells((prev) => ({
                                   ...prev,
                                   [ordenKey]: upper,
                                 }));
-                                setActivePoTyping({
-                                  cellKey: ordenKey,
-                                  query: upper,
-                                  rowModule,
-                                });
+                                if (upper.trim()) {
+                                  setPoLookupQuery(upper.trim());
+                                }
                               }}
                               onBlur={(e) => {
-                                setActivePoTyping((prev) =>
-                                  prev?.cellKey === ordenKey ? null : prev
-                                );
                                 if (skipNextBlurKeyRef.current === ordenKey) {
                                   skipNextBlurKeyRef.current = null;
                                   return;
@@ -1179,7 +1241,6 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
                                 if (e.key === 'Enter') {
                                   e.preventDefault();
                                   skipNextBlurKeyRef.current = ordenKey;
-                                  setActivePoTyping(null);
                                   const val = (e.target as HTMLInputElement).value.toUpperCase();
                                   if (val.trim() !== String(row.orden || '').trim().toUpperCase()) {
                                     setDraftCells((prev) => ({ ...prev, [ordenKey]: val }));
