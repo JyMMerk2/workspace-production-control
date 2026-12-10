@@ -5,7 +5,6 @@ import {
   ChevronDown,
   RefreshCw,
   X,
-  AlertTriangle,
 } from 'lucide-react';
 
 export interface MasterSheetMeta {
@@ -24,6 +23,8 @@ const DEFAULT_MASTER_SHEETS: MasterSheetMeta[] = [
   { name: 'CustomizationQueue2Results', gid: 0, rowCount: 0 },
   { name: 'META', gid: 0, rowCount: 0 },
 ];
+
+const SAFE_ROWS_PER_BATCH = 2500;
 
 function bytesToBase64UrlSafe(bytes: Uint8Array): string {
   const step = 0x8000;
@@ -90,36 +91,14 @@ function extractLogicalCsvRecords(csvText: string): string[] {
   return records;
 }
 
-// Detecta si el encabezado del CSV pertenece exclusivamente a DATABASE DE CONTRATOS (no a PO_NS como rf.csv)
-function detectTargetSheetFromCsvHeader(firstLine: string): string | null {
-  const upperHeader = (firstLine || '').toUpperCase();
-  if (upperHeader.includes('CODIGO_COMPANIA') || upperHeader.includes('DESCRIPCION_CLIENTE')) {
-    return null;
-  }
-  if (
-    upperHeader.includes('FECHA_EMISION_CONTRATO') ||
-    upperHeader.includes('ESTATUS_EMBARQUE') ||
-    upperHeader.includes('CONTRATO_INTERNO_EXTERNO')
-  ) {
-    return 'DATABASE DE CONTRATOS';
-  }
-  return null;
-}
-
-function splitCsvIntoSafeBatches(csvText: string, targetSheet: string): string[] {
+function splitCsvIntoSafeBatches(csvText: string): string[] {
   const records = extractLogicalCsvRecords(csvText);
   if (records.length === 0) return [];
-
-  const upperSheet = targetSheet.trim().toUpperCase();
-  const isHeavyWideTable =
-    upperSheet.includes('CONTRATOS') || upperSheet === 'MASTER' || upperSheet === 'BDSIZES';
-  const rowsPerBatch = isHeavyWideTable ? 6000 : 15000;
-
-  if (records.length <= rowsPerBatch) return [records.join('\n')];
+  if (records.length <= SAFE_ROWS_PER_BATCH) return [records.join('\n')];
 
   const batches: string[] = [];
-  for (let i = 0; i < records.length; i += rowsPerBatch) {
-    batches.push(records.slice(i, i + rowsPerBatch).join('\n'));
+  for (let i = 0; i < records.length; i += SAFE_ROWS_PER_BATCH) {
+    batches.push(records.slice(i, i + SAFE_ROWS_PER_BATCH).join('\n'));
   }
   return batches;
 }
@@ -244,7 +223,6 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   const [rawText, setRawText] = useState<string>('');
   const [previewLines, setPreviewLines] = useState<string[]>([]);
   const [totalDetectedRecords, setTotalDetectedRecords] = useState<number>(0);
-  const [detectedSheetHint, setDetectedSheetHint] = useState<string | null>(null);
   const [uploading, setUploading] = useState<boolean>(false);
   const [progressText, setProgressText] = useState<string>('');
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -256,7 +234,6 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     setRawText('');
     setPreviewLines([]);
     setTotalDetectedRecords(0);
-    setDetectedSheetHint(null);
     setProgressText('');
 
     (async () => {
@@ -289,10 +266,6 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
       const records = extractLogicalCsvRecords(decoded);
       setTotalDetectedRecords(records.length);
       setPreviewLines(records.slice(0, 6).map((l) => l.trim()));
-
-      // Solo muestra aviso informativo, NUNCA sobrescribe la pestaña que el usuario seleccionó
-      const autoDetected = detectTargetSheetFromCsvHeader(records[0] || '');
-      setDetectedSheetHint(autoDetected);
     };
     reader.readAsArrayBuffer(file);
     e.target.value = '';
@@ -300,8 +273,8 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
   const pollBatchStatus = async (uploadId: string): Promise<any> => {
     const url = `${appsScriptUrl}?action=UPLOAD_CSV_STATUS&uploadId=${encodeURIComponent(uploadId)}`;
-    for (let attempt = 0; attempt < 50; attempt++) {
-      await new Promise((r) => setTimeout(r, 900));
+    for (let attempt = 0; attempt < 60; attempt++) {
+      await new Promise((r) => setTimeout(r, 500));
       try {
         const res = await fetch(url);
         if (res.ok) {
@@ -316,10 +289,10 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   const handleConfirmUpload = async () => {
     if (!targetSheet || !rawText.trim() || uploading) return;
     setUploading(true);
-    setProgressText('Preparando lotes seguros...');
+    setProgressText('Preparando lotes rápidos...');
 
     try {
-      const rowBatches = splitCsvIntoSafeBatches(rawText, targetSheet);
+      const rowBatches = splitCsvIntoSafeBatches(rawText);
       if (rowBatches.length === 0) {
         throw new Error('El archivo CSV no contiene filas válidas.');
       }
@@ -331,7 +304,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
         const batchLabel =
           rowBatches.length > 1 ? `Lote ${bIdx + 1}/${rowBatches.length}` : 'Lote 1/1';
 
-        setProgressText(`${batchLabel} • Comprimiendo GZIP...`);
+        setProgressText(`${batchLabel} • Comprimiendo...`);
         const { encoded, isGzip } = await compressCsvForUpload(rowBatches[bIdx]);
 
         let commitRes: any = null;
@@ -342,7 +315,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
           setProgressText(
             retry === 1
-              ? `${batchLabel} • Escribiendo en ${targetSheet} (${totalRowsWritten.toLocaleString()} filas listas)...`
+              ? `${batchLabel} • Subiendo a ${targetSheet} (${totalRowsWritten.toLocaleString()} filas listas)...`
               : `${batchLabel} • Reintento ${retry}/3...`
           );
 
@@ -373,7 +346,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
               polled?.error || `Tiempo de espera agotado en ${batchLabel}. Intenta nuevamente.`
             );
           }
-          await new Promise((r) => setTimeout(r, 1500));
+          await new Promise((r) => setTimeout(r, 1000));
         }
 
         totalRowsWritten += Number(commitRes.rowsUploaded) || 0;
@@ -384,7 +357,6 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
       setFileName('');
       setPreviewLines([]);
       setTotalDetectedRecords(0);
-      setDetectedSheetHint(null);
       setProgressText('');
       onClose();
       onUploadSuccess(
@@ -402,12 +374,6 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   if (!isOpen) return null;
 
   const isCaptura = targetSheet.toUpperCase() === 'CAPTURA';
-  const upperTarget = targetSheet.trim().toUpperCase();
-  const isHeavyWideTable =
-    upperTarget.includes('CONTRATOS') || upperTarget === 'MASTER' || upperTarget === 'BDSIZES';
-  const hasSheetMismatchWarning =
-    detectedSheetHint !== null &&
-    upperTarget !== detectedSheetHint.toUpperCase();
 
   return (
     <div className="fixed inset-0 z-[10050] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
@@ -442,17 +408,6 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
               ))}
             </select>
           </div>
-
-          {hasSheetMismatchWarning && (
-            <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-400/50 text-amber-200 text-[11px] flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-              <span>
-                Aviso: Este CSV parece ser de{' '}
-                <strong className="text-white">{detectedSheetHint}</strong>, pero subirá a{' '}
-                <strong className="text-amber-300">{targetSheet}</strong> tal como elegiste.
-              </span>
-            </div>
-          )}
 
           <div>
             <label className="block text-[11px] font-bold text-gray-400 mb-1">
@@ -508,7 +463,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
                 {fileName || 'Haz clic aquí para elegir el archivo .CSV'}
               </div>
               <div className="text-[11px] text-gray-400">
-                Soporta coma (,) o punto y coma (;) • Escritura Sheets API v4 ({isHeavyWideTable ? '6,000' : '15,000'} filas/lote)
+                Soporta coma (,) o punto y coma (;) • Lotes rápidos de {SAFE_ROWS_PER_BATCH.toLocaleString()} filas
               </div>
             </button>
           </div>
