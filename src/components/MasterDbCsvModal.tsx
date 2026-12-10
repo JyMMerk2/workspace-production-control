@@ -24,7 +24,8 @@ const DEFAULT_MASTER_SHEETS: MasterSheetMeta[] = [
   { name: 'META', gid: 0, rowCount: 0 },
 ];
 
-const SAFE_ROWS_PER_BATCH = 2500;
+const SAFE_FALLBACK_ROWS_PER_BATCH = 6000;
+const MAX_SINGLE_SHOT_ENCODED_CHARS = 3500000; // ~3.5 MB base64 comprimido
 
 function bytesToBase64UrlSafe(bytes: Uint8Array): string {
   const step = 0x8000;
@@ -91,14 +92,14 @@ function extractLogicalCsvRecords(csvText: string): string[] {
   return records;
 }
 
-function splitCsvIntoSafeBatches(csvText: string): string[] {
+function splitCsvIntoFallbackBatches(csvText: string): string[] {
   const records = extractLogicalCsvRecords(csvText);
   if (records.length === 0) return [];
-  if (records.length <= SAFE_ROWS_PER_BATCH) return [records.join('\n')];
+  if (records.length <= SAFE_FALLBACK_ROWS_PER_BATCH) return [records.join('\n')];
 
   const batches: string[] = [];
-  for (let i = 0; i < records.length; i += SAFE_ROWS_PER_BATCH) {
-    batches.push(records.slice(i, i + SAFE_ROWS_PER_BATCH).join('\n'));
+  for (let i = 0; i < records.length; i += SAFE_FALLBACK_ROWS_PER_BATCH) {
+    batches.push(records.slice(i, i + SAFE_FALLBACK_ROWS_PER_BATCH).join('\n'));
   }
   return batches;
 }
@@ -273,8 +274,8 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
   const pollBatchStatus = async (uploadId: string): Promise<any> => {
     const url = `${appsScriptUrl}?action=UPLOAD_CSV_STATUS&uploadId=${encodeURIComponent(uploadId)}`;
-    for (let attempt = 0; attempt < 60; attempt++) {
-      await new Promise((r) => setTimeout(r, 500));
+    for (let attempt = 0; attempt < 65; attempt++) {
+      await new Promise((r) => setTimeout(r, 450));
       try {
         const res = await fetch(url);
         if (res.ok) {
@@ -286,70 +287,100 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     return null;
   };
 
+  const sendPayloadAndAwaitCommit = async (
+    actionName: 'UPLOAD_CSV_NATIVE' | 'UPLOAD_CSV_BATCH',
+    encoded: string,
+    isGzip: boolean,
+    batchMode: 'REPLACE' | 'APPEND',
+    label: string,
+    rowsDoneSoFar: number
+  ): Promise<number> => {
+    for (let retry = 1; retry <= 3; retry++) {
+      const uploadId = `csv_${Date.now()}_${retry}_${Math.random()
+        .toString(36)
+        .slice(2, 6)}`;
+
+      setProgressText(
+        retry === 1
+          ? `${label} • Importando en ${targetSheet}${
+              rowsDoneSoFar > 0 ? ` (${rowsDoneSoFar.toLocaleString()} filas listas)` : ''
+            }...`
+          : `${label} • Reintento ${retry}/3...`
+      );
+
+      await fetch(appsScriptUrl, {
+        method: 'POST',
+        mode: 'no-cors',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: actionName,
+          uploadId,
+          sheetName: targetSheet,
+          mode: batchMode,
+          gzip: isGzip,
+          data: encoded,
+        }),
+      });
+
+      const polled = await pollBatchStatus(uploadId);
+      if (polled && polled.success) {
+        return Number(polled.rowsUploaded) || 0;
+      }
+      if (polled && polled.error && polled.error.indexOf('20000000') !== -1) {
+        throw new Error(polled.error);
+      }
+      if (retry === 3) {
+        throw new Error(
+          polled?.error || `Tiempo de espera agotado en ${label}. Intenta nuevamente.`
+        );
+      }
+      await new Promise((r) => setTimeout(r, 900));
+    }
+    return 0;
+  };
+
   const handleConfirmUpload = async () => {
     if (!targetSheet || !rawText.trim() || uploading) return;
     setUploading(true);
-    setProgressText('Preparando lotes rápidos...');
+    setProgressText('Comprimiendo archivo CSV...');
 
     try {
-      const rowBatches = splitCsvIntoSafeBatches(rawText);
-      if (rowBatches.length === 0) {
+      const normalizedFullCsv = rawText.replace(/^\uFEFF/, '').trim();
+      if (!normalizedFullCsv) {
         throw new Error('El archivo CSV no contiene filas válidas.');
       }
 
+      const fullCompressed = await compressCsvForUpload(normalizedFullCsv);
       let totalRowsWritten = 0;
 
-      for (let bIdx = 0; bIdx < rowBatches.length; bIdx++) {
-        const batchMode = bIdx === 0 ? uploadMode : 'APPEND';
-        const batchLabel =
-          rowBatches.length > 1 ? `Lote ${bIdx + 1}/${rowBatches.length}` : 'Lote 1/1';
-
-        setProgressText(`${batchLabel} • Comprimiendo...`);
-        const { encoded, isGzip } = await compressCsvForUpload(rowBatches[bIdx]);
-
-        let commitRes: any = null;
-        for (let retry = 1; retry <= 3; retry++) {
-          const uploadId = `csv_${Date.now()}_${bIdx}_${retry}_${Math.random()
-            .toString(36)
-            .slice(2, 6)}`;
-
-          setProgressText(
-            retry === 1
-              ? `${batchLabel} • Subiendo a ${targetSheet} (${totalRowsWritten.toLocaleString()} filas listas)...`
-              : `${batchLabel} • Reintento ${retry}/3...`
+      // Camino ultra-rápido: envío único nativo si el payload comprimido cabe en una sola petición
+      if (fullCompressed.encoded.length <= MAX_SINGLE_SHOT_ENCODED_CHARS) {
+        totalRowsWritten = await sendPayloadAndAwaitCommit(
+          'UPLOAD_CSV_NATIVE',
+          fullCompressed.encoded,
+          fullCompressed.isGzip,
+          uploadMode,
+          'Importación nativa',
+          0
+        );
+      } else {
+        // Respaldo para archivos extremadamente masivos (>3.5 MB comprimidos)
+        const rowBatches = splitCsvIntoFallbackBatches(normalizedFullCsv);
+        for (let bIdx = 0; bIdx < rowBatches.length; bIdx++) {
+          const batchMode = bIdx === 0 ? uploadMode : 'APPEND';
+          const batchLabel = `Lote ${bIdx + 1}/${rowBatches.length}`;
+          setProgressText(`${batchLabel} • Comprimiendo...`);
+          const { encoded, isGzip } = await compressCsvForUpload(rowBatches[bIdx]);
+          const written = await sendPayloadAndAwaitCommit(
+            'UPLOAD_CSV_BATCH',
+            encoded,
+            isGzip,
+            batchMode,
+            batchLabel,
+            totalRowsWritten
           );
-
-          await fetch(appsScriptUrl, {
-            method: 'POST',
-            mode: 'no-cors',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({
-              action: 'UPLOAD_CSV_BATCH',
-              uploadId,
-              sheetName: targetSheet,
-              mode: batchMode,
-              gzip: isGzip,
-              data: encoded,
-            }),
-          });
-
-          const polled = await pollBatchStatus(uploadId);
-          if (polled && polled.success) {
-            commitRes = polled;
-            break;
-          }
-          if (polled && polled.error && polled.error.indexOf('20000000') !== -1) {
-            throw new Error(polled.error);
-          }
-          if (retry === 3) {
-            throw new Error(
-              polled?.error || `Tiempo de espera agotado en ${batchLabel}. Intenta nuevamente.`
-            );
-          }
-          await new Promise((r) => setTimeout(r, 1000));
+          totalRowsWritten += written;
         }
-
-        totalRowsWritten += Number(commitRes.rowsUploaded) || 0;
       }
 
       const uploadedSheet = targetSheet;
@@ -463,7 +494,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
                 {fileName || 'Haz clic aquí para elegir el archivo .CSV'}
               </div>
               <div className="text-[11px] text-gray-400">
-                Soporta coma (,) o punto y coma (;) • Lotes rápidos de {SAFE_ROWS_PER_BATCH.toLocaleString()} filas
+                Soporta coma (,) o punto y coma (;) • Importación nativa rápida (GZIP + Sheets API v4)
               </div>
             </button>
           </div>
