@@ -22,6 +22,8 @@ import {
   Sparkles,
   Keyboard,
   Send,
+  ClipboardList,
+  Eye,
 } from 'lucide-react';
 import {
   MASTER_CUADRE_F_SHEET_URL,
@@ -166,6 +168,11 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   const [selectedLine, setSelectedLine] = useState<LineaCuadreF>('CELDA 1');
   const [moduleSubMode, setModuleSubMode] = useState<SubModoModuloF>('CAPTURA');
 
+  // Nuevos modales limpios en inicio
+  const [isWeeksModalOpen, setIsWeeksModalOpen] = useState<boolean>(false);
+  const [isSupervisorModalOpen, setIsSupervisorModalOpen] = useState<boolean>(false);
+  const [isFaltaCapturaModalOpen, setIsFaltaCapturaModalOpen] = useState<boolean>(false);
+
   const [loadingAllSupervisors, setLoadingAllSupervisors] = useState<boolean>(false);
   const [supervisorCacheVersion, setSupervisorCacheVersion] = useState<number>(0);
   const [readyOrderKeys, setReadyOrderKeys] = useState<Record<string, boolean>>({});
@@ -179,7 +186,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   const [isReadOnlyBackup, setIsReadOnlyBackup] = useState<boolean>(false);
   const [backups, setBackups] = useState<BackupFileItem[]>([]);
 
-  const masterCatalogRef = useRef<MasterCatalogPayload | null>((() => {
+  const [masterCatalogState, setMasterCatalogState] = useState<MasterCatalogPayload | null>(() => {
     try {
       const raw = localStorage.getItem(MASTER_DB_LOCAL_CACHE_KEY);
       if (raw) {
@@ -188,9 +195,12 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       }
     } catch {}
     return null;
-  })());
+  });
+  const masterCatalogRef = useRef<MasterCatalogPayload | null>(masterCatalogState);
+  useEffect(() => {
+    masterCatalogRef.current = masterCatalogState;
+  }, [masterCatalogState]);
 
-  // Hidratación instantánea (0 ms) desde localStorage al abrir Cuadre F
   const [weekData, setWeekData] = useState<
     Partial<Record<DiaSemana, Record<string, CuadreFLineBlock>>>
   >(() => {
@@ -262,7 +272,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   const [deletingClosed, setDeletingClosed] = useState<boolean>(false);
   const [sendingToWip, setSendingToWip] = useState<boolean>(false);
 
-  // Modal compartido de Carga CSV a BOOMBAH_DB_MAESTRA_PRODUCCION
   const [isCsvModalOpen, setIsCsvModalOpen] = useState<boolean>(false);
   const [csvTargetSheet, setCsvTargetSheet] = useState<string>('PO_NS FullDye & Apparel');
 
@@ -305,6 +314,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           poNsM: res.poNsM || {},
         };
         masterCatalogRef.current = payload;
+        setMasterCatalogState(payload);
         setWeekData((prev) => enrichWeekDataWithMasterCatalogF(prev, payload));
         try {
           localStorage.setItem(MASTER_DB_LOCAL_CACHE_KEY, JSON.stringify(payload));
@@ -560,7 +570,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     } catch {}
   }, []);
 
-  // Paso 1 rápido: carga únicamente el día activo (~6x más veloz que toda la semana)
   const loadSingleDayData = useCallback(
     async (fileId: string, dayKey: DiaSemana, silent = false) => {
       const hasCached = Object.keys(weekDataRef.current).length > 0;
@@ -568,7 +577,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       try {
         const res = await callCuadreFGAS({ action: 'GET_DAY_DATA', fileId, day: dayKey });
         if (res && res.success && res.lines) {
-          // Si hay mutaciones en vuelo o en cola para este día, no pisar con lectura remota atrasada
           if (
             inFlightMutationKeysRef.current.size > 0 ||
             mutationQueueRef.current.some((m) => m.day === dayKey)
@@ -597,7 +605,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     [persistWeekCache]
   );
 
-  // Paso 2 completo: descarga los 6 días de la semana en bloque
   const loadWeekData = useCallback(
     async (fileId: string, silent = false) => {
       const hasCached = Object.keys(weekDataRef.current).length > 0;
@@ -605,7 +612,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       try {
         const res = await callCuadreFGAS({ action: 'GET_WEEK_DATA', fileId });
         if (res && res.success && res.weekLines) {
-          // Si hay ediciones guardándose ahora mismo, evitar pisarlas con datos viejos
           if (
             inFlightMutationKeysRef.current.size > 0 ||
             mutationQueueRef.current.length > 0
@@ -757,7 +763,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     }
   }, []);
 
-  // Restaurar caché local al cambiar de archivo/backup y diferir GET_BOOTSTRAP para no competir al abrir
   useEffect(() => {
     try {
       const rawWeek = localStorage.getItem(`${WEEK_DATA_CACHE_PREFIX_F}${selectedFileId || 'active'}`);
@@ -785,7 +790,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     return () => clearTimeout(t);
   }, [loadBootstrap, selectedFileId]);
 
-  // Carga prioritaria en 2 pasos: 1) Día activo al instante -> 2) Semana completa en segundo plano
   useEffect(() => {
     setSelectedRowNumbers([]);
     setConfirmClearAllArmed(false);
@@ -793,6 +797,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       loadSingleDayData(selectedFileId, selectedDay, false);
       const t = setTimeout(() => {
         loadWeekData(selectedFileId, true);
+        loadAllSupervisorSheetsForCuadre(selectedFileId, false);
       }, 600);
       return () => clearTimeout(t);
     } else if (activeView === 'MODO_CUADRE') {
@@ -810,7 +815,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     loadAllSupervisorSheetsForCuadre,
   ]);
 
-  // Cuando cambia el día seleccionado, refrescar ese día si no hay ediciones pendientes
   useEffect(() => {
     if (activeView === 'DIAS_LINEAS' && pendingSyncCount === 0 && Object.keys(draftCells).length === 0) {
       loadSingleDayData(selectedFileId, selectedDay, true);
@@ -885,7 +889,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           value: task.value,
         });
 
-        // Verificar si el usuario volvió a editar esta misma celda mientras viajaba al servidor
         const hasNewerQueuedEdit = mutationQueueRef.current.some(
           (m) =>
             m.day === task.day &&
@@ -904,7 +907,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             const nextRows = currentBlock.rows.map((r) => {
               if (r.rowNumber !== task.rowNumber) return r;
               const merged = { ...r, ...res.row, isEmpty: false };
-              // Respetar siempre el valor exacto enviado en esta mutación
               if (task.field === 'orden') merged.orden = task.value;
               else if (task.field === 'comentario') merged.comentario = task.value;
               else if (task.field === 'reportado') merged.reportado = parseFloat(task.value) || 0;
@@ -1436,7 +1438,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     }
   };
 
-  // Parseo nativo de la Hoja del Supervisor (respeta "No Sumar / Quitar")
   const parsedSupervisor = useMemo<ParsedSupervisorViewF | null>(() => {
     if (!supervisorSheet || !supervisorSheet.values || supervisorSheet.values.length < 18) {
       return null;
@@ -2066,6 +2067,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
     const statusByPO = new Map<string, POValidationStatusF>();
     const activeDayAlerts: POValidationStatusF[] = [];
+    const allWeekAlerts: POValidationStatusF[] = [];
 
     poMap.forEach((entry, po) => {
       const countByDay = new Map<DiaSemana, number>();
@@ -2134,19 +2136,25 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       if (appearsInActiveDay && (isSameDayDuplicateInActiveDay || isOverPide)) {
         activeDayAlerts.push(status);
       }
+      if ((!entry.isSharedPO && !entry.isTeamSpirit && sameDayDuplicateDays.length > 0) || isOverPide) {
+        allWeekAlerts.push(status);
+      }
     });
 
     const moduleMismatchAlerts: ModuleMismatchAlertF[] = [];
+    const allWeekModuleMismatches: (ModuleMismatchAlertF & { day: DiaSemana })[] = [];
     const alertCountByLine: Record<string, number> = {};
 
-    for (const lineKey of LINEAS_CUADRE_F) {
-      let count = 0;
-      const blk = linesData[lineKey];
-      if (blk) {
+    for (const dayKey of DIAS_SEMANA) {
+      const dBlocks = weekData[dayKey];
+      if (!dBlocks) continue;
+      for (const lineKey of LINEAS_CUADRE_F) {
+        const blk = dBlocks[lineKey];
+        if (!blk) continue;
         for (const r of blk.rows) {
-          const ordenKey = `${selectedDay}_${lineKey}_${r.rowNumber}_orden`;
-          const repKey = `${selectedDay}_${lineKey}_${r.rowNumber}_reportado`;
-          const comKey = `${selectedDay}_${lineKey}_${r.rowNumber}_comentario`;
+          const ordenKey = `${dayKey}_${lineKey}_${r.rowNumber}_orden`;
+          const repKey = `${dayKey}_${lineKey}_${r.rowNumber}_reportado`;
+          const comKey = `${dayKey}_${lineKey}_${r.rowNumber}_comentario`;
 
           const effectiveOrden = (
             draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
@@ -2157,6 +2165,56 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             draftCells[repKey] !== undefined
               ? parseFloat(draftCells[repKey]) || 0
               : Number(r.reportado) || 0;
+          const effectiveCom =
+            draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
+
+          if (parsePriorWeekCaptureF(effectiveCom).isPrior) continue;
+          if (isOrderExcludedFromReport(lineKey, effectiveOrden)) continue;
+
+          const st = effectiveOrden ? statusByPO.get(effectiveOrden) : undefined;
+          const rowIsSharedComment =
+            detectsSharedCommentF(effectiveCom) || Boolean(st?.isSharedPO);
+          const capturedNorm = r.capturadoEn ? normalizeModuleCodeF(r.capturadoEn) : '';
+          const hasModuleMismatch = Boolean(
+            !rowIsSharedComment && effectiveOrden && capturedNorm && capturedNorm !== lineKey
+          );
+
+          if (hasModuleMismatch) {
+            allWeekModuleMismatches.push({
+              day: dayKey,
+              po: effectiveOrden,
+              rowNumber: r.rowNumber,
+              reportedIn: lineKey,
+              capturedIn: r.capturadoEn.trim(),
+              reportado: effectiveRep,
+            });
+            if (dayKey === selectedDay) {
+              moduleMismatchAlerts.push({
+                po: effectiveOrden,
+                rowNumber: r.rowNumber,
+                reportedIn: lineKey,
+                capturedIn: r.capturadoEn.trim(),
+                reportado: effectiveRep,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    for (const lineKey of LINEAS_CUADRE_F) {
+      let count = 0;
+      const blk = linesData[lineKey];
+      if (blk) {
+        for (const r of blk.rows) {
+          const ordenKey = `${selectedDay}_${lineKey}_${r.rowNumber}_orden`;
+          const comKey = `${selectedDay}_${lineKey}_${r.rowNumber}_comentario`;
+
+          const effectiveOrden = (
+            draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
+          )
+            .trim()
+            .toUpperCase();
           const effectiveCom =
             draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
 
@@ -2175,24 +2233,142 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             !rowIsSharedComment && effectiveOrden && capturedNorm && capturedNorm !== lineKey
           );
 
-          if (hasModuleMismatch) {
-            moduleMismatchAlerts.push({
-              po: effectiveOrden,
-              rowNumber: r.rowNumber,
-              reportedIn: lineKey,
-              capturedIn: r.capturadoEn.trim(),
-              reportado: effectiveRep,
-            });
-          }
-
           if (hasDupOrExcess || hasModuleMismatch) count++;
         }
       }
       alertCountByLine[lineKey] = count;
     }
 
-    return { statusByPO, activeDayAlerts, moduleMismatchAlerts, alertCountByLine };
+    return {
+      statusByPO,
+      activeDayAlerts,
+      moduleMismatchAlerts,
+      allWeekAlerts,
+      allWeekModuleMismatches,
+      alertCountByLine,
+    };
   }, [weekData, linesData, draftCells, selectedDay, isOrderExcludedFromReport]);
+
+  // Resumen rápido de "Falta por Capturar" agrupado por cada módulo (para el botón/modal de inicio)
+  const faltaPorCapturarByModule = useMemo(() => {
+    const orderMap = new Map<
+      string,
+      {
+        module: LineaCuadreF;
+        orden: string;
+        estilo: string;
+        color: string;
+        reportado: number;
+        capturado: number;
+        falta: number;
+        days: string[];
+        isTS: boolean;
+      }
+    >();
+
+    for (const dayKey of DIAS_SEMANA) {
+      const dayBlocks = weekData[dayKey];
+      if (!dayBlocks) continue;
+      for (const lineKey of LINEAS_CUADRE_F) {
+        const blk = dayBlocks[lineKey];
+        if (!blk) continue;
+        for (const r of blk.rows) {
+          const ordenKey = `${dayKey}_${lineKey}_${r.rowNumber}_orden`;
+          const repKey = `${dayKey}_${lineKey}_${r.rowNumber}_reportado`;
+          const comKey = `${dayKey}_${lineKey}_${r.rowNumber}_comentario`;
+
+          const effOrden = (
+            draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
+          )
+            .trim()
+            .toUpperCase();
+          if (!effOrden) continue;
+          const effCom =
+            draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
+          if (parsePriorWeekCaptureF(effCom).isPrior) continue;
+          if (isOrderExcludedFromReport(lineKey, effOrden)) continue;
+
+          const effRep =
+            draftCells[repKey] !== undefined
+              ? parseFloat(draftCells[repKey]) || 0
+              : Number(r.reportado) || 0;
+          const effCap = Number(r.capturado) || 0;
+          const isTS = detectsTeamSpiritF(effOrden, effCom, r.estilo);
+          const k = `${lineKey}::${effOrden}`;
+
+          if (!orderMap.has(k)) {
+            orderMap.set(k, {
+              module: lineKey,
+              orden: effOrden,
+              estilo: r.estilo || '',
+              color: r.color || '',
+              reportado: 0,
+              capturado: 0,
+              falta: 0,
+              days: [],
+              isTS,
+            });
+          }
+          const item = orderMap.get(k)!;
+          item.reportado = roundCleanF(item.reportado + effRep);
+          item.capturado = roundCleanF(item.capturado + effCap);
+          if (!item.days.includes(dayKey.slice(0, 3))) item.days.push(dayKey.slice(0, 3));
+        }
+      }
+    }
+
+    const byModule: Record<
+      LineaCuadreF,
+      {
+        module: LineaCuadreF;
+        items: {
+          orden: string;
+          estilo: string;
+          color: string;
+          reportado: number;
+          capturado: number;
+          falta: number;
+          days: string[];
+        }[];
+        totalFalta: number;
+      }
+    > = {} as any;
+
+    for (const m of LINEAS_CUADRE_F) {
+      byModule[m] = { module: m, items: [], totalFalta: 0 };
+    }
+
+    let grandFaltaPcs = 0;
+    let grandFaltaOrders = 0;
+
+    orderMap.forEach((item) => {
+      if (item.isTS && item.capturado > 0) return;
+      const gap = roundCleanF(item.reportado - item.capturado);
+      if (gap > 0 || (item.reportado > 0 && item.capturado === 0)) {
+        const pendingPcs = gap > 0 ? gap : item.reportado;
+        byModule[item.module].items.push({
+          orden: item.orden,
+          estilo: item.estilo,
+          color: item.color,
+          reportado: item.reportado,
+          capturado: item.capturado,
+          falta: pendingPcs,
+          days: item.days,
+        });
+        byModule[item.module].totalFalta = roundCleanF(
+          byModule[item.module].totalFalta + pendingPcs
+        );
+        grandFaltaPcs = roundCleanF(grandFaltaPcs + pendingPcs);
+        grandFaltaOrders++;
+      }
+    });
+
+    return {
+      modules: LINEAS_CUADRE_F.map((m) => byModule[m]),
+      grandFaltaPcs,
+      grandFaltaOrders,
+    };
+  }, [weekData, draftCells, isOrderExcludedFromReport]);
 
   const effectiveSumReportadoByLine = useMemo(() => {
     const sums: Record<string, number> = {};
@@ -2309,6 +2485,12 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     });
   }, [summaryRows, summarySearchTerm]);
 
+  const activeWeekBadgeLabel = useMemo(() => {
+    if (selectedFileId === '') return 'Semana Actual (Activa)';
+    const found = backups.find((b) => b.id === selectedFileId);
+    return found ? found.shortLabel : activeFileName;
+  }, [selectedFileId, backups, activeFileName]);
+
   return (
     <div className="space-y-4 pb-12">
       <style>{`
@@ -2345,7 +2527,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
               <FileSpreadsheet className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-base font-black uppercase text-white tracking-wide flex items-center gap-2">
+              <h2 className="text-base font-black uppercase text-white tracking-wide flex flex-wrap items-center gap-2">
                 <span>CUADRE F (6.1) • CONTROL DE PRODUCCIÓN</span>
                 {isReadOnlyBackup ? (
                   <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold text-amber-300 bg-amber-500/15 px-2 py-0.5 rounded-full border border-amber-500/35">
@@ -2372,6 +2554,42 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Botón Semana Actual + Modal Estético de Semanas */}
+            <button
+              type="button"
+              onClick={() => setIsWeeksModalOpen(true)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl font-black text-xs border transition-all cursor-pointer ${
+                selectedFileId === ''
+                  ? 'bg-[#39ff14]/15 hover:bg-[#39ff14]/25 text-[#39ff14] border-[#39ff14]/45'
+                  : 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border-amber-400/50'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>{activeWeekBadgeLabel}</span>
+              {backups.length > 0 && (
+                <span className="px-1.5 py-0.2 rounded bg-black/40 font-mono text-[10px] text-white">
+                  {backups.length + 1} sem
+                </span>
+              )}
+            </button>
+
+            {/* Botón Falta por Capturar + Modal por Módulo */}
+            <button
+              type="button"
+              onClick={() => setIsFaltaCapturaModalOpen(true)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl font-black text-xs border transition-all cursor-pointer ${
+                faltaPorCapturarByModule.grandFaltaPcs > 0
+                  ? 'bg-rose-500/20 hover:bg-rose-500 text-rose-200 hover:text-white border-rose-400/50 shadow-[0_0_12px_rgba(244,63,94,0.2)]'
+                  : 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-400/40'
+              }`}
+            >
+              <ClipboardList className="w-3.5 h-3.5" />
+              <span>Falta por Capturar:</span>
+              <span className="px-1.5 py-0.2 rounded bg-black/40 font-mono text-[11px] text-white">
+                {faltaPorCapturarByModule.grandFaltaPcs.toLocaleString()} pcs
+              </span>
+            </button>
+
             {/* Menú Desplegable Compartido: Actualizar Base de Datos (CSV) */}
             <MasterDbCsvDropdown
               appsScriptUrl={MASTER_DB_APPS_SCRIPT_URL}
@@ -2453,41 +2671,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             </a>
           </div>
         </div>
-
-        <div className="pt-2.5 border-t border-white/10 flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase text-gray-400 mr-1">
-            <History className="w-3.5 h-3.5 text-[#00f2fe]" />
-            <span>Semanas / Backups:</span>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setSelectedFileId('')}
-            className={`px-3 py-1 rounded-lg text-xs font-black transition-all cursor-pointer ${
-              selectedFileId === ''
-                ? 'bg-[#39ff14]/20 text-[#39ff14] border border-[#39ff14]/50'
-                : 'bg-[#0d1017] text-gray-400 hover:text-white border border-white/10'
-            }`}
-          >
-            Semana Actual (Activa)
-          </button>
-
-          {backups.map((b) => (
-            <button
-              key={b.id}
-              type="button"
-              onClick={() => setSelectedFileId(b.id)}
-              title={`Consultar copia cerrada: ${b.name} (${b.updatedAt})`}
-              className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                selectedFileId === b.id
-                  ? 'bg-amber-500/25 text-amber-300 border border-amber-400/60'
-                  : 'bg-[#0d1017] text-gray-300 hover:text-amber-300 border border-white/10'
-              }`}
-            >
-              {b.shortLabel}
-            </button>
-          ))}
-        </div>
       </div>
 
       {notification && (
@@ -2524,7 +2707,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           }`}
         >
           <Calendar className="w-3.5 h-3.5" />
-          <span>Panel Supervisor (7 Módulos)</span>
+          <span>Inicio / Avisos</span>
         </button>
 
         <button
@@ -2570,6 +2753,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       {isModoDigitacionOpen && (
         <CuadreFModoDigitacionView
           weekData={weekData}
+          masterCatalog={masterCatalogState}
           selectedDay={selectedDay}
           onSelectDay={setSelectedDay}
           selectedLine={selectedLine}
@@ -2590,6 +2774,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           onOpenCsvUpload={(preselectedSheet) =>
             openCsvUploadModal(preselectedSheet || 'PO_NS FullDye & Apparel')
           }
+          onOpenSupervisorModal={() => setIsSupervisorModalOpen(true)}
           onClose={() => setIsModoDigitacionOpen(false)}
         />
       )}
@@ -2610,6 +2795,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           loadingAllSupervisors={loadingAllSupervisors}
           readyOrderKeys={readyOrderKeys}
           excludedOrderKeys={excludedOrderKeys}
+          weeklyValidation={weeklyValidation}
           onToggleReadyOrder={handleToggleReadyOrder}
           onToggleExcludedOrder={handleToggleExcludedOrder}
           onRefreshAll={() => {
@@ -2621,13 +2807,14 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             setSelectedDay(day);
             setSelectedLine(line);
             setModuleSubMode('CAPTURA');
+            setIsModoDigitacionOpen(true);
             setActiveView('DIAS_LINEAS');
           }}
           commitCellChange={commitCellChange}
         />
       )}
 
-      {/* VISTA 1: PANEL DE DÍAS / MÓDULOS + HOJA DEL SUPERVISOR */}
+      {/* VISTA 1: INICIO LIMPIO (SOLO AVISOS DE ERRORES + ACCESO A HOJA SUPERVISOR EN MODAL) */}
       {activeView === 'DIAS_LINEAS' && (
         <div className="space-y-4">
           {weeklyValidation.activeDayAlerts.length > 0 && (
@@ -2705,6 +2892,16 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             </div>
           )}
 
+          {weeklyValidation.activeDayAlerts.length === 0 &&
+            weeklyValidation.moduleMismatchAlerts.length === 0 && (
+              <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2 font-bold">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>
+                  Sin errores de PO ni diferencias de módulo en {selectedDay}. Todo cuadrado.
+                </span>
+              </div>
+            )}
+
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-[#12161f] border border-white/10 rounded-2xl p-3.5">
               <div className="text-[10px] font-bold uppercase text-gray-400">
@@ -2768,6 +2965,16 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {/* Botón para abrir Hoja del Supervisor en Modal */}
+                <button
+                  type="button"
+                  onClick={() => setIsSupervisorModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-black border border-amber-400/50 text-xs font-black transition-all cursor-pointer"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Hoja Supervisor ({supervisorTabName})</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => setIsPrintModalOpen(true)}
@@ -2983,7 +3190,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
               </div>
             )}
 
-            {/* RESULTADOS DE BÚSQUEDA GLOBAL (solo cuando escribes en el buscador) */}
+            {/* RESULTADOS DE BÚSQUEDA GLOBAL */}
             {isGlobalSearchActive && (
               <div className="overflow-x-auto max-h-[52vh] custom-scrollbar border border-white/10 rounded-xl">
                 {loadingDay ? (
@@ -3294,40 +3501,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
               />
             )}
           </div>
-
-          {/* PANEL DE HOJA DEL SUPERVISOR + CAPTURAS CTRL+V */}
-          <CuadreFSupervisorPanel
-            parsedSupervisor={parsedSupervisor}
-            supervisorTabName={supervisorTabName}
-            selectedLine={selectedLine}
-            selectedFileId={selectedFileId}
-            isReadOnlyBackup={isReadOnlyBackup}
-            loadingSupervisor={loadingSupervisor}
-            hideZeroPcRows={hideZeroPcRows}
-            setHideZeroPcRows={setHideZeroPcRows}
-            hiddenOrderIds={hiddenOrderIds}
-            setHiddenOrderIds={setHiddenOrderIds}
-            visibleC1Orders={visibleC1Orders}
-            visibleC2Orders={visibleC2Orders}
-            visibleSingleOrders={visibleSingleOrders}
-            totalOrdersCount={totalOrdersCount}
-            visibleOrdersCount={visibleOrdersCount}
-            zeroPcCount={zeroPcCount}
-            faltaAlmacenByLine={faltaAlmacenByLine}
-            setFaltaAlmacenByLine={setFaltaAlmacenByLine}
-            getAlmacenKeyForLine={getAlmacenKeyForLine}
-            commitFaltaAlmacenForLine={commitFaltaAlmacenForLine}
-            activeScreenshotsList={activeScreenshotsList}
-            onPasteScreenshot={handlePasteScreenshot}
-            onFileUploadScreenshot={handleFileUploadScreenshot}
-            onUpdateScreenshotLabel={updateScreenshotLabel}
-            onRemoveSingleScreenshot={removeSingleScreenshot}
-            onClearAllScreenshots={handleClearAllScreenshots}
-            onOpenPrintModal={() => setIsPrintModalOpen(true)}
-            onRefreshSupervisor={() =>
-              loadSupervisorSheet(selectedLine, selectedFileId, false)
-            }
-          />
         </div>
       )}
 
@@ -3462,6 +3635,290 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         </div>
       )}
 
+      {/* MODAL 1: HOJA DEL SUPERVISOR (Se abre desde Inicio o Modo Digitación) */}
+      {isSupervisorModalOpen && (
+        <div className="fixed inset-0 z-[10020] flex items-center justify-center p-3 md:p-5 bg-black/85 backdrop-blur-md">
+          <div className="bg-[#0d1017] border border-amber-400/50 rounded-2xl w-full max-w-[1550px] max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="bg-[#12161f] px-4 py-3 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-black uppercase text-amber-300 flex items-center gap-1.5">
+                  <Eye className="w-4 h-4" /> Hoja del Supervisor • {supervisorTabName}
+                </span>
+                <div className="flex flex-wrap items-center gap-1 ml-2">
+                  {LINEAS_CUADRE_F.map((lKey) => (
+                    <button
+                      key={lKey}
+                      type="button"
+                      onClick={() => setSelectedLine(lKey)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black cursor-pointer transition-all ${
+                        selectedLine === lKey
+                          ? 'bg-amber-400 text-black'
+                          : 'bg-white/5 text-gray-300 hover:bg-white/10'
+                      }`}
+                    >
+                      {lKey}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsSupervisorModalOpen(false)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+                <span>Cerrar</span>
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 custom-scrollbar">
+              <CuadreFSupervisorPanel
+                parsedSupervisor={parsedSupervisor}
+                supervisorTabName={supervisorTabName}
+                selectedLine={selectedLine}
+                selectedFileId={selectedFileId}
+                isReadOnlyBackup={isReadOnlyBackup}
+                loadingSupervisor={loadingSupervisor}
+                hideZeroPcRows={hideZeroPcRows}
+                setHideZeroPcRows={setHideZeroPcRows}
+                hiddenOrderIds={hiddenOrderIds}
+                setHiddenOrderIds={setHiddenOrderIds}
+                visibleC1Orders={visibleC1Orders}
+                visibleC2Orders={visibleC2Orders}
+                visibleSingleOrders={visibleSingleOrders}
+                totalOrdersCount={totalOrdersCount}
+                visibleOrdersCount={visibleOrdersCount}
+                zeroPcCount={zeroPcCount}
+                faltaAlmacenByLine={faltaAlmacenByLine}
+                setFaltaAlmacenByLine={setFaltaAlmacenByLine}
+                getAlmacenKeyForLine={getAlmacenKeyForLine}
+                commitFaltaAlmacenForLine={commitFaltaAlmacenForLine}
+                activeScreenshotsList={activeScreenshotsList}
+                onPasteScreenshot={handlePasteScreenshot}
+                onFileUploadScreenshot={handleFileUploadScreenshot}
+                onUpdateScreenshotLabel={updateScreenshotLabel}
+                onRemoveSingleScreenshot={removeSingleScreenshot}
+                onClearAllScreenshots={handleClearAllScreenshots}
+                onOpenPrintModal={() => setIsPrintModalOpen(true)}
+                onRefreshSupervisor={() =>
+                  loadSupervisorSheet(selectedLine, selectedFileId, false)
+                }
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 2: FALTA POR CAPTURAR AGRUPADO POR MÓDULO */}
+      {isFaltaCapturaModalOpen && (
+        <div className="fixed inset-0 z-[10025] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+          <div className="bg-white text-slate-950 border-2 border-rose-500 rounded-2xl w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="bg-slate-950 text-white px-5 py-3.5 flex items-center justify-between border-b-2 border-rose-500 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <ClipboardList className="w-5 h-5 text-rose-400" />
+                <div>
+                  <h3 className="text-sm font-black uppercase tracking-wide">
+                    Falta por Capturar por Módulo • Semana Completa
+                  </h3>
+                  <p className="text-[11px] text-slate-300">
+                    Total pendiente:{' '}
+                    <strong className="text-rose-400">
+                      {faltaPorCapturarByModule.grandFaltaPcs.toLocaleString()} piezas
+                    </strong>{' '}
+                    en{' '}
+                    <strong className="text-amber-300">
+                      {faltaPorCapturarByModule.grandFaltaOrders} órdenes
+                    </strong>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsFaltaCapturaModalOpen(false)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+                <span>Cerrar</span>
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-50">
+              {faltaPorCapturarByModule.grandFaltaOrders === 0 ? (
+                <div className="py-12 text-center space-y-1">
+                  <CheckCircle2 className="w-10 h-10 text-emerald-600 mx-auto" />
+                  <div className="text-sm font-black text-slate-900">
+                    ¡No hay piezas pendientes por capturar en ningún módulo!
+                  </div>
+                </div>
+              ) : (
+                faltaPorCapturarByModule.modules
+                  .filter((m) => m.items.length > 0)
+                  .map((mGroup) => (
+                    <div
+                      key={mGroup.module}
+                      className="rounded-xl border border-slate-300 bg-white overflow-hidden shadow-xs"
+                    >
+                      <div className="bg-slate-900 text-white px-3.5 py-2 flex items-center justify-between text-xs font-black">
+                        <span className="text-emerald-400">{mGroup.module}</span>
+                        <span className="px-2 py-0.5 rounded bg-rose-600 text-white font-mono">
+                          {mGroup.items.length} orden(es) • Falta: {mGroup.totalFalta.toLocaleString()} pcs
+                        </span>
+                      </div>
+                      <table className="w-full text-left text-xs border-collapse font-mono">
+                        <thead>
+                          <tr className="bg-slate-100 border-b border-slate-300 text-[10px] font-sans font-black uppercase text-slate-700">
+                            <th className="py-2 px-3">PO / Contrato</th>
+                            <th className="py-2 px-3">Estilo</th>
+                            <th className="py-2 px-3">Color</th>
+                            <th className="py-2 px-3">Días</th>
+                            <th className="py-2 px-3 text-right">Reportado</th>
+                            <th className="py-2 px-3 text-right">Capturado</th>
+                            <th className="py-2 px-3 text-right text-rose-700">Falta</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {mGroup.items.map((it) => (
+                            <tr key={it.orden} className="hover:bg-slate-50">
+                              <td className="py-1.5 px-3 font-black text-slate-950">{it.orden}</td>
+                              <td className="py-1.5 px-3 font-sans font-bold text-slate-700">
+                                {it.estilo || '—'}
+                              </td>
+                              <td className="py-1.5 px-3 text-slate-600">{it.color || '—'}</td>
+                              <td className="py-1.5 px-3 font-sans text-[11px] font-bold text-slate-600">
+                                {it.days.join(', ')}
+                              </td>
+                              <td className="py-1.5 px-3 text-right font-bold text-blue-800">
+                                {it.reportado.toLocaleString()}
+                              </td>
+                              <td className="py-1.5 px-3 text-right font-bold text-emerald-700">
+                                {it.capturado.toLocaleString()}
+                              </td>
+                              <td className="py-1.5 px-3 text-right font-black text-rose-700 bg-rose-50">
+                                {it.falta.toLocaleString()}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 3: SEMANA ACTUAL Y HISTORIAL DE SEMANAS (ESTÉTICA MODO DIGITACIÓN) */}
+      {isWeeksModalOpen && (
+        <div className="fixed inset-0 z-[10030] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+          <div className="bg-white text-slate-950 border-2 border-emerald-500 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="bg-slate-950 text-white px-5 py-3.5 flex items-center justify-between border-b-2 border-emerald-500 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-300">
+                  <History className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black uppercase tracking-wide">
+                    Semanas de Producción • Cuadre F (6.1)
+                  </h3>
+                  <p className="text-[11px] text-slate-300">
+                    Selecciona la semana activa o consulta copias cerradas en modo lectura
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsWeeksModalOpen(false)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+                <span>Cerrar</span>
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-slate-100">
+              {/* Semana Actual */}
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedFileId('');
+                  setIsWeeksModalOpen(false);
+                }}
+                className={`w-full p-4 rounded-xl border-2 text-left flex items-center justify-between transition-all cursor-pointer ${
+                  selectedFileId === ''
+                    ? 'bg-emerald-50 border-emerald-600 shadow-sm'
+                    : 'bg-white border-slate-300 hover:border-slate-900'
+                }`}
+              >
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded bg-emerald-600 text-white font-mono text-[10px] font-black uppercase">
+                      EN VIVO
+                    </span>
+                    <span className="text-sm font-black text-slate-950">
+                      Semana Actual (Activa)
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 mt-1">
+                    Libro maestro editable en tiempo real (Lunes a Sábado)
+                  </p>
+                </div>
+                {selectedFileId === '' && (
+                  <span className="px-3 py-1 rounded-lg bg-slate-900 text-emerald-400 font-mono text-xs font-black">
+                    ✓ Seleccionada
+                  </span>
+                )}
+              </button>
+
+              {/* Listado de Semanas Anteriores / Backups */}
+              {backups.length === 0 ? (
+                <div className="p-6 text-center rounded-xl bg-white border border-slate-300 text-xs text-slate-500">
+                  No hay copias de semanas anteriores registradas aún.
+                </div>
+              ) : (
+                backups.map((b, idx) => {
+                  const isSel = selectedFileId === b.id;
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedFileId(b.id);
+                        setIsWeeksModalOpen(false);
+                      }}
+                      className={`w-full p-3.5 rounded-xl border-2 text-left flex items-center justify-between transition-all cursor-pointer ${
+                        isSel
+                          ? 'bg-amber-50 border-amber-500 shadow-sm'
+                          : 'bg-white border-slate-300 hover:border-slate-800'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 rounded bg-slate-900 text-amber-300 font-mono text-[10px] font-black">
+                            #{backups.length - idx}
+                          </span>
+                          <span className="text-xs font-black text-slate-950">{b.shortLabel}</span>
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-bold">
+                            <Lock className="w-2.5 h-2.5" /> Solo Lectura
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 font-mono mt-1">
+                          {b.name} {b.updatedAt ? `• Guardado: ${b.updatedAt}` : ''}
+                        </div>
+                      </div>
+                      {isSel && (
+                        <span className="px-3 py-1 rounded-lg bg-amber-500 text-black font-mono text-xs font-black">
+                          ✓ Activa
+                        </span>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* MODAL COMPARTIDO SUBIR CSV A BASE DE DATOS MAESTRA */}
       <MasterDbCsvModal
         isOpen={isCsvModalOpen}
@@ -3492,7 +3949,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
       {/* MODAL DE IMPRESIÓN */}
       {isPrintModalOpen && parsedSupervisor && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+        <div className="fixed inset-0 z-[10040] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
           <div className="bg-[#12161f] border border-[#00f2fe]/45 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <span className="text-xs font-black uppercase text-[#00f2fe] flex items-center gap-2">
@@ -3597,7 +4054,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
       {/* Modal Confirmar Reiniciar Semana */}
       {isRestartModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+        <div className="fixed inset-0 z-[10040] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
           <div className="bg-[#12161f] border border-amber-500/50 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <span className="text-xs font-black uppercase text-amber-400 flex items-center gap-2">
