@@ -120,6 +120,59 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
   const dbDropdownRef = useRef<HTMLDivElement | null>(null);
 
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const skipNextBlurKeyRef = useRef<string | null>(null);
+
+  // Limpiar borradores locales SOLO cuando weekData ya confirmó el mismo valor guardado
+  useEffect(() => {
+    const keys = Object.keys(draftCells);
+    if (keys.length === 0) return;
+
+    const toClear: string[] = [];
+    for (const key of keys) {
+      const parts = key.split('_');
+      if (parts.length < 4) continue;
+      const [dia, lineKey, rowNumStr, field] = parts;
+      const rowNum = Number(rowNumStr);
+      const blk = weekData[dia as DiaSemana]?.[lineKey];
+      const row = blk?.rows.find((r) => r.rowNumber === rowNum);
+      if (!row) continue;
+
+      const draftVal = draftCells[key];
+      if (field === 'orden') {
+        if (draftVal.trim().toUpperCase() === String(row.orden || '').trim().toUpperCase()) {
+          toClear.push(key);
+        }
+      } else if (field === 'reportado') {
+        if (roundCleanF(Number(draftVal) || 0) === roundCleanF(Number(row.reportado) || 0)) {
+          toClear.push(key);
+        }
+      } else if (field === 'rev') {
+        if (roundCleanF(Number(draftVal) || 0) === roundCleanF(Number(row.rev) || 0)) {
+          toClear.push(key);
+        }
+      } else if (field === 'fbRev') {
+        if (roundCleanF(Number(draftVal) || 0) === roundCleanF(Number(row.fbRev) || 0)) {
+          toClear.push(key);
+        }
+      } else if (field === 'falditas') {
+        if (roundCleanF(Number(draftVal) || 0) === roundCleanF(Number(row.falditas) || 0)) {
+          toClear.push(key);
+        }
+      } else if (field === 'comentario') {
+        if (draftVal.trim() === String(row.comentario || '').trim()) {
+          toClear.push(key);
+        }
+      }
+    }
+
+    if (toClear.length > 0) {
+      setDraftCells((prev) => {
+        const next = { ...prev };
+        for (const k of toClear) delete next[k];
+        return next;
+      });
+    }
+  }, [weekData, draftCells, setDraftCells]);
 
   useEffect(() => {
     const handleOutside = (ev: MouseEvent) => {
@@ -663,6 +716,10 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                   const falditasKey = `${selectedDay}_${rowModule}_${row.rowNumber}_falditas`;
                   const comKey = `${selectedDay}_${rowModule}_${row.rowNumber}_comentario`;
 
+                  const cleanRev = roundCleanF(Number(row.rev) || 0);
+                  const cleanFbRev = roundCleanF(Number(row.fbRev) || 0);
+                  const cleanFalditas = roundCleanF(Number(row.falditas) || 0);
+
                   const ordenDisplay =
                     draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : row.orden;
                   const repDisplay =
@@ -670,25 +727,25 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                       ? draftCells[repKey]
                       : row.reportado === 0 && row.orden === ''
                       ? ''
-                      : String(row.reportado);
+                      : String(roundCleanF(Number(row.reportado) || 0));
                   const revDisplay =
                     draftCells[revKey] !== undefined
                       ? draftCells[revKey]
-                      : row.rev === 0
+                      : cleanRev === 0
                       ? ''
-                      : String(row.rev);
+                      : String(cleanRev);
                   const fbRevDisplay =
                     draftCells[fbRevKey] !== undefined
                       ? draftCells[fbRevKey]
-                      : row.fbRev === 0
+                      : cleanFbRev === 0
                       ? ''
-                      : String(row.fbRev);
+                      : String(cleanFbRev);
                   const falditasDisplay =
                     draftCells[falditasKey] !== undefined
                       ? draftCells[falditasKey]
-                      : row.falditas === 0
+                      : cleanFalditas === 0
                       ? ''
-                      : String(row.falditas);
+                      : String(cleanFalditas);
                   const comDisplay =
                     draftCells[comKey] !== undefined ? draftCells[comKey] : row.comentario;
 
@@ -832,24 +889,37 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                               }))
                             }
                             onBlur={(e) => {
-                              const val = e.target.value;
-                              setDraftCells((prev) => {
-                                const next = { ...prev };
-                                delete next[ordenKey];
-                                return next;
-                              });
-                              commitCellChange(row, 'orden', val, rowModule);
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                const val = (e.target as HTMLInputElement).value;
+                              if (skipNextBlurKeyRef.current === ordenKey) {
+                                skipNextBlurKeyRef.current = null;
+                                return;
+                              }
+                              const val = e.target.value.toUpperCase();
+                              if (val.trim() !== String(row.orden || '').trim().toUpperCase()) {
+                                setDraftCells((prev) => ({ ...prev, [ordenKey]: val }));
+                                commitCellChange(row, 'orden', val, rowModule);
+                              } else {
                                 setDraftCells((prev) => {
                                   const next = { ...prev };
                                   delete next[ordenKey];
                                   return next;
                                 });
-                                commitCellChange(row, 'orden', val, rowModule);
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                skipNextBlurKeyRef.current = ordenKey;
+                                const val = (e.target as HTMLInputElement).value.toUpperCase();
+                                if (val.trim() !== String(row.orden || '').trim().toUpperCase()) {
+                                  setDraftCells((prev) => ({ ...prev, [ordenKey]: val }));
+                                  commitCellChange(row, 'orden', val, rowModule);
+                                } else {
+                                  setDraftCells((prev) => {
+                                    const next = { ...prev };
+                                    delete next[ordenKey];
+                                    return next;
+                                  });
+                                }
                                 focusNextStep(rowIndex, 'orden');
                               } else {
                                 handleVerticalArrow(e, rowIndex, 'orden');
@@ -907,24 +977,37 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                             setDraftCells((prev) => ({ ...prev, [repKey]: e.target.value }))
                           }
                           onBlur={(e) => {
+                            if (skipNextBlurKeyRef.current === repKey) {
+                              skipNextBlurKeyRef.current = null;
+                              return;
+                            }
                             const val = e.target.value;
-                            setDraftCells((prev) => {
-                              const next = { ...prev };
-                              delete next[repKey];
-                              return next;
-                            });
-                            commitCellChange(row, 'reportado', val, rowModule);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              const val = (e.target as HTMLInputElement).value;
+                            if (roundCleanF(Number(val) || 0) !== roundCleanF(Number(row.reportado) || 0)) {
+                              setDraftCells((prev) => ({ ...prev, [repKey]: val }));
+                              commitCellChange(row, 'reportado', val, rowModule);
+                            } else {
                               setDraftCells((prev) => {
                                 const next = { ...prev };
                                 delete next[repKey];
                                 return next;
                               });
-                              commitCellChange(row, 'reportado', val, rowModule);
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              skipNextBlurKeyRef.current = repKey;
+                              const val = (e.target as HTMLInputElement).value;
+                              if (roundCleanF(Number(val) || 0) !== roundCleanF(Number(row.reportado) || 0)) {
+                                setDraftCells((prev) => ({ ...prev, [repKey]: val }));
+                                commitCellChange(row, 'reportado', val, rowModule);
+                              } else {
+                                setDraftCells((prev) => {
+                                  const next = { ...prev };
+                                  delete next[repKey];
+                                  return next;
+                                });
+                              }
                               focusNextStep(rowIndex, 'reportado');
                             } else {
                               handleVerticalArrow(e, rowIndex, 'reportado');
@@ -966,12 +1049,16 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                               }
                               onBlur={(e) => {
                                 const val = e.target.value;
-                                setDraftCells((prev) => {
-                                  const next = { ...prev };
-                                  delete next[revKey];
-                                  return next;
-                                });
-                                commitCellChange(row, 'rev', val, rowModule);
+                                if (roundCleanF(Number(val) || 0) !== cleanRev) {
+                                  setDraftCells((prev) => ({ ...prev, [revKey]: val }));
+                                  commitCellChange(row, 'rev', val, rowModule);
+                                } else {
+                                  setDraftCells((prev) => {
+                                    const next = { ...prev };
+                                    delete next[revKey];
+                                    return next;
+                                  });
+                                }
                               }}
                               className="w-20 px-2 py-1 text-right rounded-lg bg-white border border-cyan-400 focus:border-slate-950 font-mono text-xs font-bold text-cyan-900 outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                             />
@@ -987,12 +1074,16 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                               }
                               onBlur={(e) => {
                                 const val = e.target.value;
-                                setDraftCells((prev) => {
-                                  const next = { ...prev };
-                                  delete next[fbRevKey];
-                                  return next;
-                                });
-                                commitCellChange(row, 'fbRev', val, rowModule);
+                                if (roundCleanF(Number(val) || 0) !== cleanFbRev) {
+                                  setDraftCells((prev) => ({ ...prev, [fbRevKey]: val }));
+                                  commitCellChange(row, 'fbRev', val, rowModule);
+                                } else {
+                                  setDraftCells((prev) => {
+                                    const next = { ...prev };
+                                    delete next[fbRevKey];
+                                    return next;
+                                  });
+                                }
                               }}
                               className="w-20 px-2 py-1 text-right rounded-lg bg-white border border-cyan-400 focus:border-slate-950 font-mono text-xs font-bold text-cyan-900 outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                             />
@@ -1015,12 +1106,16 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                             }
                             onBlur={(e) => {
                               const val = e.target.value;
-                              setDraftCells((prev) => {
-                                const next = { ...prev };
-                                delete next[falditasKey];
-                                return next;
-                              });
-                              commitCellChange(row, 'falditas', val, rowModule);
+                              if (roundCleanF(Number(val) || 0) !== cleanFalditas) {
+                                setDraftCells((prev) => ({ ...prev, [falditasKey]: val }));
+                                commitCellChange(row, 'falditas', val, rowModule);
+                              } else {
+                                setDraftCells((prev) => {
+                                  const next = { ...prev };
+                                  delete next[falditasKey];
+                                  return next;
+                                });
+                              }
                             }}
                             className="w-20 px-2 py-1 text-right rounded-lg bg-white border border-pink-400 focus:border-slate-950 font-mono text-xs font-bold text-pink-900 outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                           />
@@ -1041,24 +1136,37 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                             setDraftCells((prev) => ({ ...prev, [comKey]: e.target.value }))
                           }
                           onBlur={(e) => {
+                            if (skipNextBlurKeyRef.current === comKey) {
+                              skipNextBlurKeyRef.current = null;
+                              return;
+                            }
                             const val = e.target.value;
-                            setDraftCells((prev) => {
-                              const next = { ...prev };
-                              delete next[comKey];
-                              return next;
-                            });
-                            commitCellChange(row, 'comentario', val, rowModule);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              const val = (e.target as HTMLInputElement).value;
+                            if (val.trim() !== String(row.comentario || '').trim()) {
+                              setDraftCells((prev) => ({ ...prev, [comKey]: val }));
+                              commitCellChange(row, 'comentario', val, rowModule);
+                            } else {
                               setDraftCells((prev) => {
                                 const next = { ...prev };
                                 delete next[comKey];
                                 return next;
                               });
-                              commitCellChange(row, 'comentario', val, rowModule);
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              skipNextBlurKeyRef.current = comKey;
+                              const val = (e.target as HTMLInputElement).value;
+                              if (val.trim() !== String(row.comentario || '').trim()) {
+                                setDraftCells((prev) => ({ ...prev, [comKey]: val }));
+                                commitCellChange(row, 'comentario', val, rowModule);
+                              } else {
+                                setDraftCells((prev) => {
+                                  const next = { ...prev };
+                                  delete next[comKey];
+                                  return next;
+                                });
+                              }
                               focusNextStep(rowIndex, 'comentario');
                             } else {
                               handleVerticalArrow(e, rowIndex, 'comentario');
