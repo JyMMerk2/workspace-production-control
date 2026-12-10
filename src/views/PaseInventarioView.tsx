@@ -283,6 +283,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   const [isCreatingBreakdown, setIsCreatingBreakdown] = useState<boolean>(false);
   const [sizeBreakdownBaseLabel, setSizeBreakdownBaseLabel] = useState<string>('');
   const [sizeBreakdownRows, setSizeBreakdownRows] = useState<SizeBreakdownDraftRow[]>([]);
+  const [focusedBreakdownRowKey, setFocusedBreakdownRowKey] = useState<string | number | null>(null);
   const [breakdownColA, setBreakdownColA] = useState<boolean>(true);
   const [breakdownColI, setBreakdownColI] = useState<boolean>(false);
   const [breakdownUbicacion, setBreakdownUbicacion] = useState<string>('');
@@ -464,6 +465,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setSelectedItem(null);
     setIsCreatingBreakdown(false);
     setSizeBreakdownRows([]);
+    setFocusedBreakdownRowKey(null);
     setSizeBreakdownBaseLabel('');
     setBreakdownHasPendingChanges(false);
     setItemsList([]);
@@ -776,6 +778,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setLastNotFoundQuery('');
     setSizeBreakdownBaseLabel(baseLabel);
     setSizeBreakdownRows(drafts);
+    setFocusedBreakdownRowKey(drafts[0]?.item.rowNumber ?? null);
     setBreakdownColA(allAlreadyValidated);
     setBreakdownColI(allAlreadyLocked);
     setBreakdownUbicacion(sorted[0]?.colH_Ubicacion || selectedUbicaciones[0] || '');
@@ -791,8 +794,9 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     const defaultUbi =
       selectedUbicaciones[0] || ubicacionInput.trim().toUpperCase() || '';
 
+    const tempId = `new_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const newRow: SizeBreakdownDraftRow = {
-      tempId: `new_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      tempId,
       isNew: true,
       item: {
         rowNumber: -1,
@@ -822,6 +826,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setIsCreatingBreakdown(true);
     setSizeBreakdownBaseLabel(base || cleanInput);
     setSizeBreakdownRows([newRow]);
+    setFocusedBreakdownRowKey(tempId);
     setBreakdownColA(true);
     setBreakdownColI(false);
     setBreakdownUbicacion(defaultUbi);
@@ -834,8 +839,9 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   const handleAgregarFilaSize = () => {
     const defaultUbi =
       breakdownUbicacion.trim().toUpperCase() || selectedUbicaciones[0] || '';
+    const tempId = `new_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const newRow: SizeBreakdownDraftRow = {
-      tempId: `new_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      tempId,
       isNew: true,
       item: {
         rowNumber: -1,
@@ -860,6 +866,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       colN: 0,
     };
     setSizeBreakdownRows((prev) => [...prev, newRow]);
+    setFocusedBreakdownRowKey(tempId);
     setBreakdownHasPendingChanges(true);
   };
 
@@ -869,11 +876,15 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       setBreakdownHasPendingChanges(next.some((r) => r.isNew));
       return next;
     });
+    if (focusedBreakdownRowKey === tempId) {
+      setFocusedBreakdownRowKey(null);
+    }
   };
 
   const seleccionarItemParaEditar = useCallback((it: InventoryItem) => {
     setIsCreatingBreakdown(false);
     setSizeBreakdownRows([]);
+    setFocusedBreakdownRowKey(null);
     setSizeBreakdownBaseLabel('');
     setBreakdownHasPendingChanges(false);
     setLastNotFoundQuery('');
@@ -905,7 +916,6 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
           active.tagName === 'TEXTAREA' ||
           active.tagName === 'SELECT');
 
-      // Si el cursor está dentro de un input (ej. buscador o tabla Size Breakdown), respetar su comportamiento propio
       if (isEditingFormField) return;
 
       e.preventDefault();
@@ -1015,6 +1025,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
           setSelectedItem(null);
           setIsCreatingBreakdown(false);
           setSizeBreakdownRows([]);
+          setFocusedBreakdownRowKey(null);
           setSizeBreakdownBaseLabel('');
           setBreakdownHasPendingChanges(false);
           setLastNotFoundQuery(queryTerm.trim());
@@ -1073,6 +1084,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       } else {
         setIsCreatingBreakdown(false);
         setSizeBreakdownRows([]);
+        setFocusedBreakdownRowKey(null);
         setSizeBreakdownBaseLabel('');
         setBreakdownHasPendingChanges(false);
         if (ubisNorm.length === 0) {
@@ -1184,6 +1196,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setSelectedUbicaciones(nextList);
     setSelectedItem(null);
     setSizeBreakdownRows([]);
+    setFocusedBreakdownRowKey(null);
     setSizeBreakdownBaseLabel('');
     setBreakdownHasPendingChanges(false);
     ejecutarBusqueda('', nextList);
@@ -1199,6 +1212,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setShowUbiDropdown(false);
     setSelectedItem(null);
     setSizeBreakdownRows([]);
+    setFocusedBreakdownRowKey(null);
     setSizeBreakdownBaseLabel('');
     setBreakdownHasPendingChanges(false);
     ejecutarBusqueda('', []);
@@ -1208,6 +1222,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setSelectedItem(null);
     setIsCreatingBreakdown(false);
     setSizeBreakdownRows([]);
+    setFocusedBreakdownRowKey(null);
     setSizeBreakdownBaseLabel('');
     setBreakdownHasPendingChanges(false);
     setIsUnlockedByPin(false);
@@ -2408,6 +2423,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                 const bal = (effE - effG) + effN;
                 const dif = bal - (Number(it.colD_NetSuite) || 0);
                 const itemEnRevision = !it.colI_Candado && tieneMarcaRevision(it.colL_Comentario);
+                const isActiveBreakdownCursor =
+                  Boolean(draftMatch) && focusedBreakdownRowKey === it.rowNumber;
                 const isHighlighted =
                   selectedItem?.rowNumber === it.rowNumber || Boolean(draftMatch);
 
@@ -2419,7 +2436,9 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     }}
                     onClick={() => seleccionarItemParaEditar(it)}
                     className={`p-3 rounded-xl border transition-all cursor-pointer flex items-center justify-between ${
-                      isHighlighted
+                      isActiveBreakdownCursor
+                        ? 'bg-amber-400/25 border-amber-300 ring-2 ring-amber-400/60 shadow-[0_0_18px_rgba(245,158,11,0.45)]'
+                        : isHighlighted
                         ? 'bg-amber-500/15 border-amber-400 shadow-[0_0_12px_rgba(245,158,11,0.25)]'
                         : itemEnRevision
                         ? 'bg-orange-500/5 border-orange-500/30 hover:border-orange-400/50'
@@ -2613,7 +2632,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                 )}
               </div>
 
-              {/* Tabla de Size Breakdown (Enter/↑/↓ sube o baja de fila; ←/→ ajusta cantidad ±1) */}
+              {/* Tabla de Size Breakdown (Enter/↑/↓ sube o baja de fila; ←/→ ajusta cantidad ±1; fila activa resaltada) */}
               <div className="bg-[#0d1017] border border-white/10 rounded-xl overflow-hidden">
                 <div className="overflow-x-auto max-h-[360px] custom-scrollbar">
                   <table className="w-full text-left border-collapse text-xs">
@@ -2640,10 +2659,30 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                         const bal = (alm - sal) + n7;
                         const dif = bal - ns;
                         const rowLocked = Boolean(!draft.isNew && it.isLocked && !isUnlockedByPin);
+                        const isRowActive = focusedBreakdownRowKey === rowKey;
+
+                        const activateRowFocus = (e?: React.FocusEvent<HTMLInputElement>) => {
+                          setFocusedBreakdownRowKey(rowKey);
+                          if (!draft.isNew && it.rowNumber > 0) {
+                            leftListItemRefs.current[it.rowNumber]?.scrollIntoView({
+                              block: 'nearest',
+                              behavior: 'smooth',
+                            });
+                          }
+                          e?.target.select();
+                        };
 
                         return (
-                          <tr key={rowKey} className="hover:bg-white/[0.03]">
-                            <td className="py-2 px-3 font-black font-mono text-amber-300 whitespace-nowrap">
+                          <tr
+                            key={rowKey}
+                            onClick={() => setFocusedBreakdownRowKey(rowKey)}
+                            className={`transition-colors ${
+                              isRowActive
+                                ? 'bg-amber-500/20 border-l-4 border-l-amber-400 shadow-[inset_0_0_18px_rgba(245,158,11,0.18)]'
+                                : 'hover:bg-white/[0.04]'
+                            }`}
+                          >
+                            <td className="py-2 px-3 font-black font-mono whitespace-nowrap">
                               {draft.isNew ? (
                                 <input
                                   ref={(el) => {
@@ -2652,7 +2691,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                                   type="text"
                                   value={draft.sizeLabel}
                                   placeholder="Ej. 11"
-                                  onFocus={(e) => e.target.select()}
+                                  onFocus={activateRowFocus}
                                   onKeyDown={(e) => handleBreakdownCellKeyDown(e, idx, 'sizeLabel')}
                                   onChange={(e) =>
                                     handleUpdateSizeBreakdownField(rowKey, 'sizeLabel', e.target.value)
@@ -2660,11 +2699,23 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                                   className="w-16 bg-[#12161f] border border-[#00f2fe]/40 focus:border-[#00f2fe] rounded-lg py-1 px-2 text-xs font-mono font-black text-amber-300 uppercase outline-none"
                                 />
                               ) : (
-                                draft.sizeLabel
+                                <span
+                                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md ${
+                                    isRowActive
+                                      ? 'bg-amber-400 text-black font-black shadow-sm'
+                                      : 'text-amber-300'
+                                  }`}
+                                >
+                                  {draft.sizeLabel}
+                                </span>
                               )}
                             </td>
 
-                            <td className="py-2 px-2 font-mono text-[11px] text-gray-300">
+                            <td
+                              className={`py-2 px-2 font-mono text-[11px] ${
+                                isRowActive ? 'text-white font-bold' : 'text-gray-300'
+                              }`}
+                            >
                               {draft.isNew ? (
                                 <input
                                   ref={(el) => {
@@ -2673,7 +2724,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                                   type="text"
                                   value={draft.colB}
                                   placeholder="Código Col B..."
-                                  onFocus={(e) => e.target.select()}
+                                  onFocus={activateRowFocus}
                                   onKeyDown={(e) => handleBreakdownCellKeyDown(e, idx, 'colB')}
                                   onChange={(e) =>
                                     handleUpdateSizeBreakdownField(rowKey, 'colB', e.target.value)
@@ -2693,7 +2744,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                                   }}
                                   type="number"
                                   value={draft.colD}
-                                  onFocus={(e) => e.target.select()}
+                                  onFocus={activateRowFocus}
                                   onKeyDown={(e) => handleBreakdownCellKeyDown(e, idx, 'colD')}
                                   onChange={(e) =>
                                     handleUpdateSizeBreakdownField(rowKey, 'colD', e.target.value)
@@ -2714,12 +2765,16 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                                 disabled={rowLocked}
                                 value={draft.colE}
                                 tabIndex={idx + 1}
-                                onFocus={(e) => e.target.select()}
+                                onFocus={activateRowFocus}
                                 onKeyDown={(e) => handleBreakdownCellKeyDown(e, idx, 'colE')}
                                 onChange={(e) =>
                                   handleUpdateSizeBreakdownField(rowKey, 'colE', e.target.value)
                                 }
-                                className="w-20 bg-[#12161f] border border-amber-500/40 focus:border-amber-400 rounded-lg py-1.5 px-2 text-center font-black text-white outline-none disabled:opacity-50"
+                                className={`w-20 rounded-lg py-1.5 px-2 text-center font-black text-white outline-none disabled:opacity-50 transition-all ${
+                                  isRowActive
+                                    ? 'bg-[#0b0e14] border-2 border-amber-400 ring-2 ring-amber-400/30'
+                                    : 'bg-[#12161f] border border-amber-500/40 focus:border-amber-400'
+                                }`}
                               />
                             </td>
 
@@ -2731,12 +2786,16 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                                 type="number"
                                 disabled={rowLocked}
                                 value={draft.colG}
-                                onFocus={(e) => e.target.select()}
+                                onFocus={activateRowFocus}
                                 onKeyDown={(e) => handleBreakdownCellKeyDown(e, idx, 'colG')}
                                 onChange={(e) =>
                                   handleUpdateSizeBreakdownField(rowKey, 'colG', e.target.value)
                                 }
-                                className="w-16 bg-[#12161f] border border-rose-500/35 focus:border-rose-400 rounded-lg py-1.5 px-1.5 text-center font-bold text-white outline-none disabled:opacity-50"
+                                className={`w-16 rounded-lg py-1.5 px-1.5 text-center font-bold text-white outline-none disabled:opacity-50 transition-all ${
+                                  isRowActive
+                                    ? 'bg-[#0b0e14] border border-rose-400'
+                                    : 'bg-[#12161f] border border-rose-500/35 focus:border-rose-400'
+                                }`}
                               />
                             </td>
 
