@@ -261,7 +261,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
   const [selectedRowNumbers, setSelectedRowNumbers] = useState<number[]>([]);
   const [insertCount, setInsertCount] = useState<number>(1);
-  const [insertPosition, setInsertPosition] = useState<'above' | 'below'>('above');
+  const [insertPosition, setInsertPosition] = useState<'above' | 'below'>('below');
   const [insertAnchorRow, setInsertAnchorRow] = useState<number>(2);
   const [isRowActionLoading, setIsRowActionLoading] = useState<boolean>(false);
   const [confirmClearAllArmed, setConfirmClearAllArmed] = useState<boolean>(false);
@@ -271,6 +271,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const mutationQueueRef = useRef<PendingCellMutation[]>([]);
   const isProcessingQueueRef = useRef<boolean>(false);
   const inFlightMutationKeysRef = useRef<Set<string>>(new Set());
+  const inFlightRowOpsCountRef = useRef<number>(0);
   const skipGlobalBlurKeyRef = useRef<string | null>(null);
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
@@ -578,6 +579,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         const res = await callCuadreMGAS({ action: 'GET_DAY_DATA', fileId, day: dayKey });
         if (res && res.success && res.lines) {
           if (
+            inFlightRowOpsCountRef.current > 0 ||
             inFlightMutationKeysRef.current.size > 0 ||
             mutationQueueRef.current.some((m) => m.day === dayKey)
           ) {
@@ -613,6 +615,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         const res = await callCuadreMGAS({ action: 'GET_WEEK_DATA', fileId });
         if (res && res.success && res.weekLines) {
           if (
+            inFlightRowOpsCountRef.current > 0 ||
             inFlightMutationKeysRef.current.size > 0 ||
             mutationQueueRef.current.length > 0
           ) {
@@ -902,7 +905,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   useEffect(() => {
     const interval = setInterval(() => {
       if (document.hidden) return;
-      if (pendingSyncCount > 0 || isRowActionLoading || savingSummaryCell) return;
+      if (pendingSyncCount > 0 || isRowActionLoading || inFlightRowOpsCountRef.current > 0 || savingSummaryCell) return;
       if (Object.keys(draftCells).length > 0 || Object.keys(summaryDraftCells).length > 0) return;
 
       if (activeView === 'DIAS_LINEAS') {
@@ -1245,105 +1248,261 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     }
   };
 
-  const handleInsertRows = async (
-    anchorRowNumber: number,
-    position: 'above' | 'below',
-    countToInsert: number
-  ) => {
-    if (isReadOnlyBackup || isRowActionLoading) return;
-    setIsRowActionLoading(true);
-    setNotification(null);
+  // Inserción optimista en 0 ms + sincronización en segundo plano sin bloquear la UI
+  const handleInsertRows = useCallback(
+    async (
+      anchorRowNumber: number,
+      position: 'above' | 'below',
+      countToInsert: number
+    ) => {
+      if (isReadOnlyBackup) return;
+      const safeCount = Math.max(1, Math.min(50, Number(countToInsert) || 1));
+      const targetStartRow =
+        position === 'below'
+          ? Math.max(2, anchorRowNumber + 1)
+          : Math.max(2, anchorRowNumber);
 
-    const targetStartRow =
-      position === 'below'
-        ? Math.min(98, anchorRowNumber + 1)
-        : Math.max(2, anchorRowNumber);
+      // 1. Actualizar estado local inmediatamente (0 ms) para evitar esperas y clics perdidos
+      setWeekData((prev) => {
+        const dayBlocks = prev[selectedDay] || {};
+        const currentBlock = dayBlocks[selectedLine];
+        if (!currentBlock) return prev;
 
-    try {
-      const res = await callCuadreMGAS({
-        action: 'INSERT_ROWS',
-        fileId: selectedFileId,
-        day: selectedDay,
-        line: selectedLine,
-        atRow: String(targetStartRow),
-        count: String(countToInsert),
+        const existingRows = currentBlock.rows;
+        const insertIdx = existingRows.findIndex((r) => r.rowNumber >= targetStartRow);
+        const actualIdx = insertIdx === -1 ? existingRows.length : insertIdx;
+
+        const blankRows: CuadreLineRow[] = Array.from({ length: safeCount }, (_, i) => ({
+          rowNumber: targetStartRow + i,
+          orden: '',
+          estilo: '',
+          color: '',
+          pide: 0,
+          capturadoEn: '',
+          capturado: 0,
+          reportado: 0,
+          comentario: '',
+          isEmpty: true,
+        }));
+
+        const before = existingRows.slice(0, actualIdx);
+        const after = existingRows.slice(actualIdx).map((r) => ({
+          ...r,
+          rowNumber: r.rowNumber + safeCount,
+        }));
+
+        const mergedRows = [...before, ...blankRows, ...after];
+        const nextState = {
+          ...prev,
+          [selectedDay]: {
+            ...dayBlocks,
+            [selectedLine]: {
+              ...currentBlock,
+              rows: mergedRows,
+            },
+          },
+        };
+        persistWeekCache(selectedFileId, nextState);
+        return nextState;
       });
 
-      if (res && res.success && res.lines) {
-        setWeekData((prev) => {
-          const next = enrichWeekDataWithMasterCatalogM(
-            { ...prev, [selectedDay]: res.lines },
-            masterCatalogRef.current
-          );
-          persistWeekCache(selectedFileId, next);
-          return next;
+      setDraftCells((prev) => {
+        const prefix = `${selectedDay}_${selectedLine}_`;
+        const next: Record<string, string> = {};
+        Object.entries(prev).forEach(([k, v]) => {
+          if (!k.startsWith(prefix)) {
+            next[k] = v;
+            return;
+          }
+          const rest = k.slice(prefix.length);
+          const sepIdx = rest.indexOf('_');
+          const rNum = parseInt(rest.slice(0, sepIdx), 10);
+          const fieldPart = rest.slice(sepIdx + 1);
+          if (!isNaN(rNum) && rNum >= targetStartRow) {
+            next[`${prefix}${rNum + safeCount}_${fieldPart}`] = v;
+          } else {
+            next[k] = v;
+          }
         });
-        setDraftCells({});
-        setSelectedRowNumbers([]);
-        setLastSync(new Date().toLocaleTimeString());
-        loadSupervisorSheet(selectedLine, selectedFileId, true);
-        setNotification({
-          type: 'success',
-          text: `Se insertaron ${countToInsert} fila(s) ${
-            position === 'above' ? 'arriba' : 'abajo'
-          } de la fila #${anchorRowNumber} en ${selectedLine}.`,
-        });
-      } else {
-        setNotification({
-          type: 'error',
-          text: res?.error || 'No se pudieron insertar filas.',
-        });
-      }
-    } catch (err: any) {
-      setNotification({ type: 'error', text: err.message });
-    } finally {
-      setIsRowActionLoading(false);
-    }
-  };
-
-  const handleDeleteRows = async (rowsToRemove: number[]) => {
-    if (isReadOnlyBackup || isRowActionLoading || rowsToRemove.length === 0) return;
-    setIsRowActionLoading(true);
-    setNotification(null);
-
-    try {
-      const res = await callCuadreMGAS({
-        action: 'DELETE_ROWS',
-        fileId: selectedFileId,
-        day: selectedDay,
-        line: selectedLine,
-        rows: rowsToRemove.join(','),
+        return next;
       });
 
-      if (res && res.success && res.lines) {
-        setWeekData((prev) => {
-          const next = enrichWeekDataWithMasterCatalogM(
-            { ...prev, [selectedDay]: res.lines },
-            masterCatalogRef.current
-          );
-          persistWeekCache(selectedFileId, next);
-          return next;
+      setSelectedRowNumbers([]);
+      setNotification(null);
+      inFlightRowOpsCountRef.current += 1;
+      setIsRowActionLoading(true);
+
+      // 2. Sincronizar con Google Sheets en segundo plano
+      try {
+        const res = await callCuadreMGAS({
+          action: 'INSERT_ROWS',
+          fileId: selectedFileId,
+          day: selectedDay,
+          line: selectedLine,
+          atRow: String(targetStartRow),
+          count: String(safeCount),
         });
-        setDraftCells({});
-        setSelectedRowNumbers([]);
-        setLastSync(new Date().toLocaleTimeString());
-        loadSupervisorSheet(selectedLine, selectedFileId, true);
-        setNotification({
-          type: 'success',
-          text: `Se eliminaron ${rowsToRemove.length} fila(s) en ${selectedLine} (${selectedDay}).`,
-        });
-      } else {
-        setNotification({
-          type: 'error',
-          text: res?.error || 'No se pudieron eliminar las filas.',
-        });
+
+        if (res && res.success && res.lines) {
+          if (inFlightRowOpsCountRef.current === 1) {
+            setWeekData((prev) => {
+              const next = enrichWeekDataWithMasterCatalogM(
+                { ...prev, [selectedDay]: res.lines },
+                masterCatalogRef.current
+              );
+              persistWeekCache(selectedFileId, next);
+              return next;
+            });
+          }
+          setLastSync(new Date().toLocaleTimeString());
+          loadSupervisorSheet(selectedLine, selectedFileId, true);
+        } else if (res?.error) {
+          setNotification({
+            type: 'error',
+            text: res.error,
+          });
+        }
+      } catch (err: any) {
+        setNotification({ type: 'error', text: err.message });
+      } finally {
+        inFlightRowOpsCountRef.current = Math.max(0, inFlightRowOpsCountRef.current - 1);
+        if (inFlightRowOpsCountRef.current === 0) {
+          setIsRowActionLoading(false);
+        }
       }
-    } catch (err: any) {
-      setNotification({ type: 'error', text: err.message });
-    } finally {
-      setIsRowActionLoading(false);
-    }
-  };
+    },
+    [isReadOnlyBackup, selectedDay, selectedLine, selectedFileId, persistWeekCache, loadSupervisorSheet]
+  );
+
+  // Borrado optimista en 0 ms + sincronización en segundo plano sin bloquear la UI
+  const handleDeleteRows = useCallback(
+    async (rowsToRemove: number[]) => {
+      if (isReadOnlyBackup || rowsToRemove.length === 0) return;
+      const removeSet = new Set(rowsToRemove);
+      const sortedRemoved = Array.from(removeSet).sort((a, b) => a - b);
+
+      // 1. Eliminar inmediatamente en memoria (0 ms) y renumerar filas siguientes
+      setWeekData((prev) => {
+        const dayBlocks = prev[selectedDay] || {};
+        const currentBlock = dayBlocks[selectedLine];
+        if (!currentBlock) return prev;
+        const catalog = masterCatalogRef.current;
+
+        const remaining = currentBlock.rows
+          .filter((r) => !removeSet.has(r.rowNumber))
+          .map((r) => {
+            const shiftedCount = sortedRemoved.filter((rem) => rem < r.rowNumber).length;
+            return shiftedCount > 0 ? { ...r, rowNumber: r.rowNumber - shiftedCount } : r;
+          });
+
+        const sumReportado = roundCleanM(
+          remaining.reduce((acc, r) => {
+            if (parsePriorWeekCapture(r.comentario).isPrior) return acc;
+            return acc + (Number(r.reportado) || 0);
+          }, 0)
+        );
+        const sumPide = roundCleanM(
+          remaining.reduce((acc, r) => acc + (Number(r.pide) || 0), 0)
+        );
+        const sumCapturado = roundCleanM(
+          remaining.reduce((acc, r) => {
+            if (currentBlock.isLegacyUbl4) return acc + (Number(r.capturado) || 0);
+            const ord = (r.orden || '').trim().toUpperCase();
+            if (!ord) return acc;
+            const existsInMasterPoNs = Boolean(catalog && catalog.poNsM && catalog.poNsM[ord]);
+            if (existsInMasterPoNs) {
+              const poHit = evaluateMasterPoNsM(ord, selectedLine, r.comentario, catalog);
+              return acc + poHit.capturadoRealPoNs;
+            }
+            return acc + (Number(r.capturado) || 0);
+          }, 0)
+        );
+
+        const nextState = {
+          ...prev,
+          [selectedDay]: {
+            ...dayBlocks,
+            [selectedLine]: {
+              ...currentBlock,
+              rows: remaining,
+              sumReportado,
+              sumPide,
+              sumCapturado,
+            },
+          },
+        };
+        persistWeekCache(selectedFileId, nextState);
+        return nextState;
+      });
+
+      setDraftCells((prev) => {
+        const prefix = `${selectedDay}_${selectedLine}_`;
+        const next: Record<string, string> = {};
+        Object.entries(prev).forEach(([k, v]) => {
+          if (!k.startsWith(prefix)) {
+            next[k] = v;
+            return;
+          }
+          const rest = k.slice(prefix.length);
+          const sepIdx = rest.indexOf('_');
+          const rNum = parseInt(rest.slice(0, sepIdx), 10);
+          const fieldPart = rest.slice(sepIdx + 1);
+          if (!isNaN(rNum)) {
+            if (removeSet.has(rNum)) return;
+            const shiftedCount = sortedRemoved.filter((rem) => rem < rNum).length;
+            next[`${prefix}${rNum - shiftedCount}_${fieldPart}`] = v;
+          } else {
+            next[k] = v;
+          }
+        });
+        return next;
+      });
+
+      setSelectedRowNumbers([]);
+      setNotification(null);
+      inFlightRowOpsCountRef.current += 1;
+      setIsRowActionLoading(true);
+
+      // 2. Sincronizar borrado con Google Sheets en segundo plano
+      try {
+        const res = await callCuadreMGAS({
+          action: 'DELETE_ROWS',
+          fileId: selectedFileId,
+          day: selectedDay,
+          line: selectedLine,
+          rows: sortedRemoved.join(','),
+        });
+
+        if (res && res.success && res.lines) {
+          if (inFlightRowOpsCountRef.current === 1) {
+            setWeekData((prev) => {
+              const next = enrichWeekDataWithMasterCatalogM(
+                { ...prev, [selectedDay]: res.lines },
+                masterCatalogRef.current
+              );
+              persistWeekCache(selectedFileId, next);
+              return next;
+            });
+          }
+          setLastSync(new Date().toLocaleTimeString());
+          loadSupervisorSheet(selectedLine, selectedFileId, true);
+        } else if (res?.error) {
+          setNotification({
+            type: 'error',
+            text: res.error,
+          });
+        }
+      } catch (err: any) {
+        setNotification({ type: 'error', text: err.message });
+      } finally {
+        inFlightRowOpsCountRef.current = Math.max(0, inFlightRowOpsCountRef.current - 1);
+        if (inFlightRowOpsCountRef.current === 0) {
+          setIsRowActionLoading(false);
+        }
+      }
+    },
+    [isReadOnlyBackup, selectedDay, selectedLine, selectedFileId, persistWeekCache, loadSupervisorSheet]
+  );
 
   const handleClearAllInLine = async () => {
     if (isReadOnlyBackup || isRowActionLoading) return;
@@ -2183,10 +2342,15 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     return matches;
   }, [linesData, searchTerm, draftCells, selectedDay]);
 
-  const effectiveAnchorRow =
-    selectedRowNumbers.length > 0
-      ? selectedRowNumbers[selectedRowNumbers.length - 1]
-      : insertAnchorRow;
+  const effectiveAnchorRow = useMemo(() => {
+    if (selectedRowNumbers.length > 0) {
+      return selectedRowNumbers[selectedRowNumbers.length - 1];
+    }
+    const activeRows = linesData[selectedLine]?.rows || [];
+    const lastNonEmpty = [...activeRows].reverse().find((r) => !r.isEmpty || r.orden !== '');
+    if (lastNonEmpty) return lastNonEmpty.rowNumber;
+    return insertAnchorRow;
+  }, [selectedRowNumbers, linesData, selectedLine, insertAnchorRow]);
 
   const filteredSummaryEntries = useMemo(() => {
     const q = summarySearchTerm.trim().toLowerCase();
@@ -3061,31 +3225,30 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                         onChange={(e) => setInsertPosition(e.target.value as 'above' | 'below')}
                         className="px-2 py-0.5 rounded bg-[#12161f] border border-white/15 text-[11px] font-bold text-amber-300 outline-none cursor-pointer"
                       >
-                        <option value="above">Arriba de</option>
                         <option value="below">Abajo de</option>
+                        <option value="above">Arriba de</option>
                       </select>
 
                       <span className="text-[10px] font-bold uppercase text-gray-400">fila #</span>
                       <input
                         type="number"
                         min={2}
-                        max={98}
+                        max={500}
                         value={effectiveAnchorRow}
                         onChange={(e) => {
-                          const val = Math.max(2, Math.min(98, Number(e.target.value) || 2));
+                          const val = Math.max(2, Math.min(500, Number(e.target.value) || 2));
                           setInsertAnchorRow(val);
                           setSelectedRowNumbers([]);
                         }}
-                        className="w-11 px-1.5 py-0.5 text-center rounded bg-[#12161f] border border-white/15 text-xs font-mono font-bold text-white outline-none"
+                        className="w-12 px-1.5 py-0.5 text-center rounded bg-[#12161f] border border-white/15 text-xs font-mono font-bold text-white outline-none"
                       />
 
                       <button
                         type="button"
-                        disabled={isRowActionLoading}
                         onClick={() =>
                           handleInsertRows(effectiveAnchorRow, insertPosition, insertCount)
                         }
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#00f2fe]/20 hover:bg-[#00f2fe] text-[#00f2fe] hover:text-[#0b0e14] border border-[#00f2fe]/40 text-[11px] font-black transition-all cursor-pointer disabled:opacity-40"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#00f2fe]/20 hover:bg-[#00f2fe] text-[#00f2fe] hover:text-[#0b0e14] border border-[#00f2fe]/40 text-[11px] font-black transition-all cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         <span>Agregar</span>
@@ -3094,9 +3257,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                       {selectedRowNumbers.length > 0 && (
                         <button
                           type="button"
-                          disabled={isRowActionLoading}
                           onClick={() => handleDeleteRows(selectedRowNumbers)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-black transition-all cursor-pointer disabled:opacity-40"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-black transition-all cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                           <span>Eliminar ({selectedRowNumbers.length})</span>
@@ -3105,9 +3267,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
                       <button
                         type="button"
-                        disabled={isRowActionLoading}
                         onClick={handleClearAllInLine}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer disabled:opacity-40 ${
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
                           confirmClearAllArmed
                             ? 'bg-rose-600 hover:bg-rose-500 text-white border border-rose-300 animate-pulse'
                             : 'bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40'
