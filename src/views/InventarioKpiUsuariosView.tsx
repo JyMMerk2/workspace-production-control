@@ -343,6 +343,9 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
   const itemInfoByRowRef = useRef<
     Map<number, { codigo: string; item: string; ubicacion: string; cantidad: number }>
   >(new Map());
+  const itemInfoByCodigoRef = useRef<
+    Map<string, { codigo: string; item: string; ubicacion: string; cantidad: number }>
+  >(new Map());
   const isFastSyncingRef = useRef(false);
   const isSheetSyncingRef = useRef(false);
   const lastPaseSignatureRef = useRef<string>('');
@@ -361,6 +364,48 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     () => new Set(hiddenOperators.map(normalizeOperatorName)),
     [hiddenOperators]
   );
+
+  // Enriquecer eventos (especialmente DIGITADO) con cantidad, nombre y ubicación reales del CSV
+  const enrichEventWithSheetInfo = useCallback((ev: Nave6ActivityEvent): Nave6ActivityEvent => {
+    if (!ev) return ev;
+    const currentQty = Number(ev.cantidad) || 0;
+    const needsQty = currentQty === 0;
+    const needsItem = !ev.item || ev.item === 'Artículo Inventario Nave 6';
+    const needsUbic = !ev.ubicacion || ev.ubicacion === '-';
+
+    if (!needsQty && !needsItem && !needsUbic) return ev;
+
+    let info: { codigo: string; item: string; ubicacion: string; cantidad: number } | undefined;
+
+    if (ev.id && ev.id.startsWith('dig_')) {
+      const parts = ev.id.split('_');
+      const rowNum = parseInt(parts[1], 10);
+      if (!isNaN(rowNum)) {
+        info = itemInfoByRowRef.current.get(rowNum);
+      }
+    }
+
+    if (!info && ev.codigo) {
+      info = itemInfoByCodigoRef.current.get(ev.codigo.trim().toUpperCase());
+    }
+
+    if (!info) return ev;
+
+    const nextQty = needsQty && info.cantidad !== 0 ? info.cantidad : currentQty;
+    const nextItem = needsItem && info.item ? info.item : ev.item;
+    const nextUbic = needsUbic && info.ubicacion ? info.ubicacion : ev.ubicacion;
+
+    if (nextQty === currentQty && nextItem === ev.item && nextUbic === ev.ubicacion) {
+      return ev;
+    }
+
+    return {
+      ...ev,
+      cantidad: nextQty,
+      item: nextItem,
+      ubicacion: nextUbic,
+    };
+  }, []);
 
   const persistHiddenOperators = useCallback(
     async (nextHiddenList: string[]) => {
@@ -533,7 +578,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
           if (Array.isArray(localEvents)) {
             for (const ev of localEvents) {
               if (ev && ev.id && (ev.timestamp || 0) >= SEASON_START_TIMESTAMP) {
-                mergedMap.set(ev.id, ev);
+                mergedMap.set(ev.id, enrichEventWithSheetInfo(ev));
                 discoveredOperators.add(normalizeOperatorName(ev.usuario));
               }
             }
@@ -604,7 +649,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             if (Array.isArray(parsed)) {
               for (const ev of parsed) {
                 if (ev && ev.id && (ev.timestamp || 0) >= SEASON_START_TIMESTAMP) {
-                  mergedMap.set(ev.id, ev);
+                  mergedMap.set(ev.id, enrichEventWithSheetInfo(ev));
                   discoveredOperators.add(normalizeOperatorName(ev.usuario));
                 }
               }
@@ -623,12 +668,16 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
 
                 const synId = `dig_${key}_${meta.timestamp}`;
                 const rowNum = parseInt(key.split('_')[0], 10);
-                const rowInfo = itemInfoByRowRef.current.get(rowNum);
+                const codeFromKey = key.split('_').slice(1).join('_');
+                const rowInfo =
+                  itemInfoByRowRef.current.get(rowNum) ||
+                  itemInfoByCodigoRef.current.get(codeFromKey.trim().toUpperCase());
+
                 mergedMap.set(synId, {
                   id: synId,
                   usuario: opNorm,
                   accion: 'DIGITADO',
-                  codigo: rowInfo?.codigo || key.split('_').slice(1).join('_'),
+                  codigo: rowInfo?.codigo || codeFromKey,
                   item: rowInfo?.item || 'Artículo Inventario Nave 6',
                   ubicacion: rowInfo?.ubicacion || '-',
                   cantidad: rowInfo?.cantidad || 0,
@@ -644,7 +693,8 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       const sortedEvents = Array.from(mergedMap.values()).sort(
         (a, b) => (b.timestamp || 0) - (a.timestamp || 0)
       );
-      const eventsSig = `${sortedEvents.length}_${sortedEvents[0]?.id || ''}_${sortedEvents[0]?.timestamp || 0}`;
+      const totalQtySum = sortedEvents.reduce((acc, e) => acc + (Number(e.cantidad) || 0), 0);
+      const eventsSig = `${sortedEvents.length}_${sortedEvents[0]?.id || ''}_${sortedEvents[0]?.timestamp || 0}_${totalQtySum}`;
       if (eventsSig !== lastEventsSignatureRef.current) {
         lastEventsSignatureRef.current = eventsSig;
         setEvents(sortedEvents);
@@ -660,103 +710,134 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     } finally {
       isFastSyncingRef.current = false;
     }
-  }, [authenticatedUser, knownOperators, persistKnownOperators]);
+  }, [authenticatedUser, knownOperators, persistKnownOperators, enrichEventWithSheetInfo]);
 
-  const syncSheetSummaryStats = useCallback(async (silent = false) => {
-    if (isSheetSyncingRef.current) return;
-    isSheetSyncingRef.current = true;
-    if (!silent) setLoading(true);
+  const syncSheetSummaryStats = useCallback(
+    async (silent = false) => {
+      if (isSheetSyncingRef.current) return;
+      isSheetSyncingRef.current = true;
+      if (!silent) setLoading(true);
 
-    try {
-      const res = await fetch(`${CSV_URL}&t=${Date.now()}`, { cache: 'no-store' });
-      if (!res.ok) return;
+      try {
+        const res = await fetch(`${CSV_URL}&t=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) return;
 
-      const csvText = await res.text();
-      if (!csvText || csvText.trim().startsWith('<')) return;
+        const csvText = await res.text();
+        if (!csvText || csvText.trim().startsWith('<')) return;
 
-      const allRows = parseCSVExact(csvText);
+        const allRows = parseCSVExact(csvText);
 
-      let totalItems = 0;
-      let validados = 0;
-      let cerrados = 0;
-      let digitados = 0;
-      let pendientes = 0;
-      let unidadesTotales = 0;
+        let totalItems = 0;
+        let validados = 0;
+        let cerrados = 0;
+        let digitados = 0;
+        let pendientes = 0;
+        let unidadesTotales = 0;
 
-      const nextMap = new Map<
-        number,
-        { codigo: string; item: string; ubicacion: string; cantidad: number }
-      >();
+        const nextRowMap = new Map<
+          number,
+          { codigo: string; item: string; ubicacion: string; cantidad: number }
+        >();
+        const nextCodeMap = new Map<
+          string,
+          { codigo: string; item: string; ubicacion: string; cantidad: number }
+        >();
 
-      for (let i = 3; i < allRows.length; i++) {
-        const cols = allRows[i];
-        if (!cols || cols.length < 3) continue;
+        for (let i = 3; i < allRows.length; i++) {
+          const cols = allRows[i];
+          if (!cols || cols.length < 3) continue;
 
-        const codigo = String(cols[1] || '').trim();
-        const itemDesc = String(cols[2] || '').trim();
-        if (!codigo && !itemDesc) continue;
-        if (codigo.toUpperCase() === 'COMENTARIO' || itemDesc.toUpperCase() === 'COMENTARIO') continue;
+          const codigo = String(cols[1] || '').trim();
+          const itemDesc = String(cols[2] || '').trim();
+          if (!codigo && !itemDesc) continue;
+          if (codigo.toUpperCase() === 'COMENTARIO' || itemDesc.toUpperCase() === 'COMENTARIO') continue;
 
-        const rawA = (cols[0] || '').toUpperCase();
-        const rawI = (cols[8] || '').toUpperCase();
-        const rawO = (cols[14] || '').toUpperCase();
+          const rawA = (cols[0] || '').toUpperCase();
+          const rawI = (cols[8] || '').toUpperCase();
+          const rawO = (cols[14] || '').toUpperCase();
 
-        const isColA = rawA === 'TRUE' || rawA === 'VERDADERO' || rawA === 'OK' || rawA === '1';
-        const isColI = rawI === 'TRUE' || rawI === 'VERDADERO' || rawI === 'OK' || rawI === '1';
-        const isColO = rawO === 'TRUE' || rawO === 'VERDADERO' || rawO === 'OK' || rawO === '1';
+          const isColA = rawA === 'TRUE' || rawA === 'VERDADERO' || rawA === 'OK' || rawA === '1';
+          const isColI = rawI === 'TRUE' || rawI === 'VERDADERO' || rawI === 'OK' || rawI === '1';
+          const isColO = rawO === 'TRUE' || rawO === 'VERDADERO' || rawO === 'OK' || rawO === '1';
 
-        const almacenE = parseFloat(cols[4]?.replace(/[^0-9.-]+/g, '')) || 0;
-        const salidaG = parseFloat(cols[6]?.replace(/[^0-9.-]+/g, '')) || 0;
-        const nave7N = parseFloat(cols[13]?.replace(/[^0-9.-]+/g, '')) || 0;
-        const newsoftK = parseFloat(cols[10]?.replace(/[^0-9.-]+/g, ''));
-        const finalNewsoft = !isNaN(newsoftK) ? newsoftK : almacenE - salidaG + nave7N;
+          const almacenE = parseFloat(cols[4]?.replace(/[^0-9.-]+/g, '')) || 0;
+          const salidaG = parseFloat(cols[6]?.replace(/[^0-9.-]+/g, '')) || 0;
+          const nave7N = parseFloat(cols[13]?.replace(/[^0-9.-]+/g, '')) || 0;
+          const newsoftK = parseFloat(cols[10]?.replace(/[^0-9.-]+/g, ''));
+          const finalNewsoft = !isNaN(newsoftK) ? newsoftK : almacenE - salidaG + nave7N;
 
-        totalItems++;
-        unidadesTotales += finalNewsoft;
-        if (isColA) validados++;
-        if (isColA && isColI) cerrados++;
-        if (isColO) digitados++;
-        if (!isColA && !isColI) pendientes++;
+          totalItems++;
+          unidadesTotales += finalNewsoft;
+          if (isColA) validados++;
+          if (isColA && isColI) cerrados++;
+          if (isColO) digitados++;
+          if (!isColA && !isColI) pendientes++;
 
-        nextMap.set(i + 1, {
-          codigo,
-          item: itemDesc,
-          ubicacion: String(cols[7] || '-').trim(),
-          cantidad: finalNewsoft,
-        });
+          const infoObj = {
+            codigo,
+            item: itemDesc,
+            ubicacion: String(cols[7] || '-').trim(),
+            cantidad: finalNewsoft,
+          };
+          nextRowMap.set(i + 1, infoObj);
+          if (codigo) {
+            nextCodeMap.set(codigo.toUpperCase(), infoObj);
+          }
+        }
+
+        if (totalItems > 0) {
+          itemInfoByRowRef.current = nextRowMap;
+          itemInfoByCodigoRef.current = nextCodeMap;
+          setSheetStats({
+            totalItems,
+            validados,
+            cerrados,
+            digitados,
+            pendientes,
+            unidadesTotales,
+          });
+
+          // Actualizar inmediatamente las cantidades de eventos ya cargados en memoria (DIGITADO = 0)
+          setEvents((prev) => {
+            let changed = false;
+            const enriched = prev.map((ev) => {
+              const nextEv = enrichEventWithSheetInfo(ev);
+              if (nextEv !== ev) changed = true;
+              return nextEv;
+            });
+            if (changed) {
+              try {
+                localStorage.setItem(ACTIVITY_LOG_CACHE_KEY, JSON.stringify(enriched));
+              } catch {}
+              return enriched;
+            }
+            return prev;
+          });
+        }
+      } catch {} finally {
+        isSheetSyncingRef.current = false;
+        if (!silent) setLoading(false);
       }
-
-      if (totalItems > 0) {
-        itemInfoByRowRef.current = nextMap;
-        setSheetStats({
-          totalItems,
-          validados,
-          cerrados,
-          digitados,
-          pendientes,
-          unidadesTotales,
-        });
-      }
-    } catch {} finally {
-      isSheetSyncingRef.current = false;
-      if (!silent) setLoading(false);
-    }
-  }, []);
+    },
+    [enrichEventWithSheetInfo]
+  );
 
   const loadAllKpiData = useCallback(
     async (silent = false) => {
       if (!silent) setLoading(true);
-      await Promise.all([syncRealtimeActivityAndLotes(), syncSheetSummaryStats(true)]);
+      await syncSheetSummaryStats(true);
+      await syncRealtimeActivityAndLotes();
       if (!silent) setLoading(false);
     },
     [syncRealtimeActivityAndLotes, syncSheetSummaryStats]
   );
 
   useEffect(() => {
+    // Cargar primero el mapa de cantidades del CSV y en paralelo la actividad en vivo
+    syncSheetSummaryStats(true).then(() => {
+      syncRealtimeActivityAndLotes();
+    });
     syncRealtimeActivityAndLotes();
-    const initialCsvTimer = setTimeout(() => {
-      syncSheetSummaryStats(true);
-    }, 400);
 
     let bc: BroadcastChannel | null = null;
     try {
@@ -775,7 +856,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
           setPaseSessions(sorted);
         }
         if (msg?.data?.type === 'ACTIVITY_UPDATED' && msg.data.event) {
-          const ev: Nave6ActivityEvent = msg.data.event;
+          const ev: Nave6ActivityEvent = enrichEventWithSheetInfo(msg.data.event);
           setEvents((prev) => {
             if (prev.some((p) => p.id === ev.id)) return prev;
             return [ev, ...prev];
@@ -797,14 +878,13 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     document.addEventListener('visibilitychange', onFocus);
 
     return () => {
-      clearTimeout(initialCsvTimer);
       clearInterval(fastInterval);
       clearInterval(sheetInterval);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onFocus);
       if (bc) bc.close();
     };
-  }, [syncRealtimeActivityAndLotes, syncSheetSummaryStats]);
+  }, [syncRealtimeActivityAndLotes, syncSheetSummaryStats, enrichEventWithSheetInfo]);
 
   // Último timestamp real de actividad por cada operador
   const lastGlobalActionByOperator = useMemo(() => {
@@ -1027,7 +1107,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     let cerrados = 0;
     let validados = 0;
     let ediciones = 0;
-    let alertasSlack = 0;
+    let altasBajas = 0;
     let unidadesMovidas = 0;
     const skusUnicos = new Set<string>();
 
@@ -1043,7 +1123,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       else if (ev.accion === 'CERRADO') cerrados++;
       else if (ev.accion === 'VALIDADO') validados++;
       else if (ev.accion === 'EDICION') ediciones++;
-      else if (ev.accion === 'SLACK') alertasSlack++;
+      else altasBajas++;
     }
 
     if (
@@ -1079,7 +1159,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       cerrados,
       validados,
       ediciones,
-      alertasSlack,
+      altasBajas,
       unidadesMovidas,
     };
   }, [
@@ -1101,7 +1181,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         cerrados: number;
         digitados: number;
         ediciones: number;
-        alertasSlack: number;
+        altasBajas: number;
         unidadesProcesadas: number;
         codigosUnicosCount: number;
         ultimaActividad: string;
@@ -1128,7 +1208,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
           cerrados: 0,
           digitados: 0,
           ediciones: 0,
-          alertasSlack: 0,
+          altasBajas: 0,
           unidadesProcesadas: 0,
           codigosUnicosCount: 0,
           ultimaActividad: globalLast?.fecha || 'Sin acciones en este período',
@@ -1157,7 +1237,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       else if (ev.accion === 'CERRADO') stat.cerrados++;
       else if (ev.accion === 'DIGITADO') stat.digitados++;
       else if (ev.accion === 'EDICION') stat.ediciones++;
-      else if (ev.accion === 'SLACK') stat.alertasSlack++;
+      else stat.altasBajas++;
 
       if ((ev.timestamp || 0) > stat.ultimoTimestamp) {
         stat.ultimoTimestamp = ev.timestamp || 0;
@@ -1650,7 +1730,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
               </span>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5">
               <div className="p-3 rounded-xl bg-[#0d1017] border border-[#00f2fe]/40">
                 <div className="text-[10px] font-black uppercase text-[#00f2fe]">
                   Total {periodSummary.label}
@@ -1699,6 +1779,14 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                   {periodSummary.ediciones.toLocaleString()}
                 </div>
                 <div className="text-[10px] text-gray-400">Cant. / Ubicación</div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#0d1017] border border-sky-500/25">
+                <div className="text-[10px] font-black uppercase text-sky-300">Altas / Bajas</div>
+                <div className="text-xl font-black text-sky-300 mt-0.5">
+                  {periodSummary.altasBajas.toLocaleString()}
+                </div>
+                <div className="text-[10px] text-gray-400">Creación / Elim. / Rest.</div>
               </div>
 
               <div className="p-3 rounded-xl bg-[#0d1017] border border-emerald-500/25">
@@ -1906,7 +1994,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-4 gap-1.5 text-center pt-2 border-t border-white/10">
+                      <div className="grid grid-cols-5 gap-1.5 text-center pt-2 border-t border-white/10">
                         <div className="p-1.5 rounded-lg bg-[#12161f] border border-cyan-500/20">
                           <div className="text-[9px] text-gray-400 font-bold">Digitados</div>
                           <div className="text-xs font-black text-[#00f2fe]">
@@ -1929,6 +2017,12 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                           <div className="text-[9px] text-gray-400 font-bold">Ediciones</div>
                           <div className="text-xs font-black text-amber-300">
                             {u.ediciones.toLocaleString()}
+                          </div>
+                        </div>
+                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-sky-500/20">
+                          <div className="text-[9px] text-gray-400 font-bold">Altas/Bajas</div>
+                          <div className="text-xs font-black text-sky-300">
+                            {u.altasBajas.toLocaleString()}
                           </div>
                         </div>
                       </div>
