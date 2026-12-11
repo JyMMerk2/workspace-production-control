@@ -732,6 +732,44 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     [persistSupervisorCache]
   );
 
+  // Sincroniza tablas maestras (PO_NS / CAPTURA) y fuerza recarga inmediata del supervisor y la semana
+  const handleSyncAndRefreshSupervisor = useCallback(
+    async (targetLine: LineaProduccion = selectedLine) => {
+      setLoadingSupervisor(true);
+      try {
+        await loadMasterCatalog(true);
+        try {
+          await callCuadreMGAS({
+            action: 'SYNC_MASTER_TABLES',
+            syncLocalTabs: selectedFileId === '' ? 'true' : 'false',
+          });
+        } catch {}
+        supervisorCacheRef.current = {};
+        try {
+          localStorage.removeItem(`${SUPERVISOR_CACHE_PREFIX_M}${selectedFileId || 'active'}`);
+        } catch {}
+        await Promise.all([
+          loadWeekData(selectedFileId, true),
+          loadSupervisorSheet(targetLine, selectedFileId, false),
+        ]);
+      } finally {
+        setLoadingSupervisor(false);
+      }
+    },
+    [selectedLine, selectedFileId, loadMasterCatalog, loadWeekData, loadSupervisorSheet]
+  );
+
+  // Escuchar cargas globales de CSV hechas desde el botón discreto del Header
+  useEffect(() => {
+    const onGlobalDbUpdated = () => {
+      handleSyncAndRefreshSupervisor(selectedLine);
+    };
+    window.addEventListener('boombah_master_db_updated', onGlobalDbUpdated);
+    return () => {
+      window.removeEventListener('boombah_master_db_updated', onGlobalDbUpdated);
+    };
+  }, [handleSyncAndRefreshSupervisor, selectedLine]);
+
   const loadSummaryTab = useCallback(async (sheetName: string, fileId: string, silent = false) => {
     if (!silent) {
       setLoadingSummary(true);
@@ -3107,7 +3145,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                     <button
                       type="button"
                       onClick={() => setLineSubMode('MATCH')}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
                         lineSubMode === 'MATCH'
                           ? 'bg-emerald-400 text-[#0b0e14] shadow-[0_0_12px_rgba(52,211,153,0.3)]'
                           : 'text-emerald-300/80 hover:text-emerald-200 hover:bg-emerald-500/10 border border-emerald-500/25'
@@ -3702,7 +3740,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 onClearAllScreenshots={handleClearAllScreenshots}
                 onOpenPrintModal={() => setIsPrintModalOpen(true)}
                 onRefreshSupervisor={() =>
-                  loadSupervisorSheet(selectedLine, selectedFileId, false)
+                  handleSyncAndRefreshSupervisor(selectedLine)
                 }
               />
             </div>
@@ -3937,10 +3975,14 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 });
               } catch {}
             }
+            supervisorCacheRef.current = {};
+            try {
+              localStorage.removeItem(`${SUPERVISOR_CACHE_PREFIX_M}${selectedFileId || 'active'}`);
+            } catch {}
             await loadMasterCatalog(true);
             await loadWeekData(selectedFileId, true);
             if (activeView === 'DIAS_LINEAS') {
-              loadSupervisorSheet(selectedLine, selectedFileId, true);
+              loadSupervisorSheet(selectedLine, selectedFileId, false);
             }
           })();
         }}
