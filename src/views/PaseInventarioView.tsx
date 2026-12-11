@@ -255,6 +255,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     .toUpperCase();
 
   const [searchTerm, setSearchTerm] = useState('');
+  const [showSearchDropdown, setShowSearchDropdown] = useState(false);
+  const [inventoryVersion, setInventoryVersion] = useState(0);
   
   // Selección múltiple de ubicaciones con casillas de verificación
   const [selectedUbicaciones, setSelectedUbicaciones] = useState<string[]>([]);
@@ -322,6 +324,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   const [calcDisplay, setCalcDisplay] = useState('');
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchContainerRef = useRef<HTMLDivElement>(null);
   const ubiContainerRef = useRef<HTMLDivElement>(null);
   const allInventoryRef = useRef<InventoryItem[]>([]);
   const isSyncingRef = useRef(false);
@@ -695,6 +698,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
       if (parsedAll.length > 0) {
         allInventoryRef.current = parsedAll;
+        setInventoryVersion((v) => v + 1);
         setBaseListaEnMemoria(true);
         recomputeUbicacionesEstado(parsedAll);
 
@@ -734,11 +738,14 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     };
   }, [syncInventarioEnMemoria]);
 
-  // Cerrar dropdown de ubicaciones al hacer clic fuera
+  // Cerrar dropdowns de ubicaciones y sugerencias de búsqueda al hacer clic fuera
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (ubiContainerRef.current && !ubiContainerRef.current.contains(e.target as Node)) {
         setShowUbiDropdown(false);
+      }
+      if (searchContainerRef.current && !searchContainerRef.current.contains(e.target as Node)) {
+        setShowSearchDropdown(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -907,7 +914,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     const handleGlobalArrowNavigation = (e: KeyboardEvent) => {
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
       if (itemsList.length === 0) return;
-      if (showPrintModal || showPinModal || Boolean(archiveZeroTarget) || showUbiDropdown) return;
+      if (showPrintModal || showPinModal || Boolean(archiveZeroTarget) || showUbiDropdown || showSearchDropdown) return;
 
       const active = document.activeElement as HTMLElement | null;
       const isEditingFormField =
@@ -948,6 +955,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     showPinModal,
     archiveZeroTarget,
     showUbiDropdown,
+    showSearchDropdown,
     seleccionarItemParaEditar,
   ]);
 
@@ -998,6 +1006,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setNotification(null);
     setIsUnlockedByPin(false);
     setLastNotFoundQuery('');
+    setShowSearchDropdown(false);
 
     const busqueda = queryTerm.trim().toLowerCase();
     const ubisNorm = ubisList.map((u) => u.trim().toLowerCase()).filter(Boolean);
@@ -1280,6 +1289,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         allInventoryRef.current = allInventoryRef.current.filter(
           (it) => !movedRowSet.has(it.rowNumber)
         );
+        setInventoryVersion((v) => v + 1);
         recomputeUbicacionesEstado(allInventoryRef.current);
 
         if (selectedItem && movedRowSet.has(selectedItem.rowNumber)) {
@@ -1504,6 +1514,110 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       colL !== (selectedItem.colL_Comentario || '')
     );
   }, [selectedItem, colA, colB, colC, colD, colE, colG, colN, colH, colI, colL]);
+
+  // Sugerencias predictivas seguras mientras escribes (no tocan el formulario derecho hasta que hagas clic o Enter)
+  const liveSearchSuggestions = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (q.length < 2 || allInventoryRef.current.length === 0) {
+      return {
+        breakdowns: [] as { baseLabel: string; items: InventoryItem[]; ubicaciones: string[]; totalNs: number }[],
+        items: [] as InventoryItem[],
+      };
+    }
+
+    const base = allInventoryRef.current;
+    const matched = base.filter(
+      (it) =>
+        it.colB_Codigo.toLowerCase().includes(q) ||
+        it.colC_Item.toLowerCase().includes(q)
+    );
+
+    const breakdownMap = new Map<string, { baseLabel: string; items: InventoryItem[] }>();
+    for (const it of matched) {
+      const { base: itemBase, size } = splitItemBaseAndSize(it.colC_Item);
+      if (!size) continue;
+      const key = itemBase.toUpperCase();
+      if (!breakdownMap.has(key)) {
+        breakdownMap.set(key, { baseLabel: itemBase, items: [] });
+      }
+      breakdownMap.get(key)!.items.push(it);
+    }
+
+    const breakdowns = Array.from(breakdownMap.values())
+      .filter((g) => g.items.length >= 2)
+      .slice(0, 6)
+      .map((g) => {
+        const sorted = [...g.items].sort(
+          (a, b) =>
+            sizeSortWeight(splitItemBaseAndSize(a.colC_Item).size) -
+            sizeSortWeight(splitItemBaseAndSize(b.colC_Item).size)
+        );
+        const ubicaciones = Array.from(
+          new Set(
+            sorted
+              .map((it) => it.colH_Ubicacion.trim())
+              .filter((u) => u && u !== '-')
+          )
+        );
+        const totalNs = sorted.reduce((acc, it) => acc + (Number(it.colD_NetSuite) || 0), 0);
+        return { baseLabel: g.baseLabel, items: sorted, ubicaciones, totalNs };
+      });
+
+    const items = [...matched]
+      .sort((a, b) => {
+        const aExact = a.colB_Codigo.trim().toLowerCase() === q ? 0 : 1;
+        const bExact = b.colB_Codigo.trim().toLowerCase() === q ? 0 : 1;
+        if (aExact !== bExact) return aExact - bExact;
+        return a.colC_Item.localeCompare(b.colC_Item);
+      })
+      .slice(0, 12);
+
+    return { breakdowns, items };
+  }, [searchTerm, inventoryVersion]);
+
+  const confirmDiscardUnsavedIfNeeded = () => {
+    const hasUnsaved = breakdownHasPendingChanges || hasIndividualChanges;
+    if (!hasUnsaved) return true;
+    return window.confirm(
+      'Tienes cambios sin guardar en el artículo/Size Breakdown actual. ¿Deseas descartarlos y abrir el nuevo?'
+    );
+  };
+
+  const handleSelectBreakdownSuggestion = (group: {
+    baseLabel: string;
+    items: InventoryItem[];
+    ubicaciones: string[];
+  }) => {
+    if (!confirmDiscardUnsavedIfNeeded()) return;
+    setSearchTerm(group.baseLabel);
+    setShowSearchDropdown(false);
+    setNotification(null);
+    if (group.ubicaciones.length > 0) {
+      setSelectedUbicaciones(group.ubicaciones);
+      setUbicacionInput('');
+    }
+    setItemsList(group.items);
+    abrirSizeBreakdownParaEditar(group.baseLabel, group.items);
+  };
+
+  const handleSelectSingleItemSuggestion = (item: InventoryItem) => {
+    if (!confirmDiscardUnsavedIfNeeded()) return;
+    setSearchTerm(item.colB_Codigo || item.colC_Item);
+    setShowSearchDropdown(false);
+    setNotification(null);
+    const ubi = item.colH_Ubicacion.trim();
+    if (ubi && ubi !== '-') {
+      setSelectedUbicaciones([ubi]);
+      setUbicacionInput('');
+      const itemsRack = allInventoryRef.current.filter(
+        (it) => it.colH_Ubicacion.trim().toLowerCase() === ubi.toLowerCase()
+      );
+      setItemsList(itemsRack.length > 0 ? itemsRack : [item]);
+    } else {
+      setItemsList([item]);
+    }
+    seleccionarItemParaEditar(item);
+  };
 
   // Actualizar campo de una talla en el modo Size Breakdown y marcar cambios pendientes
   const handleUpdateSizeBreakdownField = (
@@ -1731,6 +1845,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         ...createdItemsList,
       ];
       allInventoryRef.current = mergedAll;
+      setInventoryVersion((v) => v + 1);
       recomputeUbicacionesEstado(mergedAll);
 
       const finalGroupItems = [
@@ -1836,6 +1951,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         allInventoryRef.current = allInventoryRef.current.map((it) =>
           it.rowNumber === selectedItem.rowNumber ? updatedItem : it
         );
+        setInventoryVersion((v) => v + 1);
         recomputeUbicacionesEstado(allInventoryRef.current);
 
         recordOperatorActivity('SLACK', {
@@ -1944,6 +2060,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
           it.rowNumber === selectedItem.rowNumber ? updatedItem : it
         );
         allInventoryRef.current = nextAll;
+        setInventoryVersion((v) => v + 1);
         recomputeUbicacionesEstado(nextAll);
 
         const ubiKey = colH.trim().toUpperCase();
@@ -2350,8 +2467,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
             )}
           </div>
 
-          {/* Buscador Global Inteligente de Código / Ítem / Estilo+Color */}
-          <div className="sm:col-span-2">
+          {/* Buscador Global Inteligente con Dropdown Predictivo Seguro */}
+          <div className="sm:col-span-2 relative" ref={searchContainerRef}>
             <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">
               Escanear Pistola o Escribir Código / Estilo+Color (ej. M2606553W-38 B/RB/W/B)
             </label>
@@ -2360,16 +2477,156 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                 <input
                   ref={searchInputRef}
                   type="text"
-                  placeholder="Escribe código o estilo+color para abrir su Size Breakdown..."
+                  placeholder="Escribe código o estilo+color para ver sugerencias o presiona Enter..."
                   value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && ejecutarBusqueda()}
-                  className="w-full bg-[#0d1017] border border-white/15 rounded-xl pl-9 pr-3 py-2 text-sm text-white placeholder-gray-500 outline-none focus:border-amber-400 font-mono"
+                  onFocus={() => {
+                    if (searchTerm.trim().length >= 2) setShowSearchDropdown(true);
+                  }}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSearchTerm(val);
+                    setShowSearchDropdown(val.trim().length >= 2);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setShowSearchDropdown(false);
+                      return;
+                    }
+                    if (e.key === 'Enter') {
+                      if (!confirmDiscardUnsavedIfNeeded()) return;
+                      ejecutarBusqueda();
+                    }
+                  }}
+                  className="w-full bg-[#0d1017] border border-white/15 rounded-xl pl-9 pr-8 py-2 text-sm text-white placeholder-gray-500 outline-none focus:border-amber-400 font-mono"
                 />
                 <Search className="w-4 h-4 text-gray-400 absolute left-3 top-2.5" />
+                {searchTerm && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchTerm('');
+                      setShowSearchDropdown(false);
+                      searchInputRef.current?.focus();
+                    }}
+                    title="Limpiar búsqueda"
+                    className="absolute right-2.5 top-2.5 text-gray-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+
+                {/* Dropdown Predictivo Seguro (No interrumpe edición actual hasta hacer clic) */}
+                {showSearchDropdown && searchTerm.trim().length >= 2 && (
+                  <div className="absolute left-0 right-0 top-full mt-1 bg-[#0d1017] border border-amber-500/40 rounded-xl shadow-2xl max-h-80 overflow-y-auto z-40 custom-scrollbar divide-y divide-white/10">
+                    {liveSearchSuggestions.breakdowns.length === 0 &&
+                    liveSearchSuggestions.items.length === 0 ? (
+                      <div className="p-3 flex items-center justify-between gap-2 text-xs text-gray-400">
+                        <span>
+                          Sin coincidencias para <strong className="text-white font-mono">"{searchTerm.trim()}"</strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowSearchDropdown(false);
+                            abrirCrearNuevoSizeBreakdown(searchTerm.trim());
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-black font-black text-[11px] cursor-pointer shrink-0"
+                        >
+                          <Plus className="w-3 h-3" />
+                          <span>Crear nuevo</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        {liveSearchSuggestions.breakdowns.length > 0 && (
+                          <div className="p-1.5 space-y-1">
+                            <div className="px-2 py-1 text-[10px] font-black uppercase text-amber-400 tracking-wider flex items-center gap-1.5">
+                              <Layers className="w-3 h-3" />
+                              <span>Size Breakdowns ({liveSearchSuggestions.breakdowns.length})</span>
+                            </div>
+                            {liveSearchSuggestions.breakdowns.map((grp) => (
+                              <button
+                                key={grp.baseLabel}
+                                type="button"
+                                onClick={() => handleSelectBreakdownSuggestion(grp)}
+                                className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-amber-500/15 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                              >
+                                <div className="truncate">
+                                  <div className="font-mono text-xs font-black text-amber-300 truncate">
+                                    {grp.baseLabel}
+                                  </div>
+                                  <div className="text-[10px] text-gray-400">
+                                    {grp.items.length} tallas • NS Total: <strong className="text-white">{grp.totalNs}</strong>
+                                  </div>
+                                </div>
+                                {grp.ubicaciones.length > 0 && (
+                                  <span className="px-2 py-0.5 rounded bg-white/10 font-mono text-[10px] text-cyan-300 shrink-0">
+                                    {grp.ubicaciones.join(', ')}
+                                  </span>
+                                )}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        {liveSearchSuggestions.items.length > 0 && (
+                          <div className="p-1.5 space-y-1">
+                            <div className="px-2 py-1 text-[10px] font-black uppercase text-cyan-400 tracking-wider">
+                              Artículos Individuales ({liveSearchSuggestions.items.length})
+                            </div>
+                            {liveSearchSuggestions.items.map((it) => {
+                              const bal =
+                                (Number(it.colE_Newsoft) || 0) -
+                                (Number(it.colG_Salida) || 0) +
+                                (Number(it.colN_Nave7) || 0);
+                              return (
+                                <button
+                                  key={it.rowNumber}
+                                  type="button"
+                                  onClick={() => handleSelectSingleItemSuggestion(it)}
+                                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/10 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                                >
+                                  <div className="truncate pr-2">
+                                    <div className="flex items-center gap-2">
+                                      <span className="font-mono text-xs font-bold text-amber-400">
+                                        {it.colB_Codigo}
+                                      </span>
+                                      <span className="text-xs text-gray-200 truncate">
+                                        {it.colC_Item}
+                                      </span>
+                                    </div>
+                                    <div className="text-[10px] text-gray-400">
+                                      NS: <strong className="text-white">{it.colD_NetSuite}</strong> • Newsoft:{' '}
+                                      <strong className="text-cyan-300">{bal}</strong>
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {it.colH_Ubicacion && it.colH_Ubicacion !== '-' && (
+                                      <span className="px-1.5 py-0.5 rounded bg-white/10 font-mono text-[10px] text-gray-300">
+                                        {it.colH_Ubicacion}
+                                      </span>
+                                    )}
+                                    {it.colI_Candado ? (
+                                      <Lock className="w-3 h-3 text-rose-400" />
+                                    ) : it.colA_Validado ? (
+                                      <Check className="w-3 h-3 text-emerald-400" />
+                                    ) : null}
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
               <button
-                onClick={() => ejecutarBusqueda()}
+                onClick={() => {
+                  if (!confirmDiscardUnsavedIfNeeded()) return;
+                  ejecutarBusqueda();
+                }}
                 disabled={searching}
                 className="px-5 py-2 bg-amber-500 text-black font-black text-xs rounded-xl hover:bg-amber-400 transition-all cursor-pointer flex items-center gap-1.5 shrink-0"
               >
