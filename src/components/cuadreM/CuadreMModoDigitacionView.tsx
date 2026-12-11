@@ -52,7 +52,16 @@ interface DigitacionNoteItemM {
 }
 
 const NOTES_STORAGE_KEY_M = 'boombah_cuadrem_digitacion_notes_v1';
-const PO_NS_COL_LABELS_M = ['CUSTOM', 'UB.L1', 'UB.L2', 'UB.L3', 'UB.L4', 'BLT', 'LHT'];
+// Orden exacto de columnas J..P en PO_NS Mochilas (según PO_NS_M_COL_IDX_BY_LINE)
+const PO_NS_COL_LABELS_M: LineaProduccion[] = [
+  'BB1',
+  'BB2',
+  'CUSTOM',
+  'SP1',
+  'SP2',
+  'UBL3',
+  'UBL4',
+];
 
 interface CuadreMModoDigitacionViewProps {
   weekData: Partial<Record<DiaSemana, Record<string, CuadreLineBlock>>>;
@@ -125,7 +134,10 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
   const [insertPosition, setInsertPosition] = useState<'above' | 'below'>('above');
   const [anchorRow, setAnchorRow] = useState<number>(2);
 
-  // Consulta fija de PO en columna izquierda (buscador manual + sincronización al escribir en fila)
+  // Estado local rápido para la celda que se está tecleando (evita re-renders pesados en cada tecla)
+  const [typingCell, setTypingCell] = useState<{ key: string; value: string } | null>(null);
+
+  // Consulta fija de PO en columna izquierda (buscador manual + sincronización en vivo al teclear)
   const [poLookupQuery, setPoLookupQuery] = useState<string>('');
 
   // Widget de múltiples notas globales (visibles desde cualquier día)
@@ -269,13 +281,42 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
 
   useEffect(() => {
     setSelectedRows([]);
+    setTypingCell(null);
   }, [selectedDay, selectedLine]);
 
-  // Coincidencias en vivo en el panel izquierdo fijo: muestra partes capturadas, dónde y cuánto falta por capturar
+  // Índice rápido combinado de POs desde weekData (para respaldar cuando un PO aún no está en masterCatalog)
+  const weekPoFallbackMap = useMemo(() => {
+    const map = new Map<
+      string,
+      { estilo: string; color: string; pide: number; capturadoEn: string; capturado: number }
+    >();
+    for (const dayKey of DIAS_SEMANA) {
+      const dBlocks = weekData[dayKey];
+      if (!dBlocks) continue;
+      for (const lineKey of LINEAS_PRODUCCION) {
+        const blk = dBlocks[lineKey];
+        if (!blk) continue;
+        for (const r of blk.rows) {
+          const ord = (r.orden || '').trim().toUpperCase();
+          if (!ord) continue;
+          const prev = map.get(ord);
+          map.set(ord, {
+            estilo: r.estilo || prev?.estilo || '',
+            color: r.color || prev?.color || '',
+            pide: Math.max(Number(r.pide) || 0, prev?.pide || 0),
+            capturadoEn: r.capturadoEn || prev?.capturadoEn || '',
+            capturado: Math.max(Number(r.capturado) || 0, prev?.capturado || 0),
+          });
+        }
+      }
+    }
+    return map;
+  }, [weekData]);
+
+  // Coincidencias en vivo en el panel izquierdo fijo desde 1 carácter
   const livePoPartsMatches = useMemo(() => {
-    if (!masterCatalog) return [];
     const q = poLookupQuery.trim().toUpperCase();
-    if (q.length < 2) return [];
+    if (q.length < 1) return [];
 
     const results: {
       po: string;
@@ -292,10 +333,14 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
     const pushEntry = (poKey: string) => {
       if (seen.has(poKey)) return;
       seen.add(poKey);
-      const cInfo = masterCatalog.contracts[poKey];
-      const poArr = masterCatalog.poNsM?.[poKey] || [];
+
+      const cInfo = masterCatalog?.contracts?.[poKey];
+      const poArr = masterCatalog?.poNsM?.[poKey] || [];
+      const weekFallback = weekPoFallbackMap.get(poKey);
+
       const parts: { module: string; qty: number }[] = [];
       let totalCaptured = 0;
+
       for (let i = 0; i < poArr.length; i++) {
         const qVal = roundCleanM(Number(poArr[i]) || 0);
         if (qVal > 0) {
@@ -303,12 +348,24 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
           totalCaptured = roundCleanM(totalCaptured + qVal);
         }
       }
-      const pideVal = cInfo ? roundCleanM(Number(cInfo[2]) || 0) : 0;
+
+      if (parts.length === 0 && weekFallback && weekFallback.capturadoEn) {
+        parts.push({
+          module: normalizeModuleCode(weekFallback.capturadoEn),
+          qty: weekFallback.capturado,
+        });
+        totalCaptured = weekFallback.capturado;
+      }
+
+      const pideVal = roundCleanM(
+        (cInfo && Number(cInfo[2]) > 0 ? Number(cInfo[2]) : 0) || weekFallback?.pide || 0
+      );
       const faltaVal = pideVal > 0 ? Math.max(0, roundCleanM(pideVal - totalCaptured)) : 0;
+
       results.push({
         po: poKey,
-        estilo: cInfo ? cInfo[0] : '',
-        color: cInfo ? cInfo[1] : '',
+        estilo: (cInfo ? cInfo[0] : '') || weekFallback?.estilo || '',
+        color: (cInfo ? cInfo[1] : '') || weekFallback?.color || '',
         pide: pideVal,
         parts,
         totalCaptured,
@@ -316,23 +373,35 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
       });
     };
 
-    if (masterCatalog.contracts[q] || masterCatalog.poNsM?.[q]) {
+    if (
+      masterCatalog?.contracts?.[q] ||
+      masterCatalog?.poNsM?.[q] ||
+      weekPoFallbackMap.has(q)
+    ) {
       pushEntry(q);
     }
 
-    for (const key of Object.keys(masterCatalog.contracts)) {
-      if (results.length >= 20) break;
-      if (key.includes(q)) pushEntry(key);
+    if (masterCatalog?.contracts) {
+      for (const key of Object.keys(masterCatalog.contracts)) {
+        if (results.length >= 20) break;
+        if (key.includes(q)) pushEntry(key);
+      }
     }
-    if (results.length < 20 && masterCatalog.poNsM) {
+    if (results.length < 20 && masterCatalog?.poNsM) {
       for (const key of Object.keys(masterCatalog.poNsM)) {
         if (results.length >= 20) break;
         if (key.includes(q)) pushEntry(key);
       }
     }
+    if (results.length < 20) {
+      weekPoFallbackMap.forEach((_, key) => {
+        if (results.length >= 20) return;
+        if (key.includes(q)) pushEntry(key);
+      });
+    }
 
     return results;
-  }, [poLookupQuery, masterCatalog]);
+  }, [poLookupQuery, masterCatalog, weekPoFallbackMap]);
 
   const linesData = useMemo(() => weekData[selectedDay] || {}, [weekData, selectedDay]);
   const currentLineBlock = linesData[selectedLine];
@@ -831,7 +900,7 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
 
       {/* Área Central con Columna Izquierda FIJA (Partes, Capturado y Falta por Capturar) + Tabla + Columna Derecha (Notas) */}
       <div className="flex-1 min-h-0 flex overflow-hidden bg-slate-50">
-        {/* COLUMNA IZQUIERDA FIJA SIEMPRE VISIBLE: Consulta de PO / Partes Capturadas / Falta por Capturar */}
+        {/* COLUMNA IZQUIERDA FIJA SIEMPRE VISIBLE */}
         <aside className="w-72 shrink-0 border-r border-slate-300 bg-slate-900 text-white flex flex-col overflow-hidden">
           <div className="p-2.5 bg-slate-950 border-b border-slate-800 space-y-2 shrink-0">
             <div className="flex items-center justify-between">
@@ -849,7 +918,6 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
               )}
             </div>
 
-            {/* Buscador manual directo en el panel izquierdo */}
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
@@ -872,19 +940,19 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
           </div>
 
           <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 text-xs">
-            {poLookupQuery.trim().length < 2 ? (
+            {poLookupQuery.trim().length < 1 ? (
               <div className="p-4 rounded-xl bg-slate-800/50 border border-slate-800 text-center space-y-1.5 text-slate-400">
                 <Package className="w-6 h-6 mx-auto text-slate-500" />
                 <div className="text-[11px] font-bold text-slate-300">
                   Consulta rápida de PO
                 </div>
                 <p className="text-[10px] leading-relaxed">
-                  Escribe un PO arriba o en cualquier fila para ver qué partes ya están capturadas, dónde y cuántas piezas faltan por capturar.
+                  Escribe un PO arriba o en cualquier fila para ver qué partes ya están capturadas, en qué línea y cuánto falta por capturar.
                 </p>
               </div>
             ) : livePoPartsMatches.length === 0 ? (
               <div className="p-4 text-center text-[11px] text-slate-400">
-                Sin coincidencias en DB Maestra para "{poLookupQuery.trim().toUpperCase()}"
+                Sin coincidencias para "{poLookupQuery.trim().toUpperCase()}"
               </div>
             ) : (
               livePoPartsMatches.map((item) => {
@@ -913,7 +981,6 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
                       </div>
                     )}
 
-                    {/* Desglose de partes ya capturadas y en qué línea */}
                     <div className="pt-1.5 border-t border-slate-700/80 space-y-1">
                       <div className="text-[9px] font-black uppercase text-slate-400">
                         Capturado por Línea (PO_NS):
@@ -937,7 +1004,6 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
                       )}
                     </div>
 
-                    {/* Resumen Capturado vs Falta por Capturar */}
                     <div className="pt-1.5 border-t border-slate-700/80 flex items-center justify-between text-[11px] font-mono">
                       <span className="text-slate-300">
                         Cap: <strong className="text-emerald-400">{item.totalCaptured.toLocaleString()}</strong>
@@ -1027,15 +1093,25 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
                     const comKey = `${rowDay}_${rowModule}_${row.rowNumber}_comentario`;
 
                     const ordenDisplay =
-                      draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : row.orden;
+                      typingCell?.key === ordenKey
+                        ? typingCell.value
+                        : draftCells[ordenKey] !== undefined
+                        ? draftCells[ordenKey]
+                        : row.orden;
                     const repDisplay =
-                      draftCells[repKey] !== undefined
+                      typingCell?.key === repKey
+                        ? typingCell.value
+                        : draftCells[repKey] !== undefined
                         ? draftCells[repKey]
                         : row.reportado === 0 && row.orden === ''
                         ? ''
                         : String(row.reportado);
                     const comDisplay =
-                      draftCells[comKey] !== undefined ? draftCells[comKey] : row.comentario;
+                      typingCell?.key === comKey
+                        ? typingCell.value
+                        : draftCells[comKey] !== undefined
+                        ? draftCells[comKey]
+                        : row.comentario;
 
                     const typedOrdenClean = ordenDisplay.trim().toUpperCase();
                     const liveContractHit =
@@ -1110,7 +1186,9 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
                     );
 
                     const effRepNum =
-                      draftCells[repKey] !== undefined
+                      typingCell?.key === repKey
+                        ? parseFloat(typingCell.value) || 0
+                        : draftCells[repKey] !== undefined
                         ? parseFloat(draftCells[repKey]) || 0
                         : Number(row.reportado) || 0;
 
@@ -1206,21 +1284,20 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
                               value={ordenDisplay}
                               placeholder="+ Orden..."
                               onFocus={() => {
+                                setTypingCell({ key: ordenKey, value: ordenDisplay });
                                 if (ordenDisplay.trim()) {
                                   setPoLookupQuery(ordenDisplay.trim().toUpperCase());
                                 }
                               }}
                               onChange={(e) => {
                                 const upper = e.target.value.toUpperCase();
-                                setDraftCells((prev) => ({
-                                  ...prev,
-                                  [ordenKey]: upper,
-                                }));
+                                setTypingCell({ key: ordenKey, value: upper });
                                 if (upper.trim()) {
                                   setPoLookupQuery(upper.trim());
                                 }
                               }}
                               onBlur={(e) => {
+                                setTypingCell((prev) => (prev?.key === ordenKey ? null : prev));
                                 if (skipNextBlurKeyRef.current === ordenKey) {
                                   skipNextBlurKeyRef.current = null;
                                   return;
@@ -1241,6 +1318,7 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
                                 if (e.key === 'Enter') {
                                   e.preventDefault();
                                   skipNextBlurKeyRef.current = ordenKey;
+                                  setTypingCell(null);
                                   const val = (e.target as HTMLInputElement).value.toUpperCase();
                                   if (val.trim() !== String(row.orden || '').trim().toUpperCase()) {
                                     setDraftCells((prev) => ({ ...prev, [ordenKey]: val }));
@@ -1307,10 +1385,12 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
                             disabled={isReadOnlyBackup}
                             value={repDisplay}
                             placeholder="0"
+                            onFocus={() => setTypingCell({ key: repKey, value: repDisplay })}
                             onChange={(e) =>
-                              setDraftCells((prev) => ({ ...prev, [repKey]: e.target.value }))
+                              setTypingCell({ key: repKey, value: e.target.value })
                             }
                             onBlur={(e) => {
+                              setTypingCell((prev) => (prev?.key === repKey ? null : prev));
                               if (skipNextBlurKeyRef.current === repKey) {
                                 skipNextBlurKeyRef.current = null;
                                 return;
@@ -1331,6 +1411,7 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
                               if (e.key === 'Enter') {
                                 e.preventDefault();
                                 skipNextBlurKeyRef.current = repKey;
+                                setTypingCell(null);
                                 const val = (e.target as HTMLInputElement).value;
                                 if ((Number(val) || 0) !== (Number(row.reportado) || 0)) {
                                   setDraftCells((prev) => ({ ...prev, [repKey]: val }));
@@ -1382,10 +1463,12 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
                             disabled={isReadOnlyBackup}
                             value={comDisplay}
                             placeholder="Nota / Comentario..."
+                            onFocus={() => setTypingCell({ key: comKey, value: comDisplay })}
                             onChange={(e) =>
-                              setDraftCells((prev) => ({ ...prev, [comKey]: e.target.value }))
+                              setTypingCell({ key: comKey, value: e.target.value })
                             }
                             onBlur={(e) => {
+                              setTypingCell((prev) => (prev?.key === comKey ? null : prev));
                               if (skipNextBlurKeyRef.current === comKey) {
                                 skipNextBlurKeyRef.current = null;
                                 return;
@@ -1406,6 +1489,7 @@ export const CuadreMModoDigitacionView: React.FC<CuadreMModoDigitacionViewProps>
                               if (e.key === 'Enter') {
                                 e.preventDefault();
                                 skipNextBlurKeyRef.current = comKey;
+                                setTypingCell(null);
                                 const val = (e.target as HTMLInputElement).value;
                                 if (val.trim() !== String(row.comentario || '').trim()) {
                                   setDraftCells((prev) => ({ ...prev, [comKey]: val }));
