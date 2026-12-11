@@ -51,6 +51,8 @@ interface PaseInventarioViewProps {
   authenticatedUser?: string | null;
 }
 
+const MAX_SEASON_ACTIVITY_EVENTS = 25000;
+
 export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   authenticatedUser,
 }) => {
@@ -364,7 +366,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         if (saved) listaActual = JSON.parse(saved);
       } catch {}
 
-      const actualizada = [nuevoEvento, ...listaActual].slice(0, 3000);
+      const actualizada = [nuevoEvento, ...listaActual].slice(0, MAX_SEASON_ACTIVITY_EVENTS);
       try {
         localStorage.setItem(ACTIVITY_LOG_CACHE_KEY, JSON.stringify(actualizada));
       } catch {}
@@ -385,7 +387,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
             if (Array.isArray(parsed)) remota = parsed;
           }
 
-          const merged = [nuevoEvento, ...remota].slice(0, 3000);
+          const merged = [nuevoEvento, ...remota].slice(0, MAX_SEASON_ACTIVITY_EVENTS);
           await supabase.from('boombah_announcements').upsert({
             id: 'global_nave6_season_activity',
             message: JSON.stringify(merged),
@@ -1021,6 +1023,18 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
             ? res.deletedRows
             : [targetToMove.rowNumber]
         );
+
+        const balEliminado =
+          (Number(targetToMove.colE_Newsoft) || 0) -
+          (Number(targetToMove.colG_Salida) || 0) +
+          (Number(targetToMove.colN_Nave7) || 0);
+
+        recordOperatorActivity('ELIMINADO', {
+          codigo: targetToMove.colB_Codigo,
+          item: targetToMove.colC_Item,
+          ubicacion: targetToMove.colH_Ubicacion || '-',
+          cantidad: balEliminado,
+        });
 
         setItemsList((prev) => prev.filter((it) => !movedRowSet.has(it.rowNumber)));
         allInventoryRef.current = allInventoryRef.current.filter(
