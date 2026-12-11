@@ -923,7 +923,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       usuario: string;
       fullName: string;
       lotes: string[];
-      leftAtTime: string;
+      pausedSinceTime: string;
       elapsedLabel: string;
     }[] = [];
 
@@ -949,7 +949,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
           usuario: entry.usuario,
           fullName: entry.fullName,
           lotes: entry.lotes,
-          leftAtTime: formatTimeShort(refTs, entry.horaInicio),
+          pausedSinceTime: formatTimeShort(refTs, entry.horaInicio),
           elapsedLabel: refTs > 0 ? formatElapsedCompact(now - refTs) : '',
         });
       }
@@ -1107,7 +1107,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         ultimaActividad: string;
         ultimoTimestamp: number;
         estaActivoAhora: boolean;
-        pausedInfo?: { lotes: string[]; leftAtTime: string; elapsedLabel: string };
+        pausedInfo?: { lotes: string[]; pausedSinceTime: string; elapsedLabel: string };
       }
     >();
 
@@ -1613,7 +1613,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                       setSelectedUserFilter(p.usuario);
                       setActiveTab('DETALLE_ARTICULOS');
                     }}
-                    title={`Sin movimientos recientes. Lo dejó a las ${p.leftAtTime || '—'}`}
+                    title={`En pausa desde ${p.pausedSinceTime || '—'}`}
                     className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/15 text-xs text-amber-200 transition-colors cursor-pointer"
                   >
                     <PauseCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
@@ -1623,7 +1623,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                       Lote: {p.lotes.join(', ')}
                     </span>
                     <span className="text-[10px] font-mono text-amber-200/90">
-                      • Lo dejó a las <strong>{p.leftAtTime || '—'}</strong>{' '}
+                      • En pausa desde <strong>{p.pausedSinceTime || '—'}</strong>{' '}
                       {p.elapsedLabel ? `(${p.elapsedLabel})` : ''}
                     </span>
                   </button>
@@ -1890,7 +1890,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                             </div>
                             <div className="text-[10px] text-gray-400">
                               {isPaused && u.pausedInfo
-                                ? `Lo dejó a las ${u.pausedInfo.leftAtTime || '—'} (${u.pausedInfo.elapsedLabel})`
+                                ? `En pausa desde ${u.pausedInfo.pausedSinceTime || '—'} (${u.pausedInfo.elapsedLabel})`
                                 : `Última actividad: ${u.ultimaActividad}`}
                             </div>
                           </div>
