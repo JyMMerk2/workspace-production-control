@@ -19,6 +19,11 @@ import {
   UserMinus,
   UserCheck,
   Activity,
+  ChevronLeft,
+  ChevronRight,
+  PlusCircle,
+  Trash2,
+  RotateCcw,
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
 import { PaseActiveSession } from './PaseInventarioView';
@@ -26,7 +31,15 @@ import { PaseActiveSession } from './PaseInventarioView';
 export interface Nave6ActivityEvent {
   id: string;
   usuario: string;
-  accion: 'VALIDADO' | 'CERRADO' | 'DIGITADO' | 'EDICION' | 'SLACK';
+  accion:
+    | 'VALIDADO'
+    | 'CERRADO'
+    | 'DIGITADO'
+    | 'EDICION'
+    | 'SLACK'
+    | 'CREACION'
+    | 'ELIMINADO'
+    | 'RESTAURADO';
   codigo: string;
   item: string;
   ubicacion: string;
@@ -57,6 +70,7 @@ interface InventarioKpiUsuariosViewProps {
 }
 
 type DateRangeFilter = 'SEASON' | 'TODAY' | 'YESTERDAY' | 'WEEK';
+type KpiTabKey = 'LIVE_RENDIMIENTO' | 'RESUMEN_GRAFICAS' | 'DETALLE_ARTICULOS';
 
 const APPS_SCRIPT_URL =
   'https://script.google.com/macros/s/AKfycbwEDMJffjkXLYTPnYpQA3jC51KmyDb8TtNG3haEGv5lYvbzZAMjaAI3Xmy3BF5SQCkL/exec';
@@ -71,11 +85,11 @@ const HIDDEN_OPERATORS_CACHE_KEY = 'nave6_hidden_operators_v1';
 const LOTES_CACHE_KEY = 'nave6_lotes_activos_cache_v1';
 const PASE_SESSIONS_CACHE_KEY = 'nave6_pase_active_sessions_v1';
 const BROADCAST_CHANNEL_NAME = 'nave6_realtime_sync_channel';
+const PAGE_SIZE = 50;
 
 // Inicio oficial de la temporada de inventario: 13 de noviembre de 2026
 const SEASON_START_TIMESTAMP = new Date('2026-11-13T00:00:00').getTime();
 
-// Unifica variantes del mismo operador (ej. "MAYELIN CAPELLAN" y "MCAPELLAN")
 function normalizeOperatorName(raw: string): string {
   const clean = (raw || 'OPERADOR').trim().toUpperCase().replace(/\s+/g, ' ');
   if (clean === 'MAYELIN CAPELLAN' || clean === 'MCAPELLAN') return 'MCAPELLAN';
@@ -150,6 +164,9 @@ function parseCSVExact(text: string): string[][] {
 export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps> = ({
   authenticatedUser,
 }) => {
+  // Navegación modular en 3 pestañas (inicia en En Vivo y Rendimiento para carga instantánea)
+  const [activeTab, setActiveTab] = useState<KpiTabKey>('LIVE_RENDIMIENTO');
+
   const [events, setEvents] = useState<Nave6ActivityEvent[]>(() => {
     try {
       const saved = localStorage.getItem(ACTIVITY_LOG_CACHE_KEY);
@@ -157,13 +174,10 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) return parsed;
       }
-    } catch {
-      // Ignorar
-    }
+    } catch {}
     return [];
   });
 
-  // Registro persistente de todos los operadores que han participado en la temporada
   const [knownOperators, setKnownOperators] = useState<string[]>(() => {
     try {
       const saved = localStorage.getItem(KNOWN_OPERATORS_CACHE_KEY);
@@ -171,13 +185,10 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) return parsed;
       }
-    } catch {
-      // Ignorar
-    }
+    } catch {}
     return [];
   });
 
-  // Lista de operadores retirados desde Config (sincronizada en Supabase + localStorage)
   const [hiddenOperators, setHiddenOperators] = useState<string[]>(() => {
     try {
       const saved = localStorage.getItem(HIDDEN_OPERATORS_CACHE_KEY);
@@ -185,13 +196,11 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) return parsed.map(normalizeOperatorName);
       }
-    } catch {
-      // Ignorar
-    }
+    } catch {}
     return [];
   });
 
-  // Estados del modal de Configuración protegido por clave
+  // Modal de Configuración protegido por clave
   const [isConfigPinModalOpen, setIsConfigPinModalOpen] = useState(false);
   const [configPinInput, setConfigPinInput] = useState('');
   const [configPinError, setConfigPinError] = useState(false);
@@ -205,9 +214,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) return parsed;
       }
-    } catch {
-      // Ignorar
-    }
+    } catch {}
     return [];
   });
 
@@ -223,9 +230,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             .sort((a, b) => a.usuario.localeCompare(b.usuario));
         }
       }
-    } catch {
-      // Ignorar
-    }
+    } catch {}
     return [];
   });
 
@@ -238,11 +243,12 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     unidadesTotales: 0,
   });
 
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(false);
   const [dateRangeFilter, setDateRangeFilter] = useState<DateRangeFilter>('TODAY');
   const [selectedUserFilter, setSelectedUserFilter] = useState<string>('ALL');
   const [actionFilter, setActionFilter] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [detailPage, setDetailPage] = useState<number>(1);
 
   const itemInfoByRowRef = useRef<
     Map<number, { codigo: string; item: string; ubicacion: string; cantidad: number }>
@@ -250,51 +256,53 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
   const isFastSyncingRef = useRef(false);
   const isSheetSyncingRef = useRef(false);
   const lastPaseSignatureRef = useRef<string>('');
+  const lastEventsSignatureRef = useRef<string>('');
+
+  // Reiniciar paginación al cambiar filtros de detalle
+  useEffect(() => {
+    setDetailPage(1);
+  }, [selectedUserFilter, actionFilter, searchTerm, dateRangeFilter]);
 
   const hiddenOperatorsSet = useMemo(
     () => new Set(hiddenOperators.map(normalizeOperatorName)),
     [hiddenOperators]
   );
 
-  // Guardar operadores retirados en Supabase + localStorage + BroadcastChannel
-  const persistHiddenOperators = useCallback(async (nextHiddenList: string[]) => {
-    const uniqueSorted = Array.from(
-      new Set(nextHiddenList.map(normalizeOperatorName).filter(Boolean))
-    ).sort();
+  const persistHiddenOperators = useCallback(
+    async (nextHiddenList: string[]) => {
+      const uniqueSorted = Array.from(
+        new Set(nextHiddenList.map(normalizeOperatorName).filter(Boolean))
+      ).sort();
 
-    setHiddenOperators(uniqueSorted);
-    try {
-      localStorage.setItem(HIDDEN_OPERATORS_CACHE_KEY, JSON.stringify(uniqueSorted));
-    } catch {
-      // Ignorar
-    }
+      setHiddenOperators(uniqueSorted);
+      try {
+        localStorage.setItem(HIDDEN_OPERATORS_CACHE_KEY, JSON.stringify(uniqueSorted));
+      } catch {}
 
-    try {
-      const bc = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
-      bc.postMessage({ type: 'HIDDEN_OPERATORS_UPDATED', hidden: uniqueSorted });
-      bc.close();
-    } catch {
-      // Ignorar
-    }
+      try {
+        const bc = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
+        bc.postMessage({ type: 'HIDDEN_OPERATORS_UPDATED', hidden: uniqueSorted });
+        bc.close();
+      } catch {}
 
-    setSavingHiddenOps(true);
-    try {
-      if (supabase) {
-        await supabase.from('boombah_announcements').upsert({
-          id: 'global_nave6_hidden_operators',
-          message: JSON.stringify(uniqueSorted),
-          active: true,
-          priority: 'AVISO',
-          updated_by: authenticatedUser || 'ADMIN',
-          updated_at: new Date().toISOString(),
-        });
+      setSavingHiddenOps(true);
+      try {
+        if (supabase) {
+          await supabase.from('boombah_announcements').upsert({
+            id: 'global_nave6_hidden_operators',
+            message: JSON.stringify(uniqueSorted),
+            active: true,
+            priority: 'AVISO',
+            updated_by: authenticatedUser || 'ADMIN',
+            updated_at: new Date().toISOString(),
+          });
+        }
+      } catch {} finally {
+        setSavingHiddenOps(false);
       }
-    } catch {
-      // Silencioso
-    } finally {
-      setSavingHiddenOps(false);
-    }
-  }, [authenticatedUser]);
+    },
+    [authenticatedUser]
+  );
 
   const handleOpenConfigButton = () => {
     setConfigPinInput('');
@@ -335,9 +343,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     setKnownOperators(uniqueSorted);
     try {
       localStorage.setItem(KNOWN_OPERATORS_CACHE_KEY, JSON.stringify(uniqueSorted));
-    } catch {
-      // Ignorar
-    }
+    } catch {}
 
     try {
       if (supabase && uniqueSorted.length > 0) {
@@ -350,14 +356,12 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
           updated_at: new Date().toISOString(),
         });
       }
-    } catch {
-      // Silencioso
-    }
+    } catch {}
   }, []);
 
-  // SINCRONIZACIÓN RÁPIDA EN VIVO (Sesiones individuales pase_session_* + Lotes activos + Bitácora + Retirados)
+  // SINCRONIZACIÓN LIGERA EN TIEMPO REAL
   const syncRealtimeActivityAndLotes = useCallback(async () => {
-    if (isFastSyncingRef.current) return;
+    if (isFastSyncingRef.current || document.hidden) return;
     isFastSyncingRef.current = true;
 
     try {
@@ -379,9 +383,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             });
           }
         }
-      } catch {
-        // Ignorar
-      }
+      } catch {}
 
       const [lotesRes, supabaseRes] = await Promise.all([
         fetchGAS({ action: 'GET_LOTES' }).catch(() => null),
@@ -420,9 +422,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         setLotesActivos(lotesRes.lotes);
         try {
           localStorage.setItem(LOTES_CACHE_KEY, JSON.stringify(lotesRes.lotes));
-        } catch {
-          // Ignorar
-        }
+        } catch {}
         for (const l of lotesRes.lotes) {
           if (l?.usuario) discoveredOperators.add(normalizeOperatorName(l.usuario));
         }
@@ -445,9 +445,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             }
           }
         }
-      } catch {
-        // Ignorar
-      }
+      } catch {}
 
       if (supabaseRes) {
         const [{ data }, { data: digData }, { data: opsData }, { data: paseData }, { data: hiddenData }] = supabaseRes;
@@ -462,9 +460,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
               setHiddenOperators(normHidden);
               localStorage.setItem(HIDDEN_OPERATORS_CACHE_KEY, JSON.stringify(normHidden));
             }
-          } catch {
-            // Ignorar
-          }
+          } catch {}
         }
 
         if (Array.isArray(paseData)) {
@@ -481,9 +477,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                 nextLocalCache[normalizeOperatorName(parsed.usuario)] = sessionWithUpdatedTime;
                 discoveredOperators.add(normalizeOperatorName(parsed.usuario));
               }
-            } catch {
-              // Ignorar
-            }
+            } catch {}
           }
 
           activeRemote.sort((a, b) => a.usuario.localeCompare(b.usuario));
@@ -498,9 +492,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
 
           try {
             localStorage.setItem(PASE_SESSIONS_CACHE_KEY, JSON.stringify(nextLocalCache));
-          } catch {
-            // Ignorar
-          }
+          } catch {}
         }
 
         if (opsData?.message) {
@@ -509,9 +501,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             if (Array.isArray(parsedOps)) {
               parsedOps.forEach((op) => discoveredOperators.add(normalizeOperatorName(op)));
             }
-          } catch {
-            // Ignorar
-          }
+          } catch {}
         }
 
         if (data?.message) {
@@ -525,9 +515,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                 }
               }
             }
-          } catch {
-            // Ignorar
-          }
+          } catch {}
         }
 
         if (digData?.message) {
@@ -540,86 +528,35 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                 discoveredOperators.add(opNorm);
 
                 const synId = `dig_${key}_${meta.timestamp}`;
-                const alreadyHas = Array.from(mergedMap.values()).some(
-                  (e) =>
-                    e.accion === 'DIGITADO' &&
-                    e.codigo === key.split('_').slice(1).join('_') &&
-                    Math.abs((e.timestamp || 0) - (meta.timestamp || 0)) < 15000
-                );
-                if (!alreadyHas) {
-                  const rowNum = parseInt(key.split('_')[0], 10);
-                  const rowInfo = itemInfoByRowRef.current.get(rowNum);
-                  mergedMap.set(synId, {
-                    id: synId,
-                    usuario: opNorm,
-                    accion: 'DIGITADO',
-                    codigo: rowInfo?.codigo || key.split('_').slice(1).join('_'),
-                    item: rowInfo?.item || 'Artículo Inventario Nave 6',
-                    ubicacion: rowInfo?.ubicacion || '-',
-                    cantidad: rowInfo?.cantidad || 0,
-                    fecha: meta.fechaHora || 'Temporada Nov 2026',
-                    timestamp: meta.timestamp || Date.now(),
-                  });
-                }
+                const rowNum = parseInt(key.split('_')[0], 10);
+                const rowInfo = itemInfoByRowRef.current.get(rowNum);
+                mergedMap.set(synId, {
+                  id: synId,
+                  usuario: opNorm,
+                  accion: 'DIGITADO',
+                  codigo: rowInfo?.codigo || key.split('_').slice(1).join('_'),
+                  item: rowInfo?.item || 'Artículo Inventario Nave 6',
+                  ubicacion: rowInfo?.ubicacion || '-',
+                  cantidad: rowInfo?.cantidad || 0,
+                  fecha: meta.fechaHora || 'Temporada Nov 2026',
+                  timestamp: meta.timestamp || Date.now(),
+                });
               });
             }
-          } catch {
-            // Ignorar
-          }
-        }
-      } else {
-        try {
-          const cachedPase = localStorage.getItem(PASE_SESSIONS_CACHE_KEY);
-          if (cachedPase) {
-            const parsedMap = JSON.parse(cachedPase) as Record<string, PaseActiveSession>;
-            const activeList = Object.values(parsedMap)
-              .filter((s) => s && now - (s.timestamp || 0) <= 35000)
-              .sort((a, b) => a.usuario.localeCompare(b.usuario));
-            setPaseSessions(activeList);
-            activeList.forEach((s) => discoveredOperators.add(normalizeOperatorName(s.usuario)));
-          }
-        } catch {
-          // Ignorar
-        }
-
-        try {
-          const savedDig = localStorage.getItem(DIGITADO_META_CACHE_KEY);
-          if (savedDig) {
-            const parsedDig = JSON.parse(savedDig);
-            Object.entries(parsedDig).forEach(([key, meta]: [string, any]) => {
-              if (!meta || (meta.timestamp || 0) < SEASON_START_TIMESTAMP) return;
-              const opNorm = normalizeOperatorName(meta.usuario || 'OPERADOR');
-              discoveredOperators.add(opNorm);
-
-              const synId = `dig_${key}_${meta.timestamp}`;
-              const rowNum = parseInt(key.split('_')[0], 10);
-              const rowInfo = itemInfoByRowRef.current.get(rowNum);
-              mergedMap.set(synId, {
-                id: synId,
-                usuario: opNorm,
-                accion: 'DIGITADO',
-                codigo: rowInfo?.codigo || key.split('_').slice(1).join('_'),
-                item: rowInfo?.item || 'Artículo Inventario Nave 6',
-                ubicacion: rowInfo?.ubicacion || '-',
-                cantidad: rowInfo?.cantidad || 0,
-                fecha: meta.fechaHora || 'Temporada Nov 2026',
-                timestamp: meta.timestamp || Date.now(),
-              });
-            });
-          }
-        } catch {
-          // Ignorar
+          } catch {}
         }
       }
 
       const sortedEvents = Array.from(mergedMap.values()).sort(
         (a, b) => (b.timestamp || 0) - (a.timestamp || 0)
       );
-      setEvents(sortedEvents);
-      try {
-        localStorage.setItem(ACTIVITY_LOG_CACHE_KEY, JSON.stringify(sortedEvents));
-      } catch {
-        // Ignorar
+      const eventsSig = `${sortedEvents.length}_${sortedEvents[0]?.id || ''}_${sortedEvents[0]?.timestamp || 0}`;
+      if (eventsSig !== lastEventsSignatureRef.current) {
+        lastEventsSignatureRef.current = eventsSig;
+        setEvents(sortedEvents);
+        try {
+          localStorage.setItem(ACTIVITY_LOG_CACHE_KEY, JSON.stringify(sortedEvents));
+        } catch {}
       }
 
       if (discoveredOperators.size > knownOperators.length) {
@@ -630,7 +567,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     }
   }, [authenticatedUser, knownOperators, persistKnownOperators]);
 
-  // SINCRONIZACIÓN DE TOTALES GLOBALES DESDE GOOGLE SHEETS CSV
+  // SINCRONIZACIÓN DE TOTALES GLOBALES DESDE GOOGLE SHEETS CSV (sin bloquear UI)
   const syncSheetSummaryStats = useCallback(async (silent = false) => {
     if (isSheetSyncingRef.current) return;
     isSheetSyncingRef.current = true;
@@ -706,9 +643,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
           unidadesTotales,
         });
       }
-    } catch {
-      // Conservar datos previos
-    } finally {
+    } catch {} finally {
       isSheetSyncingRef.current = false;
       if (!silent) setLoading(false);
     }
@@ -724,7 +659,10 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
   );
 
   useEffect(() => {
-    loadAllKpiData(false);
+    syncRealtimeActivityAndLotes();
+    const initialCsvTimer = setTimeout(() => {
+      syncSheetSummaryStats(true);
+    }, 400);
 
     let bc: BroadcastChannel | null = null;
     try {
@@ -749,73 +687,30 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             return [ev, ...prev];
           });
         }
-        syncRealtimeActivityAndLotes();
       };
-    } catch {
-      // Navegador sin BroadcastChannel
-    }
-
-    const onStorage = (e: StorageEvent) => {
-      if (
-        e.key === ACTIVITY_LOG_CACHE_KEY ||
-        e.key === LOTES_CACHE_KEY ||
-        e.key === DIGITADO_META_CACHE_KEY ||
-        e.key === PASE_SESSIONS_CACHE_KEY ||
-        e.key === HIDDEN_OPERATORS_CACHE_KEY
-      ) {
-        syncRealtimeActivityAndLotes();
-      }
-    };
-    window.addEventListener('storage', onStorage);
-
-    const realtimeChannel = supabase
-      ? supabase
-          .channel('nave6-kpi-realtime')
-          .on(
-            'postgres_changes',
-            {
-              event: '*',
-              schema: 'public',
-              table: 'boombah_announcements',
-            },
-            (payload: any) => {
-              const rowId = payload?.new?.id;
-              if (
-                rowId === 'global_nave6_season_activity' ||
-                rowId === 'global_nave6_digitado_meta' ||
-                rowId === 'global_nave6_season_operators' ||
-                rowId === 'global_nave6_hidden_operators' ||
-                (typeof rowId === 'string' && rowId.startsWith('pase_session_'))
-              ) {
-                syncRealtimeActivityAndLotes();
-              }
-            }
-          )
-          .subscribe()
-      : null;
+    } catch {}
 
     const fastInterval = setInterval(() => {
       syncRealtimeActivityAndLotes();
-    }, 2000);
+    }, 4500);
 
     const sheetInterval = setInterval(() => {
       if (!document.hidden) syncSheetSummaryStats(true);
-    }, 12000);
+    }, 25000);
 
     const onFocus = () => syncRealtimeActivityAndLotes();
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onFocus);
 
     return () => {
+      clearTimeout(initialCsvTimer);
       clearInterval(fastInterval);
       clearInterval(sheetInterval);
-      window.removeEventListener('storage', onStorage);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onFocus);
       if (bc) bc.close();
-      if (realtimeChannel && supabase) supabase.removeChannel(realtimeChannel);
     };
-  }, [loadAllKpiData, syncRealtimeActivityAndLotes, syncSheetSummaryStats]);
+  }, [syncRealtimeActivityAndLotes, syncSheetSummaryStats]);
 
   // Filtrar eventos por rango de fecha
   const eventsByDateRange = useMemo(() => {
@@ -835,7 +730,6 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     });
   }, [events, dateRangeFilter]);
 
-  // Cálculo automático de registros sin usuario definido (acciones directas en Sheet / carga inicial)
   const undefinedOperatorSummary = useMemo(() => {
     let trackedValidados = 0;
     let trackedCerrados = 0;
@@ -874,7 +768,6 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     };
   }, [events, sheetStats]);
 
-  // Resumen consolidado exacto del período seleccionado (Hoy, Ayer, Esta Semana o Temporada)
   const periodSummary = useMemo(() => {
     let totalAcciones = 0;
     let digitados = 0;
@@ -900,7 +793,6 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       else if (ev.accion === 'SLACK') alertasSlack++;
     }
 
-    // En vista de Temporada completa, sumar también los movimientos de "USUARIO NO DEFINIDO" si está visible
     if (
       dateRangeFilter === 'SEASON' &&
       !hiddenOperatorsSet.has(UNDEFINED_OPERATOR_NAME) &&
@@ -937,7 +829,6 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     };
   }, [eventsByDateRange, hiddenOperatorsSet, dateRangeFilter, undefinedOperatorSummary]);
 
-  // Operadores activos en vivo (excluye los retirados desde Config)
   const activeLiveOperators = useMemo(() => {
     const now = Date.now();
     const map = new Map<
@@ -1010,7 +901,6 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     return Array.from(map.values()).sort((a, b) => a.usuario.localeCompare(b.usuario));
   }, [lotesActivos, paseSessions, events, hiddenOperatorsSet]);
 
-  // Todos los resúmenes de operadores (incluyendo retirados y "USUARIO NO DEFINIDO" para gestión en Config.)
   const allOperatorSummaries = useMemo(() => {
     const map = new Map<
       string,
@@ -1056,12 +946,8 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       return map.get(user)!;
     };
 
-    for (const op of knownOperators) {
-      ensureUser(op);
-    }
-    for (const op of activeSet) {
-      ensureUser(op);
-    }
+    for (const op of knownOperators) ensureUser(op);
+    for (const op of activeSet) ensureUser(op);
 
     for (const ev of eventsByDateRange) {
       const stat = ensureUser(ev.usuario);
@@ -1088,7 +974,6 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       return a.usuario.localeCompare(b.usuario);
     });
 
-    // Incluir "USUARIO NO DEFINIDO" en Temporada (o en el modal Config.) si hay registros previos en el Sheet
     if (
       undefinedOperatorSummary.totalAcciones > 0 &&
       (dateRangeFilter === 'SEASON' || isConfigModalOpen)
@@ -1109,26 +994,59 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     isConfigModalOpen,
   ]);
 
-  // Tarjetas visibles de operadores (filtra los retirados en Config.)
   const permanentUserSummaries = useMemo(
     () => allOperatorSummaries.filter((u) => !hiddenOperatorsSet.has(u.usuario)),
     [allOperatorSummaries, hiddenOperatorsSet]
   );
 
+  // Datos para las gráficas semanales (solo se computan al abrir la pestaña Resumen y Gráficas)
+  const weeklyChartsData = useMemo(() => {
+    if (activeTab !== 'RESUMEN_GRAFICAS') {
+      return { days: [], maxDayActions: 1, maxUserActions: 1, maxUserUnits: 1 };
+    }
+
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const dayOfWeek = now.getDay();
+    const diffToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+    const startOfMonday = startOfToday - diffToMonday * 24 * 60 * 60 * 1000;
+    const dayNames = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+
+    const days = dayNames.map((name, idx) => {
+      const dayStart = startOfMonday + idx * 24 * 60 * 60 * 1000;
+      const dayEnd = dayStart + 24 * 60 * 60 * 1000;
+      let acciones = 0;
+      let unidades = 0;
+      for (const ev of events) {
+        const ts = ev.timestamp || 0;
+        if (ts >= dayStart && ts < dayEnd) {
+          const op = normalizeOperatorName(ev.usuario);
+          if (hiddenOperatorsSet.has(op)) continue;
+          acciones++;
+          unidades += Number(ev.cantidad) || 0;
+        }
+      }
+      return { name, acciones, unidades };
+    });
+
+    const activeOps = permanentUserSummaries.filter((u) => !u.isUndefinedBucket);
+    const maxDayActions = Math.max(1, ...days.map((d) => d.acciones));
+    const maxUserActions = Math.max(1, ...activeOps.map((u) => u.totalAcciones));
+    const maxUserUnits = Math.max(1, ...activeOps.map((u) => u.unidadesProcesadas));
+
+    return { days, maxDayActions, maxUserActions, maxUserUnits };
+  }, [activeTab, events, hiddenOperatorsSet, permanentUserSummaries]);
+
+  // Filtrado de detalle (solo cuando está abierta la pestaña 3)
   const filteredEvents = useMemo(() => {
+    if (activeTab !== 'DETALLE_ARTICULOS') return [];
+    const q = searchTerm.trim().toLowerCase();
     return eventsByDateRange.filter((ev) => {
       const opNorm = normalizeOperatorName(ev.usuario);
-      if (hiddenOperatorsSet.has(opNorm)) {
-        return false;
-      }
-      if (selectedUserFilter !== 'ALL' && opNorm !== selectedUserFilter) {
-        return false;
-      }
-      if (actionFilter !== 'ALL' && ev.accion !== actionFilter) {
-        return false;
-      }
-      if (searchTerm.trim()) {
-        const q = searchTerm.toLowerCase();
+      if (hiddenOperatorsSet.has(opNorm)) return false;
+      if (selectedUserFilter !== 'ALL' && opNorm !== selectedUserFilter) return false;
+      if (actionFilter !== 'ALL' && ev.accion !== actionFilter) return false;
+      if (q) {
         return (
           ev.codigo.toLowerCase().includes(q) ||
           ev.item.toLowerCase().includes(q) ||
@@ -1138,7 +1056,14 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       }
       return true;
     });
-  }, [eventsByDateRange, selectedUserFilter, actionFilter, searchTerm, hiddenOperatorsSet]);
+  }, [activeTab, eventsByDateRange, selectedUserFilter, actionFilter, searchTerm, hiddenOperatorsSet]);
+
+  const totalDetailPages = Math.max(1, Math.ceil(filteredEvents.length / PAGE_SIZE));
+  const paginatedEvents = useMemo(() => {
+    const safePage = Math.min(detailPage, totalDetailPages);
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filteredEvents.slice(start, start + PAGE_SIZE);
+  }, [filteredEvents, detailPage, totalDetailPages]);
 
   const getActionBadge = (accion: Nave6ActivityEvent['accion']) => {
     switch (accion) {
@@ -1160,6 +1085,24 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             <CheckCircle2 className="w-3 h-3" /> VALIDADO CONTEO
           </span>
         );
+      case 'CREACION':
+        return (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 border border-sky-400/40 text-sky-300 text-[10px] font-black">
+            <PlusCircle className="w-3 h-3" /> CREACIÓN ARTÍCULO
+          </span>
+        );
+      case 'ELIMINADO':
+        return (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-500/15 border border-red-400/40 text-red-300 text-[10px] font-black">
+            <Trash2 className="w-3 h-3" /> ELIMINADO
+          </span>
+        );
+      case 'RESTAURADO':
+        return (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-500/15 border border-teal-400/40 text-teal-300 text-[10px] font-black">
+            <RotateCcw className="w-3 h-3" /> RESTAURADO
+          </span>
+        );
       case 'SLACK':
         return (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-purple-500/15 border border-purple-400/40 text-purple-300 text-[10px] font-black">
@@ -1176,8 +1119,8 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
   };
 
   return (
-    <div className="space-y-5 pb-12 max-w-[1700px] mx-auto">
-      {/* Cabecera de Temporada + Selector de Período + Botón Config. con PIN */}
+    <div className="space-y-4 pb-12 max-w-[1700px] mx-auto">
+      {/* Cabecera Principal */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-[#12161f] p-4 rounded-2xl border border-white/10 shadow-lg">
         <div className="flex items-center gap-3">
           <div className="p-2.5 rounded-xl bg-[#00f2fe]/15 border border-[#00f2fe]/40 text-[#00f2fe]">
@@ -1192,30 +1135,19 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
               </span>
               <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold text-emerald-300 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-400/30">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-                Tiempo Real
+                En Vivo
               </span>
             </h1>
             <p className="text-xs text-gray-400">
-              Medición permanente de efectividad por operador y seguimiento de sesiones y lotes activos en vivo
+              Medición permanente de efectividad por operador y seguimiento de sesiones y lotes activos
               {authenticatedUser ? ` • Sesión: ${authenticatedUser}` : ''}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Selector de Período: Temporada 13 Nov, Hoy, Ayer, Esta Semana */}
+          {/* Selector de Período */}
           <div className="flex items-center bg-[#0d1017] rounded-xl border border-white/10 p-1 text-xs gap-1">
-            <button
-              type="button"
-              onClick={() => setDateRangeFilter('SEASON')}
-              className={`px-3 py-1.5 rounded-lg font-bold transition-colors cursor-pointer ${
-                dateRangeFilter === 'SEASON'
-                  ? 'bg-[#00f2fe] text-black'
-                  : 'text-gray-400 hover:text-white'
-              }`}
-            >
-              Temporada (13 Nov)
-            </button>
             <button
               type="button"
               onClick={() => setDateRangeFilter('TODAY')}
@@ -1249,6 +1181,17 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             >
               Esta Semana
             </button>
+            <button
+              type="button"
+              onClick={() => setDateRangeFilter('SEASON')}
+              className={`px-3 py-1.5 rounded-lg font-bold transition-colors cursor-pointer ${
+                dateRangeFilter === 'SEASON'
+                  ? 'bg-[#00f2fe] text-black'
+                  : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              Temporada (13 Nov)
+            </button>
           </div>
 
           <button
@@ -1261,7 +1204,6 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             <span>{loading ? 'Actualizando...' : 'Actualizar KPI'}</span>
           </button>
 
-          {/* Botón Config. protegido por PIN */}
           <button
             type="button"
             onClick={handleOpenConfigButton}
@@ -1279,439 +1221,681 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         </div>
       </div>
 
-      {/* Tarjetas Globales de la Temporada (Acumulado de la Hoja PROGRESO) */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-        <div className="bg-[#12161f] border border-white/10 rounded-2xl p-3.5">
-          <div className="text-[10px] font-black uppercase text-gray-400">Total Artículos</div>
-          <div className="text-2xl font-black text-white mt-1">
-            {sheetStats.totalItems.toLocaleString()}
-          </div>
-          <div className="text-[10px] text-gray-500 mt-0.5">Base Nave 6 (Acumulado)</div>
-        </div>
+      {/* BARRA DE 3 PESTAÑAS MODULARES DEBAJO DEL TÍTULO */}
+      <div className="flex flex-wrap items-center gap-2 bg-[#12161f] p-2 rounded-2xl border border-white/10">
+        <button
+          type="button"
+          onClick={() => setActiveTab('LIVE_RENDIMIENTO')}
+          className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wide transition-all cursor-pointer ${
+            activeTab === 'LIVE_RENDIMIENTO'
+              ? 'bg-emerald-500 text-black shadow-[0_0_16px_rgba(16,185,129,0.3)]'
+              : 'bg-white/5 text-gray-300 hover:bg-white/10 hover:text-white'
+          }`}
+        >
+          <Radio className="w-4 h-4" />
+          <span>1. En Vivo y Rendimiento</span>
+          <span
+            className={`px-2 py-0.5 rounded-full font-mono text-[10px] ${
+              activeTab === 'LIVE_RENDIMIENTO'
+                ? 'bg-black/25 text-black'
+                : 'bg-emerald-500/20 text-emerald-300'
+            }`}
+          >
+            {activeLiveOperators.length} activos
+          </span>
+        </button>
 
-        <div className="bg-[#12161f] border border-emerald-500/30 rounded-2xl p-3.5">
-          <div className="text-[10px] font-black uppercase text-emerald-400">Validados (Col A)</div>
-          <div className="text-2xl font-black text-emerald-400 mt-1">
-            {sheetStats.validados.toLocaleString()}
-          </div>
-          <div className="text-[10px] text-emerald-300/70 mt-0.5">
-            {sheetStats.totalItems > 0
-              ? `${((sheetStats.validados / sheetStats.totalItems) * 100).toFixed(1)}% total hoja`
-              : '0%'}
-          </div>
-        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('RESUMEN_GRAFICAS');
+            if (dateRangeFilter === 'TODAY') setDateRangeFilter('WEEK');
+          }}
+          className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wide transition-all cursor-pointer ${
+            activeTab === 'RESUMEN_GRAFICAS'
+              ? 'bg-[#00f2fe] text-black shadow-[0_0_16px_rgba(0,242,254,0.3)]'
+              : 'bg-white/5 text-gray-300 hover:bg-white/10 hover:text-white'
+          }`}
+        >
+          <BarChart3 className="w-4 h-4" />
+          <span>2. Resumen Semanal y Gráficas</span>
+        </button>
 
-        <div className="bg-[#12161f] border border-rose-500/30 rounded-2xl p-3.5">
-          <div className="text-[10px] font-black uppercase text-rose-400">Cerrados Candado</div>
-          <div className="text-2xl font-black text-rose-400 mt-1">
-            {sheetStats.cerrados.toLocaleString()}
-          </div>
-          <div className="text-[10px] text-rose-300/70 mt-0.5">Col A + Col I (Total)</div>
-        </div>
-
-        <div className="bg-[#12161f] border border-cyan-500/30 rounded-2xl p-3.5">
-          <div className="text-[10px] font-black uppercase text-[#00f2fe]">Digitado Newsoft</div>
-          <div className="text-2xl font-black text-[#00f2fe] mt-1">
-            {sheetStats.digitados.toLocaleString()}
-          </div>
-          <div className="text-[10px] text-cyan-300/70 mt-0.5">Columna O (Total)</div>
-        </div>
-
-        <div className="bg-[#12161f] border border-amber-500/30 rounded-2xl p-3.5">
-          <div className="text-[10px] font-black uppercase text-amber-400">Pendientes</div>
-          <div className="text-2xl font-black text-amber-400 mt-1">
-            {sheetStats.pendientes.toLocaleString()}
-          </div>
-          <div className="text-[10px] text-amber-300/70 mt-0.5">Por contar/validar</div>
-        </div>
-
-        <div className="bg-[#12161f] border border-purple-500/30 rounded-2xl p-3.5">
-          <div className="text-[10px] font-black uppercase text-purple-300">Operadores Temporada</div>
-          <div className="text-2xl font-black text-purple-300 mt-1">
-            {permanentUserSummaries.length}
-          </div>
-          <div className="text-[10px] text-purple-300/70 mt-0.5">
-            {activeLiveOperators.length} activo(s) ahora
-          </div>
-        </div>
+        <button
+          type="button"
+          onClick={() => setActiveTab('DETALLE_ARTICULOS')}
+          className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wide transition-all cursor-pointer ${
+            activeTab === 'DETALLE_ARTICULOS'
+              ? 'bg-amber-400 text-black shadow-[0_0_16px_rgba(251,191,36,0.3)]'
+              : 'bg-white/5 text-gray-300 hover:bg-white/10 hover:text-white'
+          }`}
+        >
+          <Layers className="w-4 h-4" />
+          <span>3. Detalles de Artículos Procesados</span>
+          <span
+            className={`px-2 py-0.5 rounded-full font-mono text-[10px] ${
+              activeTab === 'DETALLE_ARTICULOS'
+                ? 'bg-black/25 text-black'
+                : 'bg-amber-500/20 text-amber-300'
+            }`}
+          >
+            {eventsByDateRange.length.toLocaleString()}
+          </span>
+        </button>
       </div>
 
-      {/* RESUMEN EXACTO DEL PERÍODO SELECCIONADO (HOY, AYER, ESTA SEMANA O TEMPORADA) */}
-      <div className="bg-[#12161f] border border-[#00f2fe]/35 rounded-2xl p-4 shadow-lg">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-          <div className="flex items-center gap-2">
-            <Activity className="w-4 h-4 text-[#00f2fe]" />
-            <h2 className="text-xs font-black uppercase tracking-wider text-white">
-              Resumen de Actividad • Período: <span className="text-[#00f2fe]">{periodSummary.label}</span>
-            </h2>
-          </div>
-          <span className="text-[11px] text-gray-400">
-            {dateRangeFilter === 'SEASON'
-              ? 'Cuadre 100% de la temporada (Operadores + Usuario No Definido)'
-              : 'Total procesado por los operadores en el rango seleccionado'}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
-          <div className="p-3 rounded-xl bg-[#0d1017] border border-[#00f2fe]/40">
-            <div className="text-[10px] font-black uppercase text-[#00f2fe]">Total {periodSummary.label}</div>
-            <div className="text-xl font-black text-white mt-0.5">
-              {periodSummary.totalAcciones.toLocaleString()}
+      {/* ===================================================================== */}
+      {/* PESTAÑA 1: OPERADORES ACTIVOS EN VIVO Y RENDIMIENTO                    */}
+      {/* ===================================================================== */}
+      {activeTab === 'LIVE_RENDIMIENTO' && (
+        <div className="space-y-4">
+          {/* Operadores Activos en Vivo */}
+          <div className="bg-[#12161f] border border-emerald-500/25 rounded-2xl p-4 shadow-lg space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Radio className="w-4 h-4 text-emerald-400 animate-pulse" />
+                <h2 className="text-xs font-black uppercase tracking-wider text-white">
+                  Operadores Activos en Vivo ({activeLiveOperators.length})
+                </h2>
+              </div>
+              <span className="text-[10px] text-gray-400 font-mono">
+                Sesiones activas en Toma/Pase y Lotes en Desglose Operativo
+              </span>
             </div>
-            <div className="text-[10px] text-gray-400">Acciones registradas</div>
+
+            {activeLiveOperators.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-2.5">
+                {activeLiveOperators.map((op) => {
+                  const isSelected = selectedUserFilter === op.usuario;
+                  return (
+                    <button
+                      key={op.usuario}
+                      type="button"
+                      onClick={() => {
+                        setSelectedUserFilter(isSelected ? 'ALL' : op.usuario);
+                        setActiveTab('DETALLE_ARTICULOS');
+                      }}
+                      title="Clic para ver los artículos procesados por este operador"
+                      className={`inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl border text-xs transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-[#00f2fe]/20 border-[#00f2fe] text-white'
+                          : 'bg-[#0d1017] border-emerald-500/30 hover:border-emerald-400 text-gray-200'
+                      }`}
+                    >
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                      <span className="font-black text-white">{op.usuario}</span>
+                      {op.lotes.length > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/30 text-[10px] font-mono font-bold text-emerald-300">
+                          Lote: {op.lotes.join(', ')}
+                        </span>
+                      )}
+                      {op.paseDetalle && (
+                        <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/30 text-[10px] font-mono font-bold text-amber-300">
+                          {op.paseDetalle}
+                        </span>
+                      )}
+                      {op.hora && (
+                        <span className="text-[10px] font-mono text-gray-400">({op.hora})</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="text-xs text-gray-500 py-1">
+                Ningún operador tiene una sesión o lote activo en este instante.
+              </div>
+            )}
           </div>
 
-          <div className="p-3 rounded-xl bg-[#0d1017] border border-white/10">
-            <div className="text-[10px] font-black uppercase text-gray-300">SKUs Únicos</div>
-            <div className="text-xl font-black text-white mt-0.5">
-              {periodSummary.skusUnicos.toLocaleString()}
+          {/* Resumen rápido del período activo */}
+          <div className="bg-[#12161f] border border-[#00f2fe]/30 rounded-2xl p-4 shadow-lg">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+              <div className="flex items-center gap-2">
+                <Activity className="w-4 h-4 text-[#00f2fe]" />
+                <h2 className="text-xs font-black uppercase tracking-wider text-white">
+                  Resumen de Actividad • <span className="text-[#00f2fe]">{periodSummary.label}</span>
+                </h2>
+              </div>
+              <span className="text-[11px] text-gray-400">
+                Haz clic en la tarjeta de cualquier operador para ver su detalle
+              </span>
             </div>
-            <div className="text-[10px] text-gray-400">Artículos distintos</div>
-          </div>
 
-          <div className="p-3 rounded-xl bg-[#0d1017] border border-cyan-500/25">
-            <div className="text-[10px] font-black uppercase text-cyan-300">Digitados</div>
-            <div className="text-xl font-black text-[#00f2fe] mt-0.5">
-              {periodSummary.digitados.toLocaleString()}
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+              <div className="p-3 rounded-xl bg-[#0d1017] border border-[#00f2fe]/40">
+                <div className="text-[10px] font-black uppercase text-[#00f2fe]">
+                  Total {periodSummary.label}
+                </div>
+                <div className="text-xl font-black text-white mt-0.5">
+                  {periodSummary.totalAcciones.toLocaleString()}
+                </div>
+                <div className="text-[10px] text-gray-400">Acciones registradas</div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#0d1017] border border-white/10">
+                <div className="text-[10px] font-black uppercase text-gray-300">SKUs Únicos</div>
+                <div className="text-xl font-black text-white mt-0.5">
+                  {periodSummary.skusUnicos.toLocaleString()}
+                </div>
+                <div className="text-[10px] text-gray-400">Artículos distintos</div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#0d1017] border border-cyan-500/25">
+                <div className="text-[10px] font-black uppercase text-cyan-300">Digitados</div>
+                <div className="text-xl font-black text-[#00f2fe] mt-0.5">
+                  {periodSummary.digitados.toLocaleString()}
+                </div>
+                <div className="text-[10px] text-gray-400">En Newsoft (Col O)</div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#0d1017] border border-rose-500/25">
+                <div className="text-[10px] font-black uppercase text-rose-300">Cerrados</div>
+                <div className="text-xl font-black text-rose-400 mt-0.5">
+                  {periodSummary.cerrados.toLocaleString()}
+                </div>
+                <div className="text-[10px] text-gray-400">Candado (Col I)</div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#0d1017] border border-emerald-500/25">
+                <div className="text-[10px] font-black uppercase text-emerald-300">Validados</div>
+                <div className="text-xl font-black text-emerald-400 mt-0.5">
+                  {periodSummary.validados.toLocaleString()}
+                </div>
+                <div className="text-[10px] text-gray-400">Conteo (Col A)</div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#0d1017] border border-amber-500/25">
+                <div className="text-[10px] font-black uppercase text-amber-300">Ediciones</div>
+                <div className="text-xl font-black text-amber-300 mt-0.5">
+                  {periodSummary.ediciones.toLocaleString()}
+                </div>
+                <div className="text-[10px] text-gray-400">Cant. / Ubicación</div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#0d1017] border border-emerald-500/25">
+                <div className="text-[10px] font-black uppercase text-emerald-300">
+                  Unidades Movidas
+                </div>
+                <div className="text-xl font-black text-emerald-300 mt-0.5">
+                  {periodSummary.unidadesMovidas.toLocaleString()}
+                </div>
+                <div className="text-[10px] text-gray-400">Piezas en período</div>
+              </div>
             </div>
-            <div className="text-[10px] text-gray-400">En Newsoft (Col O)</div>
           </div>
 
-          <div className="p-3 rounded-xl bg-[#0d1017] border border-rose-500/25">
-            <div className="text-[10px] font-black uppercase text-rose-300">Cerrados</div>
-            <div className="text-xl font-black text-rose-400 mt-0.5">
-              {periodSummary.cerrados.toLocaleString()}
-            </div>
-            <div className="text-[10px] text-gray-400">Candado (Col I)</div>
-          </div>
-
-          <div className="p-3 rounded-xl bg-[#0d1017] border border-emerald-500/25">
-            <div className="text-[10px] font-black uppercase text-emerald-300">Validados</div>
-            <div className="text-xl font-black text-emerald-400 mt-0.5">
-              {periodSummary.validados.toLocaleString()}
-            </div>
-            <div className="text-[10px] text-gray-400">Conteo (Col A)</div>
-          </div>
-
-          <div className="p-3 rounded-xl bg-[#0d1017] border border-amber-500/25">
-            <div className="text-[10px] font-black uppercase text-amber-300">Ediciones</div>
-            <div className="text-xl font-black text-amber-300 mt-0.5">
-              {periodSummary.ediciones.toLocaleString()}
-            </div>
-            <div className="text-[10px] text-gray-400">Cant. / Ubicación</div>
-          </div>
-
-          <div className="p-3 rounded-xl bg-[#0d1017] border border-emerald-500/25">
-            <div className="text-[10px] font-black uppercase text-emerald-300">Unidades Movidas</div>
-            <div className="text-xl font-black text-emerald-300 mt-0.5">
-              {periodSummary.unidadesMovidas.toLocaleString()}
-            </div>
-            <div className="text-[10px] text-gray-400">Piezas en período</div>
-          </div>
-        </div>
-      </div>
-
-      {/* BLOQUE 1 (ARRIBA): OPERADORES ACTIVOS EN VIVO */}
-      <div className="bg-[#12161f] border border-emerald-500/25 rounded-2xl p-4 shadow-lg space-y-2.5">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Radio className="w-4 h-4 text-emerald-400 animate-pulse" />
-            <h2 className="text-xs font-black uppercase tracking-wider text-white">
-              Operadores Activos en Vivo ({activeLiveOperators.length})
-            </h2>
-          </div>
-          <span className="text-[10px] text-gray-400 font-mono">
-            Sesiones activas en Toma/Pase y Lotes en Desglose Operativo
-          </span>
-        </div>
-
-        {activeLiveOperators.length > 0 ? (
-          <div className="flex flex-wrap items-center gap-2.5">
-            {activeLiveOperators.map((op) => {
-              const isSelected = selectedUserFilter === op.usuario;
-              return (
+          {/* Tarjetas de Rendimiento por Operador */}
+          <div className="bg-[#12161f] border border-white/10 rounded-2xl p-4 shadow-lg space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Users className="w-4 h-4 text-[#00f2fe]" />
+                <h2 className="text-xs font-black uppercase tracking-wider text-white">
+                  Rendimiento por Operador • {periodSummary.label}
+                </h2>
+              </div>
+              {dateRangeFilter !== 'SEASON' && undefinedOperatorSummary.totalAcciones > 0 && (
                 <button
-                  key={op.usuario}
                   type="button"
-                  onClick={() =>
-                    setSelectedUserFilter(isSelected ? 'ALL' : op.usuario)
-                  }
-                  className={`inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl border text-xs transition-colors cursor-pointer ${
-                    isSelected
-                      ? 'bg-[#00f2fe]/20 border-[#00f2fe] text-white'
-                      : 'bg-[#0d1017] border-emerald-500/30 hover:border-emerald-400 text-gray-200'
-                  }`}
+                  onClick={() => setDateRangeFilter('SEASON')}
+                  className="text-[11px] font-bold text-amber-300 hover:underline cursor-pointer"
                 >
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                  <span className="font-black text-white">{op.usuario}</span>
-                  {op.lotes.length > 0 && (
-                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/30 text-[10px] font-mono font-bold text-emerald-300">
-                      Lote: {op.lotes.join(', ')}
-                    </span>
-                  )}
-                  {op.paseDetalle && (
-                    <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/30 text-[10px] font-mono font-bold text-amber-300">
-                      {op.paseDetalle}
-                    </span>
-                  )}
-                  {op.hora && (
-                    <span className="text-[10px] font-mono text-gray-400">({op.hora})</span>
-                  )}
+                  Ver cuadrando al 100% con Usuario No Definido (Temporada)
                 </button>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="text-xs text-gray-500 py-1">
-            Ningún operador tiene una sesión o lote activo en este instante. Los acumulados históricos se conservan intactos abajo.
-          </div>
-        )}
-      </div>
+              )}
+            </div>
 
-      {/* BLOQUE 2 (PERMANENTE): RENDIMIENTO ACUMULADO POR OPERADOR */}
-      <div className="bg-[#12161f] border border-white/10 rounded-2xl p-4 shadow-lg space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Users className="w-4 h-4 text-[#00f2fe]" />
-            <h2 className="text-xs font-black uppercase tracking-wider text-white">
-              Rendimiento por Operador • {periodSummary.label} (Qué y qué cantidad hizo cada quien)
-            </h2>
-          </div>
-          <div className="flex items-center gap-3">
-            {dateRangeFilter !== 'SEASON' && undefinedOperatorSummary.totalAcciones > 0 && (
-              <button
-                type="button"
-                onClick={() => setDateRangeFilter('SEASON')}
-                className="text-[11px] font-bold text-amber-300 hover:underline cursor-pointer"
-              >
-                Ver cuadrando al 100% con Usuario No Definido (Temporada)
-              </button>
-            )}
-            {selectedUserFilter !== 'ALL' && (
-              <button
-                type="button"
-                onClick={() => setSelectedUserFilter('ALL')}
-                className="text-[11px] font-bold text-[#00f2fe] hover:underline cursor-pointer"
-              >
-                Ver todos los usuarios
-              </button>
-            )}
-          </div>
-        </div>
+            {permanentUserSummaries.length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                {permanentUserSummaries.map((u, idx) => {
+                  const isUndefined = Boolean(u.isUndefinedBucket);
 
-        {permanentUserSummaries.length > 0 ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-            {permanentUserSummaries.map((u, idx) => {
-              const isSelected = selectedUserFilter === u.usuario;
-              const isUndefined = Boolean(u.isUndefinedBucket);
-
-              return (
-                <div
-                  key={u.usuario}
-                  onClick={() => {
-                    if (!isUndefined) {
-                      setSelectedUserFilter(isSelected ? 'ALL' : u.usuario);
-                    }
-                  }}
-                  className={`p-4 rounded-2xl border transition-colors space-y-3 ${
-                    isUndefined
-                      ? 'bg-[#0d1017]/85 border-amber-500/35 border-dashed cursor-default'
-                      : isSelected
-                      ? 'bg-[#00f2fe]/15 border-[#00f2fe] shadow-[0_0_16px_rgba(0,242,254,0.2)] cursor-pointer'
-                      : 'bg-[#0d1017] border-white/10 hover:border-white/30 cursor-pointer'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`w-6 h-6 rounded-full border font-black text-xs flex items-center justify-center ${
-                          isUndefined
-                            ? 'bg-slate-700/40 border-slate-500/50 text-slate-300'
-                            : 'bg-amber-500/20 border-amber-400/40 text-amber-300'
-                        }`}
-                      >
-                        {isUndefined ? '?' : idx === 0 && u.totalAcciones > 0 ? <Award className="w-3.5 h-3.5" /> : idx + 1}
-                      </span>
-                      <div>
-                        <div className="text-xs font-black text-white uppercase flex items-center gap-1.5">
-                          <span className={isUndefined ? 'text-amber-300' : 'text-white'}>
-                            {u.usuario}
+                  return (
+                    <div
+                      key={u.usuario}
+                      onClick={() => {
+                        if (!isUndefined) {
+                          setSelectedUserFilter(u.usuario);
+                          setActiveTab('DETALLE_ARTICULOS');
+                        }
+                      }}
+                      className={`p-4 rounded-2xl border transition-colors space-y-3 ${
+                        isUndefined
+                          ? 'bg-[#0d1017]/85 border-amber-500/35 border-dashed cursor-default'
+                          : 'bg-[#0d1017] border-white/10 hover:border-[#00f2fe]/60 cursor-pointer'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`w-6 h-6 rounded-full border font-black text-xs flex items-center justify-center ${
+                              isUndefined
+                                ? 'bg-slate-700/40 border-slate-500/50 text-slate-300'
+                                : 'bg-amber-500/20 border-amber-400/40 text-amber-300'
+                            }`}
+                          >
+                            {isUndefined ? (
+                              '?'
+                            ) : idx === 0 && u.totalAcciones > 0 ? (
+                              <Award className="w-3.5 h-3.5" />
+                            ) : (
+                              idx + 1
+                            )}
                           </span>
+                          <div>
+                            <div className="text-xs font-black text-white uppercase flex items-center gap-1.5">
+                              <span className={isUndefined ? 'text-amber-300' : 'text-white'}>
+                                {u.usuario}
+                              </span>
+                              {isUndefined ? (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-[9px] font-mono text-amber-300">
+                                  SHEET / SIN SESIÓN
+                                </span>
+                              ) : u.estaActivoAhora ? (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/40 text-[9px] font-mono text-emerald-300">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                                  EN VIVO
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-[9px] font-mono text-gray-400">
+                                  HISTÓRICO
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-gray-400">
+                              {isUndefined
+                                ? u.ultimaActividad
+                                : `Última actividad: ${u.ultimaActividad}`}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="text-right">
+                          <div
+                            className={`text-base font-black ${
+                              isUndefined ? 'text-amber-300' : 'text-[#00f2fe]'
+                            }`}
+                          >
+                            {u.totalAcciones.toLocaleString()}
+                          </div>
+                          <div className="text-[9px] uppercase font-bold text-gray-400">
+                            Acciones Totales
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-4 gap-1.5 text-center pt-2 border-t border-white/10">
+                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-cyan-500/20">
+                          <div className="text-[9px] text-gray-400 font-bold">Digitados</div>
+                          <div className="text-xs font-black text-[#00f2fe]">
+                            {u.digitados.toLocaleString()}
+                          </div>
+                        </div>
+                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-rose-500/20">
+                          <div className="text-[9px] text-gray-400 font-bold">Cerrados</div>
+                          <div className="text-xs font-black text-rose-400">
+                            {u.cerrados.toLocaleString()}
+                          </div>
+                        </div>
+                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-emerald-500/20">
+                          <div className="text-[9px] text-gray-400 font-bold">Validados</div>
+                          <div className="text-xs font-black text-emerald-400">
+                            {u.validados.toLocaleString()}
+                          </div>
+                        </div>
+                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-amber-500/20">
+                          <div className="text-[9px] text-gray-400 font-bold">Ediciones</div>
+                          <div className="text-xs font-black text-amber-300">
+                            {u.ediciones.toLocaleString()}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between text-[11px] text-gray-400 pt-1">
+                        <span>
+                          {isUndefined ? 'SKUs sin operador:' : 'SKUs distintos:'}{' '}
+                          <strong className="text-white">
+                            {u.codigosUnicosCount.toLocaleString()}
+                          </strong>
+                        </span>
+                        <span>
                           {isUndefined ? (
-                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-[9px] font-mono text-amber-300">
-                              SHEET / SIN SESIÓN
-                            </span>
-                          ) : u.estaActivoAhora ? (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/40 text-[9px] font-mono text-emerald-300">
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                              EN VIVO
+                            <span className="text-amber-300/80 font-mono text-[10px]">
+                              Ajuste cuadre 100%
                             </span>
                           ) : (
-                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-[9px] font-mono text-gray-400">
-                              HISTÓRICO
-                            </span>
+                            <>
+                              Unidades movidas:{' '}
+                              <strong className="text-emerald-300">
+                                {u.unidadesProcesadas.toLocaleString()}
+                              </strong>
+                            </>
                           )}
-                        </div>
-                        <div className="text-[10px] text-gray-400">
-                          {isUndefined ? u.ultimaActividad : `Última actividad: ${u.ultimaActividad}`}
-                        </div>
+                        </span>
                       </div>
                     </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="py-8 text-center text-xs text-gray-400 bg-[#0d1017] rounded-xl border border-white/5">
+                No hay operadores activos visibles. Usa <strong>Config.</strong> si deseas restaurar algún usuario retirado.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
-                    <div className="text-right">
-                      <div className={`text-base font-black ${isUndefined ? 'text-amber-300' : 'text-[#00f2fe]'}`}>
-                        {u.totalAcciones.toLocaleString()}
-                      </div>
-                      <div className="text-[9px] uppercase font-bold text-gray-400">
-                        Acciones Totales
-                      </div>
-                    </div>
-                  </div>
+      {/* ===================================================================== */}
+      {/* PESTAÑA 2: RESUMEN SEMANAL Y GRÁFICAS POR USUARIO                     */}
+      {/* ===================================================================== */}
+      {activeTab === 'RESUMEN_GRAFICAS' && (
+        <div className="space-y-4">
+          {/* Tarjetas Globales de la Hoja PROGRESO */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            <div className="bg-[#12161f] border border-white/10 rounded-2xl p-3.5">
+              <div className="text-[10px] font-black uppercase text-gray-400">Total Artículos</div>
+              <div className="text-2xl font-black text-white mt-1">
+                {sheetStats.totalItems.toLocaleString()}
+              </div>
+              <div className="text-[10px] text-gray-500 mt-0.5">Base Nave 6 (Acumulado)</div>
+            </div>
 
-                  {/* Desglose exacto de qué hizo este usuario */}
-                  <div className="grid grid-cols-4 gap-1.5 text-center pt-2 border-t border-white/10">
-                    <div className="p-1.5 rounded-lg bg-[#12161f] border border-cyan-500/20">
-                      <div className="text-[9px] text-gray-400 font-bold">Digitados</div>
-                      <div className="text-xs font-black text-[#00f2fe]">{u.digitados.toLocaleString()}</div>
-                    </div>
-                    <div className="p-1.5 rounded-lg bg-[#12161f] border border-rose-500/20">
-                      <div className="text-[9px] text-gray-400 font-bold">Cerrados</div>
-                      <div className="text-xs font-black text-rose-400">{u.cerrados.toLocaleString()}</div>
-                    </div>
-                    <div className="p-1.5 rounded-lg bg-[#12161f] border border-emerald-500/20">
-                      <div className="text-[9px] text-gray-400 font-bold">Validados</div>
-                      <div className="text-xs font-black text-emerald-400">{u.validados.toLocaleString()}</div>
-                    </div>
-                    <div className="p-1.5 rounded-lg bg-[#12161f] border border-amber-500/20">
-                      <div className="text-[9px] text-gray-400 font-bold">Ediciones</div>
-                      <div className="text-xs font-black text-amber-300">{u.ediciones.toLocaleString()}</div>
-                    </div>
-                  </div>
+            <div className="bg-[#12161f] border border-emerald-500/30 rounded-2xl p-3.5">
+              <div className="text-[10px] font-black uppercase text-emerald-400">
+                Validados (Col A)
+              </div>
+              <div className="text-2xl font-black text-emerald-400 mt-1">
+                {sheetStats.validados.toLocaleString()}
+              </div>
+              <div className="text-[10px] text-emerald-300/70 mt-0.5">
+                {sheetStats.totalItems > 0
+                  ? `${((sheetStats.validados / sheetStats.totalItems) * 100).toFixed(1)}% total hoja`
+                  : '0%'}
+              </div>
+            </div>
 
-                  <div className="flex items-center justify-between text-[11px] text-gray-400 pt-1">
-                    <span>
-                      {isUndefined ? 'SKUs sin operador:' : 'SKUs distintos:'}{' '}
-                      <strong className="text-white">{u.codigosUnicosCount.toLocaleString()}</strong>
-                    </span>
-                    <span>
-                      {isUndefined ? (
-                        <span className="text-amber-300/80 font-mono text-[10px]">Ajuste cuadre 100%</span>
-                      ) : (
-                        <>
-                          Unidades movidas:{' '}
-                          <strong className="text-emerald-300">
-                            {u.unidadesProcesadas.toLocaleString()}
-                          </strong>
-                        </>
-                      )}
-                    </span>
-                  </div>
+            <div className="bg-[#12161f] border border-rose-500/30 rounded-2xl p-3.5">
+              <div className="text-[10px] font-black uppercase text-rose-400">Cerrados Candado</div>
+              <div className="text-2xl font-black text-rose-400 mt-1">
+                {sheetStats.cerrados.toLocaleString()}
+              </div>
+              <div className="text-[10px] text-rose-300/70 mt-0.5">Col A + Col I (Total)</div>
+            </div>
+
+            <div className="bg-[#12161f] border border-cyan-500/30 rounded-2xl p-3.5">
+              <div className="text-[10px] font-black uppercase text-[#00f2fe]">Digitado Newsoft</div>
+              <div className="text-2xl font-black text-[#00f2fe] mt-1">
+                {sheetStats.digitados.toLocaleString()}
+              </div>
+              <div className="text-[10px] text-cyan-300/70 mt-0.5">Columna O (Total)</div>
+            </div>
+
+            <div className="bg-[#12161f] border border-amber-500/30 rounded-2xl p-3.5">
+              <div className="text-[10px] font-black uppercase text-amber-400">Pendientes</div>
+              <div className="text-2xl font-black text-amber-400 mt-1">
+                {sheetStats.pendientes.toLocaleString()}
+              </div>
+              <div className="text-[10px] text-amber-300/70 mt-0.5">Por contar/validar</div>
+            </div>
+
+            <div className="bg-[#12161f] border border-purple-500/30 rounded-2xl p-3.5">
+              <div className="text-[10px] font-black uppercase text-purple-300">
+                Operadores Temporada
+              </div>
+              <div className="text-2xl font-black text-purple-300 mt-1">
+                {permanentUserSummaries.length}
+              </div>
+              <div className="text-[10px] text-purple-300/70 mt-0.5">
+                {activeLiveOperators.length} activo(s) ahora
+              </div>
+            </div>
+          </div>
+
+          {/* Gráficas Comparativas: Por Día de la Semana y Por Usuario */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            {/* Gráfica 1: Producción Diaria de la Semana (Lunes a Sábado) */}
+            <div className="lg:col-span-5 bg-[#12161f] border border-white/10 rounded-2xl p-4 shadow-lg space-y-4">
+              <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+                <div className="flex items-center gap-2">
+                  <Calendar className="w-4 h-4 text-[#00f2fe]" />
+                  <h3 className="text-xs font-black uppercase text-white tracking-wider">
+                    Actividad Semanal por Día (Lun – Sáb)
+                  </h3>
                 </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="py-8 text-center text-xs text-gray-400 bg-[#0d1017] rounded-xl border border-white/5">
-            No hay operadores activos visibles. Usa <strong>Config.</strong> si deseas restaurar algún usuario retirado.
-          </div>
-        )}
-      </div>
+                <span className="text-[10px] font-mono text-gray-400">Acciones / Piezas</span>
+              </div>
 
-      {/* BLOQUE 3: BITÁCORA DETALLADA DE ARTÍCULOS TRABAJADOS POR CADA USUARIO */}
-      <div className="bg-[#12161f] border border-white/10 rounded-2xl p-4 shadow-lg space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Layers className="w-4 h-4 text-amber-400" />
-            <span className="text-xs font-black uppercase tracking-wider text-white">
-              Detalle de Artículos Procesados ({filteredEvents.length.toLocaleString()})
-            </span>
-          </div>
+              <div className="grid grid-cols-6 gap-2 items-end h-52 pt-4 px-2 bg-[#0d1017] rounded-xl border border-white/5">
+                {weeklyChartsData.days.map((d) => {
+                  const pct = Math.max(6, Math.round((d.acciones / weeklyChartsData.maxDayActions) * 100));
+                  return (
+                    <div key={d.name} className="flex flex-col items-center gap-1.5 h-full justify-end pb-2">
+                      <span className="text-[10px] font-mono font-black text-[#00f2fe]">
+                        {d.acciones}
+                      </span>
+                      <div className="w-full max-w-[34px] h-32 bg-white/5 rounded-lg flex items-end overflow-hidden p-0.5">
+                        <div
+                          style={{ height: `${pct}%` }}
+                          className="w-full rounded-md bg-gradient-to-t from-[#00f2fe] to-emerald-400 transition-all duration-500"
+                        />
+                      </div>
+                      <span className="text-[10px] font-black text-gray-300 uppercase">
+                        {d.name.slice(0, 3)}
+                      </span>
+                      <span className="text-[9px] font-mono text-gray-500">
+                        {d.unidades.toLocaleString()}u
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={selectedUserFilter}
-              onChange={(e) => setSelectedUserFilter(e.target.value)}
-              className="bg-[#0d1017] border border-white/15 text-xs text-white rounded-xl px-3 py-1.5 outline-none font-bold cursor-pointer"
-            >
-              <option value="ALL">Todos los Usuarios</option>
-              {permanentUserSummaries
-                .filter((u) => !u.isUndefinedBucket)
-                .map((u) => (
-                  <option key={u.usuario} value={u.usuario}>
-                    {u.usuario} ({u.totalAcciones})
-                  </option>
-                ))}
-            </select>
+            {/* Gráfica 2: Comparativa de Rendimiento por Usuario */}
+            <div className="lg:col-span-7 bg-[#12161f] border border-white/10 rounded-2xl p-4 shadow-lg space-y-4">
+              <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+                <div className="flex items-center gap-2">
+                  <BarChart3 className="w-4 h-4 text-amber-400" />
+                  <h3 className="text-xs font-black uppercase text-white tracking-wider">
+                    Ranking y Comparativa por Usuario • {periodSummary.label}
+                  </h3>
+                </div>
+                <span className="text-[10px] font-mono text-gray-400">
+                  Acciones Totales vs Unidades Movidas
+                </span>
+              </div>
 
-            <select
-              value={actionFilter}
-              onChange={(e) => setActionFilter(e.target.value)}
-              className="bg-[#0d1017] border border-white/15 text-xs text-white rounded-xl px-3 py-1.5 outline-none font-bold cursor-pointer"
-            >
-              <option value="ALL">Todas las Acciones</option>
-              <option value="DIGITADO">Digitado Newsoft (Col O)</option>
-              <option value="CERRADO">Cerrado con Candado (Col I)</option>
-              <option value="VALIDADO">Validado Conteo (Col A)</option>
-              <option value="EDICION">Edición Cantidad / Ubicación</option>
-              <option value="SLACK">Alerta Slack</option>
-            </select>
+              <div className="space-y-3 bg-[#0d1017] p-3.5 rounded-xl border border-white/5">
+                {permanentUserSummaries
+                  .filter((u) => !u.isUndefinedBucket)
+                  .map((u, idx) => {
+                    const actionPct = Math.max(
+                      4,
+                      Math.round((u.totalAcciones / weeklyChartsData.maxUserActions) * 100)
+                    );
+                    const unitPct = Math.max(
+                      4,
+                      Math.round((u.unidadesProcesadas / weeklyChartsData.maxUserUnits) * 100)
+                    );
+                    return (
+                      <div key={u.usuario} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-[10px] font-black text-amber-400">
+                              #{idx + 1}
+                            </span>
+                            <span className="font-black text-white uppercase">{u.usuario}</span>
+                          </div>
+                          <div className="flex items-center gap-3 font-mono text-[11px]">
+                            <span className="text-[#00f2fe] font-bold">
+                              {u.totalAcciones.toLocaleString()} acc.
+                            </span>
+                            <span className="text-emerald-300 font-bold">
+                              {u.unidadesProcesadas.toLocaleString()} pcs
+                            </span>
+                          </div>
+                        </div>
 
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                placeholder="Buscar código, ítem o rack..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="pl-8 pr-3 py-1.5 rounded-xl bg-[#0d1017] border border-white/15 text-xs text-white placeholder-gray-500 focus:border-[#00f2fe] outline-none w-52"
-              />
+                        <div className="space-y-1">
+                          <div className="w-full h-2 bg-white/5 rounded-full overflow-hidden">
+                            <div
+                              style={{ width: `${actionPct}%` }}
+                              className="h-full bg-[#00f2fe] rounded-full transition-all duration-500"
+                            />
+                          </div>
+                          <div className="w-full h-1.5 bg-white/5 rounded-full overflow-hidden">
+                            <div
+                              style={{ width: `${unitPct}%` }}
+                              className="h-full bg-emerald-400 rounded-full transition-all duration-500"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
             </div>
           </div>
         </div>
+      )}
 
-        <div className="overflow-x-auto max-h-[45vh] custom-scrollbar border border-white/5 rounded-xl">
-          <table className="w-full text-left text-xs border-collapse">
-            <thead className="sticky top-0 bg-[#0d1017] z-10">
-              <tr className="border-b border-white/10 text-gray-400 font-bold uppercase text-[10px]">
-                <th className="py-2.5 px-3">Usuario</th>
-                <th className="py-2.5 px-3">Qué Hizo</th>
-                <th className="py-2.5 px-3">Código</th>
-                <th className="py-2.5 px-3">Artículo</th>
-                <th className="py-2.5 px-3">Ubicación</th>
-                <th className="py-2.5 px-3 text-right">Cantidad</th>
-                <th className="py-2.5 px-3 text-right">Fecha y Hora</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-white/5">
-              {filteredEvents.length > 0 ? (
-                filteredEvents.slice(0, 300).map((ev) => (
-                  <tr key={ev.id} className="hover:bg-white/5">
-                    <td className="py-2 px-3 font-black text-white uppercase">
-                      {normalizeOperatorName(ev.usuario)}
-                    </td>
-                    <td className="py-2 px-3">{getActionBadge(ev.accion)}</td>
-                    <td className="py-2 px-3 font-mono font-bold text-amber-400">{ev.codigo}</td>
-                    <td className="py-2 px-3 text-gray-200 max-w-[260px] truncate">{ev.item}</td>
-                    <td className="py-2 px-3 font-mono text-gray-300">{ev.ubicacion || '-'}</td>
-                    <td className="py-2 px-3 text-right font-mono font-bold text-[#00f2fe]">
-                      {(Number(ev.cantidad) || 0).toLocaleString()}
-                    </td>
-                    <td className="py-2 px-3 text-right font-mono text-[11px] text-gray-400">
-                      {ev.fecha}
+      {/* ===================================================================== */}
+      {/* PESTAÑA 3: DETALLES DE ARTÍCULOS PROCESADOS (PAGINADO RÁPIDO)         */}
+      {/* ===================================================================== */}
+      {activeTab === 'DETALLE_ARTICULOS' && (
+        <div className="bg-[#12161f] border border-white/10 rounded-2xl p-4 shadow-lg space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Layers className="w-4 h-4 text-amber-400" />
+              <span className="text-xs font-black uppercase tracking-wider text-white">
+                Detalle de Artículos Procesados ({filteredEvents.length.toLocaleString()})
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={selectedUserFilter}
+                onChange={(e) => setSelectedUserFilter(e.target.value)}
+                className="bg-[#0d1017] border border-white/15 text-xs text-white rounded-xl px-3 py-1.5 outline-none font-bold cursor-pointer"
+              >
+                <option value="ALL">Todos los Usuarios</option>
+                {permanentUserSummaries
+                  .filter((u) => !u.isUndefinedBucket)
+                  .map((u) => (
+                    <option key={u.usuario} value={u.usuario}>
+                      {u.usuario} ({u.totalAcciones})
+                    </option>
+                  ))}
+              </select>
+
+              <select
+                value={actionFilter}
+                onChange={(e) => setActionFilter(e.target.value)}
+                className="bg-[#0d1017] border border-white/15 text-xs text-white rounded-xl px-3 py-1.5 outline-none font-bold cursor-pointer"
+              >
+                <option value="ALL">Todas las Acciones</option>
+                <option value="DIGITADO">Digitado Newsoft (Col O)</option>
+                <option value="CERRADO">Cerrado con Candado (Col I)</option>
+                <option value="VALIDADO">Validado Conteo (Col A)</option>
+                <option value="CREACION">Creación de Artículo</option>
+                <option value="ELIMINADO">Eliminado</option>
+                <option value="RESTAURADO">Restaurado</option>
+                <option value="EDICION">Edición Cantidad / Ubicación</option>
+                <option value="SLACK">Alerta Slack</option>
+              </select>
+
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="Buscar código, ítem o rack..."
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  className="pl-8 pr-3 py-1.5 rounded-xl bg-[#0d1017] border border-white/15 text-xs text-white placeholder-gray-500 focus:border-[#00f2fe] outline-none w-52"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto max-h-[58vh] custom-scrollbar border border-white/5 rounded-xl">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead className="sticky top-0 bg-[#0d1017] z-10">
+                <tr className="border-b border-white/10 text-gray-400 font-bold uppercase text-[10px]">
+                  <th className="py-2.5 px-3">Usuario</th>
+                  <th className="py-2.5 px-3">Qué Hizo</th>
+                  <th className="py-2.5 px-3">Código</th>
+                  <th className="py-2.5 px-3">Artículo</th>
+                  <th className="py-2.5 px-3">Ubicación</th>
+                  <th className="py-2.5 px-3 text-right">Cantidad</th>
+                  <th className="py-2.5 px-3 text-right">Fecha y Hora</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5">
+                {paginatedEvents.length > 0 ? (
+                  paginatedEvents.map((ev) => (
+                    <tr key={ev.id} className="hover:bg-white/5">
+                      <td className="py-2 px-3 font-black text-white uppercase">
+                        {normalizeOperatorName(ev.usuario)}
+                      </td>
+                      <td className="py-2 px-3">{getActionBadge(ev.accion)}</td>
+                      <td className="py-2 px-3 font-mono font-bold text-amber-400">{ev.codigo}</td>
+                      <td className="py-2 px-3 text-gray-200 max-w-[260px] truncate">{ev.item}</td>
+                      <td className="py-2 px-3 font-mono text-gray-300">{ev.ubicacion || '-'}</td>
+                      <td className="py-2 px-3 text-right font-mono font-bold text-[#00f2fe]">
+                        {(Number(ev.cantidad) || 0).toLocaleString()}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono text-[11px] text-gray-400">
+                        {ev.fecha}
+                      </td>
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan={7} className="py-10 text-center text-gray-500 text-xs">
+                      No hay registros que coincidan con los filtros seleccionados.
                     </td>
                   </tr>
-                ))
-              ) : (
-                <tr>
-                  <td colSpan={7} className="py-10 text-center text-gray-500 text-xs">
-                    No hay registros que coincidan con los filtros seleccionados.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Paginador ligero */}
+          {filteredEvents.length > PAGE_SIZE && (
+            <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+              <span className="text-gray-400 font-mono">
+                Mostrando {((detailPage - 1) * PAGE_SIZE + 1).toLocaleString()}–
+                {Math.min(detailPage * PAGE_SIZE, filteredEvents.length).toLocaleString()} de{' '}
+                {filteredEvents.length.toLocaleString()}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={detailPage <= 1}
+                  onClick={() => setDetailPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-gray-200 font-bold disabled:opacity-40 cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Anterior</span>
+                </button>
+                <span className="font-mono font-black text-[#00f2fe]">
+                  Página {detailPage} / {totalDetailPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={detailPage >= totalDetailPages}
+                  onClick={() => setDetailPage((p) => Math.min(totalDetailPages, p + 1))}
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-gray-200 font-bold disabled:opacity-40 cursor-pointer"
+                >
+                  <span>Siguiente</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
-      </div>
+      )}
 
       {/* Modal PIN Maestro para entrar a Config. */}
       {isConfigPinModalOpen && (
@@ -1840,7 +2024,11 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                           )}
                         </div>
                         <div className="text-[11px] text-gray-400">
-                          Acciones en período: <strong className="text-gray-200">{op.totalAcciones.toLocaleString()}</strong> • {op.ultimaActividad}
+                          Acciones en período:{' '}
+                          <strong className="text-gray-200">
+                            {op.totalAcciones.toLocaleString()}
+                          </strong>{' '}
+                          • {op.ultimaActividad}
                         </div>
                       </div>
 
