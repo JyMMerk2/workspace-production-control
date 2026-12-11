@@ -24,6 +24,7 @@ import {
   PlusCircle,
   Trash2,
   RotateCcw,
+  PauseCircle,
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
 import { PaseActiveSession } from './PaseInventarioView';
@@ -87,6 +88,9 @@ const PASE_SESSIONS_CACHE_KEY = 'nave6_pase_active_sessions_v1';
 const BROADCAST_CHANNEL_NAME = 'nave6_realtime_sync_channel';
 const PAGE_SIZE = 50;
 
+// Si pasan más de 10 minutos sin ninguna acción registrada, pasa de EN VIVO a EN PAUSA
+const INACTIVITY_THRESHOLD_MS = 10 * 60 * 1000;
+
 // Inicio oficial de la temporada de inventario: 13 de noviembre de 2026
 const SEASON_START_TIMESTAMP = new Date('2026-11-13T00:00:00').getTime();
 
@@ -94,6 +98,24 @@ function normalizeOperatorName(raw: string): string {
   const clean = (raw || 'OPERADOR').trim().toUpperCase().replace(/\s+/g, ' ');
   if (clean === 'MAYELIN CAPELLAN' || clean === 'MCAPELLAN') return 'MCAPELLAN';
   return clean;
+}
+
+function formatElapsedCompact(elapsedMs: number): string {
+  const totalMin = Math.max(1, Math.floor(elapsedMs / 60000));
+  if (totalMin < 60) return `hace ${totalMin}m`;
+  const hrs = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  return mins > 0 ? `hace ${hrs}h ${mins}m` : `hace ${hrs}h`;
+}
+
+function formatTimeShort(ts: number, fallbackHora = ''): string {
+  if (ts > 0) {
+    return new Date(ts).toLocaleTimeString('es-DO', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+  return fallbackHora;
 }
 
 async function fetchGAS(params: Record<string, string>): Promise<any> {
@@ -164,7 +186,6 @@ function parseCSVExact(text: string): string[][] {
 export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps> = ({
   authenticatedUser,
 }) => {
-  // Navegación modular en 3 pestañas (inicia en En Vivo y Rendimiento para carga instantánea)
   const [activeTab, setActiveTab] = useState<KpiTabKey>('LIVE_RENDIMIENTO');
 
   const [events, setEvents] = useState<Nave6ActivityEvent[]>(() => {
@@ -200,7 +221,6 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     return [];
   });
 
-  // Modal de Configuración protegido por clave
   const [isConfigPinModalOpen, setIsConfigPinModalOpen] = useState(false);
   const [configPinInput, setConfigPinInput] = useState('');
   const [configPinError, setConfigPinError] = useState(false);
@@ -249,6 +269,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
   const [actionFilter, setActionFilter] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [detailPage, setDetailPage] = useState<number>(1);
+  const [clockNow, setClockNow] = useState<number>(() => Date.now());
 
   const itemInfoByRowRef = useRef<
     Map<number, { codigo: string; item: string; ubicacion: string; cantidad: number }>
@@ -258,7 +279,12 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
   const lastPaseSignatureRef = useRef<string>('');
   const lastEventsSignatureRef = useRef<string>('');
 
-  // Reiniciar paginación al cambiar filtros de detalle
+  // Actualiza el reloj cada 15s para recalcular automáticamente si un operador pasó a "En pausa"
+  useEffect(() => {
+    const t = setInterval(() => setClockNow(Date.now()), 15000);
+    return () => clearInterval(t);
+  }, []);
+
   useEffect(() => {
     setDetailPage(1);
   }, [selectedUserFilter, actionFilter, searchTerm, dateRangeFilter]);
@@ -359,7 +385,6 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     } catch {}
   }, []);
 
-  // SINCRONIZACIÓN LIGERA EN TIEMPO REAL
   const syncRealtimeActivityAndLotes = useCallback(async () => {
     if (isFastSyncingRef.current || document.hidden) return;
     isFastSyncingRef.current = true;
@@ -567,7 +592,6 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     }
   }, [authenticatedUser, knownOperators, persistKnownOperators]);
 
-  // SINCRONIZACIÓN DE TOTALES GLOBALES DESDE GOOGLE SHEETS CSV (sin bloquear UI)
   const syncSheetSummaryStats = useCallback(async (silent = false) => {
     if (isSheetSyncingRef.current) return;
     isSheetSyncingRef.current = true;
@@ -712,7 +736,156 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     };
   }, [syncRealtimeActivityAndLotes, syncSheetSummaryStats]);
 
-  // Filtrar eventos por rango de fecha
+  // Último timestamp real de actividad por cada operador (para detectar si sigue trabajando o lo dejó en pausa)
+  const lastGlobalActionByOperator = useMemo(() => {
+    const map = new Map<string, { timestamp: number; fecha: string }>();
+    for (const ev of events) {
+      if (!ev?.usuario) continue;
+      const op = normalizeOperatorName(ev.usuario);
+      const ts = ev.timestamp || 0;
+      const prev = map.get(op);
+      if (!prev || ts > prev.timestamp) {
+        map.set(op, { timestamp: ts, fecha: ev.fecha });
+      }
+    }
+    return map;
+  }, [events]);
+
+  // Clasifica operadores con sesión/lote abierto en:
+  // - activeLiveOperators: actividad real dentro de los últimos 10 minutos (o sesión recién abierta <= 10 min)
+  // - pausedOperators: tiene lote abierto pero lleva > 10 minutos sin registrar movimientos ("lo dejó a tal hora")
+  const { activeLiveOperators, pausedOperators } = useMemo(() => {
+    const now = clockNow;
+    const map = new Map<
+      string,
+      {
+        usuario: string;
+        lotes: string[];
+        paseDetalle?: string;
+        horaInicio: string;
+        sessionTimestamp: number;
+      }
+    >();
+
+    for (const l of lotesActivos) {
+      if (!l?.usuario) continue;
+      const op = normalizeOperatorName(l.usuario);
+      if (hiddenOperatorsSet.has(op)) continue;
+      if (!map.has(op)) {
+        map.set(op, {
+          usuario: op,
+          lotes: [],
+          horaInicio: l.hora || '',
+          sessionTimestamp: Number(l.timestamp) || 0,
+        });
+      }
+      const entry = map.get(op)!;
+      if (l.lote && !entry.lotes.includes(l.lote)) {
+        entry.lotes.push(l.lote);
+      }
+      if ((Number(l.timestamp) || 0) > entry.sessionTimestamp) {
+        entry.sessionTimestamp = Number(l.timestamp) || 0;
+        if (l.hora) entry.horaInicio = l.hora;
+      }
+    }
+
+    for (const s of paseSessions) {
+      if (!s?.usuario) continue;
+      if (now - (s.timestamp || 0) > 35000) continue;
+      const op = normalizeOperatorName(s.usuario);
+      if (hiddenOperatorsSet.has(op)) continue;
+      if (!map.has(op)) {
+        map.set(op, {
+          usuario: op,
+          lotes: [],
+          horaInicio: s.hora || '',
+          sessionTimestamp: Number(s.timestamp) || 0,
+        });
+      }
+      const entry = map.get(op)!;
+      entry.paseDetalle = s.ubicacionActiva
+        ? `Toma/Pase (${s.ubicacionActiva})`
+        : s.codigoActivo
+        ? `Toma/Pase (${s.codigoActivo})`
+        : 'En Toma y Pase Inv.';
+      if (s.hora) entry.horaInicio = s.hora;
+    }
+
+    for (const ev of events) {
+      if (!ev?.usuario) continue;
+      if (now - (ev.timestamp || 0) <= INACTIVITY_THRESHOLD_MS) {
+        const op = normalizeOperatorName(ev.usuario);
+        if (hiddenOperatorsSet.has(op)) continue;
+        if (!map.has(op)) {
+          map.set(op, {
+            usuario: op,
+            lotes: [],
+            paseDetalle:
+              ev.ubicacion && ev.ubicacion !== '-'
+                ? `Contando (${ev.ubicacion})`
+                : 'Contando en vivo',
+            horaInicio: ev.fecha.split(',').pop()?.trim() || '',
+            sessionTimestamp: ev.timestamp || 0,
+          });
+        } else {
+          const entry = map.get(op)!;
+          if (!entry.paseDetalle && entry.lotes.length === 0) {
+            entry.paseDetalle =
+              ev.ubicacion && ev.ubicacion !== '-'
+                ? `Contando (${ev.ubicacion})`
+                : 'Contando en vivo';
+          }
+        }
+      }
+    }
+
+    const liveList: {
+      usuario: string;
+      lotes: string[];
+      paseDetalle?: string;
+      hora: string;
+    }[] = [];
+
+    const pausedList: {
+      usuario: string;
+      lotes: string[];
+      leftAtTime: string;
+      elapsedLabel: string;
+    }[] = [];
+
+    map.forEach((entry) => {
+      const lastAction = lastGlobalActionByOperator.get(entry.usuario);
+      const lastActionTs = lastAction?.timestamp || 0;
+      const effectiveLatestTs = Math.max(lastActionTs, entry.paseDetalle ? now : 0);
+
+      // Si tiene actividad reciente (<= 10 min) o acaba de abrir el lote hace <= 10 min, sigue EN VIVO
+      const hasRecentAction = effectiveLatestTs > 0 && now - effectiveLatestTs <= INACTIVITY_THRESHOLD_MS;
+      const justOpenedLote = entry.sessionTimestamp > 0 && now - entry.sessionTimestamp <= INACTIVITY_THRESHOLD_MS;
+
+      if (hasRecentAction || justOpenedLote) {
+        liveList.push({
+          usuario: entry.usuario,
+          lotes: entry.lotes,
+          paseDetalle: entry.paseDetalle,
+          hora: formatTimeShort(lastActionTs, entry.horaInicio),
+        });
+      } else if (entry.lotes.length > 0) {
+        const refTs = lastActionTs || entry.sessionTimestamp;
+        pausedList.push({
+          usuario: entry.usuario,
+          lotes: entry.lotes,
+          leftAtTime: formatTimeShort(refTs, entry.horaInicio),
+          elapsedLabel: refTs > 0 ? formatElapsedCompact(now - refTs) : '',
+        });
+      }
+    });
+
+    liveList.sort((a, b) => a.usuario.localeCompare(b.usuario));
+    pausedList.sort((a, b) => a.usuario.localeCompare(b.usuario));
+
+    return { activeLiveOperators: liveList, pausedOperators: pausedList };
+  }, [lotesActivos, paseSessions, events, hiddenOperatorsSet, lastGlobalActionByOperator, clockNow]);
+
   const eventsByDateRange = useMemo(() => {
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -764,6 +937,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       codigosUnicosCount: skusEstimadosSinUsuario,
       ultimaActividad: 'Carga inicial / Edición directa en Google Sheet',
       estaActivoAhora: false,
+      pausedInfo: undefined as { lotes: string[]; leftAtTime: string; elapsedLabel: string } | undefined,
       isUndefinedBucket: true,
     };
   }, [events, sheetStats]);
@@ -829,78 +1003,6 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     };
   }, [eventsByDateRange, hiddenOperatorsSet, dateRangeFilter, undefinedOperatorSummary]);
 
-  const activeLiveOperators = useMemo(() => {
-    const now = Date.now();
-    const map = new Map<
-      string,
-      {
-        usuario: string;
-        lotes: string[];
-        paseDetalle?: string;
-        hora: string;
-      }
-    >();
-
-    for (const l of lotesActivos) {
-      if (!l?.usuario) continue;
-      const op = normalizeOperatorName(l.usuario);
-      if (hiddenOperatorsSet.has(op)) continue;
-      if (!map.has(op)) {
-        map.set(op, { usuario: op, lotes: [], hora: l.hora || '' });
-      }
-      const entry = map.get(op)!;
-      if (l.lote && !entry.lotes.includes(l.lote)) {
-        entry.lotes.push(l.lote);
-      }
-    }
-
-    for (const s of paseSessions) {
-      if (!s?.usuario) continue;
-      if (now - (s.timestamp || 0) > 35000) continue;
-      const op = normalizeOperatorName(s.usuario);
-      if (hiddenOperatorsSet.has(op)) continue;
-      if (!map.has(op)) {
-        map.set(op, { usuario: op, lotes: [], hora: s.hora || '' });
-      }
-      const entry = map.get(op)!;
-      entry.paseDetalle = s.ubicacionActiva
-        ? `Toma/Pase (${s.ubicacionActiva})`
-        : s.codigoActivo
-        ? `Toma/Pase (${s.codigoActivo})`
-        : 'En Toma y Pase Inv.';
-      if (s.hora) entry.hora = s.hora;
-    }
-
-    for (const ev of events) {
-      if (!ev?.usuario) continue;
-      if (now - (ev.timestamp || 0) <= 3 * 60 * 1000) {
-        const op = normalizeOperatorName(ev.usuario);
-        if (hiddenOperatorsSet.has(op)) continue;
-        if (!map.has(op)) {
-          map.set(op, {
-            usuario: op,
-            lotes: [],
-            paseDetalle:
-              ev.ubicacion && ev.ubicacion !== '-'
-                ? `Contando (${ev.ubicacion})`
-                : 'Contando en vivo',
-            hora: ev.fecha.split(',').pop()?.trim() || '',
-          });
-        } else {
-          const entry = map.get(op)!;
-          if (!entry.paseDetalle && entry.lotes.length === 0) {
-            entry.paseDetalle =
-              ev.ubicacion && ev.ubicacion !== '-'
-                ? `Contando (${ev.ubicacion})`
-                : 'Contando en vivo';
-          }
-        }
-      }
-    }
-
-    return Array.from(map.values()).sort((a, b) => a.usuario.localeCompare(b.usuario));
-  }, [lotesActivos, paseSessions, events, hiddenOperatorsSet]);
-
   const allOperatorSummaries = useMemo(() => {
     const map = new Map<
       string,
@@ -917,17 +1019,20 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         ultimaActividad: string;
         ultimoTimestamp: number;
         estaActivoAhora: boolean;
+        pausedInfo?: { lotes: string[]; leftAtTime: string; elapsedLabel: string };
         isUndefinedBucket?: boolean;
       }
     >();
 
     const codigosPorUsuario = new Map<string, Set<string>>();
     const activeSet = new Set(activeLiveOperators.map((a) => a.usuario));
+    const pausedMap = new Map(pausedOperators.map((p) => [p.usuario, p]));
 
     const ensureUser = (rawName: string) => {
       const user = normalizeOperatorName(rawName);
       if (!map.has(user)) {
         codigosPorUsuario.set(user, new Set<string>());
+        const globalLast = lastGlobalActionByOperator.get(user);
         map.set(user, {
           usuario: user,
           totalAcciones: 0,
@@ -938,9 +1043,10 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
           alertasSlack: 0,
           unidadesProcesadas: 0,
           codigosUnicosCount: 0,
-          ultimaActividad: 'Sin acciones en este período',
+          ultimaActividad: globalLast?.fecha || 'Sin acciones en este período',
           ultimoTimestamp: 0,
           estaActivoAhora: activeSet.has(user),
+          pausedInfo: pausedMap.get(user),
         });
       }
       return map.get(user)!;
@@ -948,6 +1054,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
 
     for (const op of knownOperators) ensureUser(op);
     for (const op of activeSet) ensureUser(op);
+    for (const p of pausedOperators) ensureUser(p.usuario);
 
     for (const ev of eventsByDateRange) {
       const stat = ensureUser(ev.usuario);
@@ -988,6 +1095,8 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
   }, [
     knownOperators,
     activeLiveOperators,
+    pausedOperators,
+    lastGlobalActionByOperator,
     eventsByDateRange,
     undefinedOperatorSummary,
     dateRangeFilter,
@@ -999,7 +1108,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     [allOperatorSummaries, hiddenOperatorsSet]
   );
 
-  // Datos para las gráficas semanales (solo se computan al abrir la pestaña Resumen y Gráficas)
+  // Datos para las gráficas semanales (solo se computan al abrir la pestaña 2)
   const weeklyChartsData = useMemo(() => {
     if (activeTab !== 'RESUMEN_GRAFICAS') {
       return { days: [], maxDayActions: 1, maxUserActions: 1, maxUserUnits: 1 };
@@ -1037,7 +1146,6 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     return { days, maxDayActions, maxUserActions, maxUserUnits };
   }, [activeTab, events, hiddenOperatorsSet, permanentUserSummaries]);
 
-  // Filtrado de detalle (solo cuando está abierta la pestaña 3)
   const filteredEvents = useMemo(() => {
     if (activeTab !== 'DETALLE_ARTICULOS') return [];
     const q = searchTerm.trim().toLowerCase();
@@ -1139,7 +1247,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
               </span>
             </h1>
             <p className="text-xs text-gray-400">
-              Medición permanente de efectividad por operador y seguimiento de sesiones y lotes activos
+              Medición permanente de efectividad por operador y detección automática de pausa por inactividad (&gt;10 min)
               {authenticatedUser ? ` • Sesión: ${authenticatedUser}` : ''}
             </p>
           </div>
@@ -1285,25 +1393,30 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       </div>
 
       {/* ===================================================================== */}
-      {/* PESTAÑA 1: OPERADORES ACTIVOS EN VIVO Y RENDIMIENTO                    */}
+      {/* PESTAÑA 1: OPERADORES ACTIVOS EN VIVO / EN PAUSA Y RENDIMIENTO         */}
       {/* ===================================================================== */}
       {activeTab === 'LIVE_RENDIMIENTO' && (
         <div className="space-y-4">
-          {/* Operadores Activos en Vivo */}
-          <div className="bg-[#12161f] border border-emerald-500/25 rounded-2xl p-4 shadow-lg space-y-2.5">
-            <div className="flex items-center justify-between">
+          {/* Operadores Activos en Vivo y Lotes en Pausa */}
+          <div className="bg-[#12161f] border border-emerald-500/25 rounded-2xl p-4 shadow-lg space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Radio className="w-4 h-4 text-emerald-400 animate-pulse" />
                 <h2 className="text-xs font-black uppercase tracking-wider text-white">
                   Operadores Activos en Vivo ({activeLiveOperators.length})
                 </h2>
+                {pausedOperators.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 font-mono text-[10px] font-bold">
+                    {pausedOperators.length} en pausa
+                  </span>
+                )}
               </div>
               <span className="text-[10px] text-gray-400 font-mono">
-                Sesiones activas en Toma/Pase y Lotes en Desglose Operativo
+                Si un lote pasa más de 10 min sin movimientos, pasa automáticamente a En Pausa
               </span>
             </div>
 
-            {activeLiveOperators.length > 0 ? (
+            {activeLiveOperators.length > 0 || pausedOperators.length > 0 ? (
               <div className="flex flex-wrap items-center gap-2.5">
                 {activeLiveOperators.map((op) => {
                   const isSelected = selectedUserFilter === op.usuario;
@@ -1319,7 +1432,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                       className={`inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl border text-xs transition-colors cursor-pointer ${
                         isSelected
                           ? 'bg-[#00f2fe]/20 border-[#00f2fe] text-white'
-                          : 'bg-[#0d1017] border-emerald-500/30 hover:border-emerald-400 text-gray-200'
+                          : 'bg-[#0d1017] border-emerald-500/35 hover:border-emerald-400 text-gray-200'
                       }`}
                     >
                       <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
@@ -1340,6 +1453,29 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                     </button>
                   );
                 })}
+
+                {pausedOperators.map((p) => (
+                  <button
+                    key={`paused_${p.usuario}`}
+                    type="button"
+                    onClick={() => {
+                      setSelectedUserFilter(p.usuario);
+                      setActiveTab('DETALLE_ARTICULOS');
+                    }}
+                    title={`Sin movimientos recientes. Lo dejó a las ${p.leftAtTime || '—'}`}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/15 text-xs text-amber-200 transition-colors cursor-pointer"
+                  >
+                    <PauseCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span className="font-black text-white">{p.usuario}</span>
+                    <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-[10px] font-mono font-bold text-amber-300">
+                      Lote: {p.lotes.join(', ')}
+                    </span>
+                    <span className="text-[10px] font-mono text-amber-200/90">
+                      • Lo dejó a las <strong>{p.leftAtTime || '—'}</strong>{' '}
+                      {p.elapsedLabel ? `(${p.elapsedLabel})` : ''}
+                    </span>
+                  </button>
+                ))}
               </div>
             ) : (
               <div className="text-xs text-gray-500 py-1">
@@ -1449,6 +1585,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                 {permanentUserSummaries.map((u, idx) => {
                   const isUndefined = Boolean(u.isUndefinedBucket);
+                  const isPaused = Boolean(!u.estaActivoAhora && u.pausedInfo);
 
                   return (
                     <div
@@ -1462,6 +1599,8 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                       className={`p-4 rounded-2xl border transition-colors space-y-3 ${
                         isUndefined
                           ? 'bg-[#0d1017]/85 border-amber-500/35 border-dashed cursor-default'
+                          : isPaused
+                          ? 'bg-[#0d1017] border-amber-500/40 hover:border-amber-400 cursor-pointer'
                           : 'bg-[#0d1017] border-white/10 hover:border-[#00f2fe]/60 cursor-pointer'
                       }`}
                     >
@@ -1483,7 +1622,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                             )}
                           </span>
                           <div>
-                            <div className="text-xs font-black text-white uppercase flex items-center gap-1.5">
+                            <div className="text-xs font-black text-white uppercase flex flex-wrap items-center gap-1.5">
                               <span className={isUndefined ? 'text-amber-300' : 'text-white'}>
                                 {u.usuario}
                               </span>
@@ -1496,6 +1635,11 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                                   EN VIVO
                                 </span>
+                              ) : isPaused && u.pausedInfo ? (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-[9px] font-mono text-amber-300">
+                                  <PauseCircle className="w-2.5 h-2.5" />
+                                  EN PAUSA • LOTE {u.pausedInfo.lotes.join(', ')}
+                                </span>
                               ) : (
                                 <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-[9px] font-mono text-gray-400">
                                   HISTÓRICO
@@ -1505,6 +1649,8 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                             <div className="text-[10px] text-gray-400">
                               {isUndefined
                                 ? u.ultimaActividad
+                                : isPaused && u.pausedInfo
+                                ? `Lo dejó a las ${u.pausedInfo.leftAtTime || '—'} (${u.pausedInfo.elapsedLabel})`
                                 : `Última actividad: ${u.ultimaActividad}`}
                             </div>
                           </div>
@@ -1652,9 +1798,8 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             </div>
           </div>
 
-          {/* Gráficas Comparativas: Por Día de la Semana y Por Usuario */}
+          {/* Gráficas Comparativas */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {/* Gráfica 1: Producción Diaria de la Semana (Lunes a Sábado) */}
             <div className="lg:col-span-5 bg-[#12161f] border border-white/10 rounded-2xl p-4 shadow-lg space-y-4">
               <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
                 <div className="flex items-center gap-2">
@@ -1668,9 +1813,15 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
 
               <div className="grid grid-cols-6 gap-2 items-end h-52 pt-4 px-2 bg-[#0d1017] rounded-xl border border-white/5">
                 {weeklyChartsData.days.map((d) => {
-                  const pct = Math.max(6, Math.round((d.acciones / weeklyChartsData.maxDayActions) * 100));
+                  const pct = Math.max(
+                    6,
+                    Math.round((d.acciones / weeklyChartsData.maxDayActions) * 100)
+                  );
                   return (
-                    <div key={d.name} className="flex flex-col items-center gap-1.5 h-full justify-end pb-2">
+                    <div
+                      key={d.name}
+                      className="flex flex-col items-center gap-1.5 h-full justify-end pb-2"
+                    >
                       <span className="text-[10px] font-mono font-black text-[#00f2fe]">
                         {d.acciones}
                       </span>
@@ -1692,7 +1843,6 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
               </div>
             </div>
 
-            {/* Gráfica 2: Comparativa de Rendimiento por Usuario */}
             <div className="lg:col-span-7 bg-[#12161f] border border-white/10 rounded-2xl p-4 shadow-lg space-y-4">
               <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
                 <div className="flex items-center gap-2">
@@ -1861,7 +2011,6 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             </table>
           </div>
 
-          {/* Paginador ligero */}
           {filteredEvents.length > PAGE_SIZE && (
             <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
               <span className="text-gray-400 font-mono">
