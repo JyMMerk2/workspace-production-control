@@ -336,11 +336,11 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   // Navegación por teclado en la tabla Size Breakdown:
   // - Enter / ArrowDown: baja a la siguiente fila en esa misma columna
   // - Shift+Enter / ArrowUp: sube a la fila anterior en esa misma columna
-  // - ArrowRight / ArrowLeft: en columnas numéricas (colD, colE, colG), suma (+1) o resta (-1) la cantidad
+  // - ArrowRight / ArrowLeft: en columnas numéricas (colD, colE, colG, colN), suma (+1) o resta (-1) la cantidad
   const handleBreakdownCellKeyDown = (
     e: React.KeyboardEvent<HTMLInputElement>,
     rowIndex: number,
-    colField: 'sizeLabel' | 'colB' | 'colD' | 'colE' | 'colG'
+    colField: 'sizeLabel' | 'colB' | 'colD' | 'colE' | 'colG' | 'colN'
   ) => {
     if (e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
@@ -361,7 +361,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
     if (
       (e.key === 'ArrowRight' || e.key === 'ArrowLeft') &&
-      (colField === 'colD' || colField === 'colE' || colField === 'colG')
+      (colField === 'colD' || colField === 'colE' || colField === 'colG' || colField === 'colN')
     ) {
       e.preventDefault();
       const draft = sizeBreakdownRows[rowIndex];
@@ -2017,6 +2017,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   const breakdownTotals = useMemo(() => {
     let sumNs = 0;
     let sumAlm = 0;
+    let sumSal = 0;
+    let sumN7 = 0;
     let sumBal = 0;
     for (const r of sizeBreakdownRows) {
       const ns = Number(r.colD) || 0;
@@ -2025,9 +2027,11 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       const n7 = Number(r.colN) || 0;
       sumNs += ns;
       sumAlm += alm;
+      sumSal += sal;
+      sumN7 += n7;
       sumBal += (alm - sal) + n7;
     }
-    return { sumNs, sumAlm, sumBal, sumDif: sumBal - sumNs };
+    return { sumNs, sumAlm, sumSal, sumN7, sumBal, sumDif: sumBal - sumNs };
   }, [sizeBreakdownRows]);
 
   const breakdownHasSomeLockedRows = useMemo(
@@ -2224,7 +2228,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     Ubicaciones ({ubicacionesList.length})
                     {totalCerradasCount > 0 && (
                       <span className="ml-1 text-[10px] font-mono text-rose-400">
-- {totalCerradasCount} cerradas
+                        • {totalCerradasCount} cerradas
                       </span>
                     )}
                   </button>
@@ -2632,7 +2636,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                 )}
               </div>
 
-              {/* Tabla de Size Breakdown (Enter/↑/↓ sube o baja de fila; ←/→ ajusta cantidad ±1; fila activa resaltada) */}
+              {/* Tabla de Size Breakdown (Enter/↑/↓ sube o baja de fila; ←/→ ajusta cantidad ±1; incluye Nave 7 Col N) */}
               <div className="bg-[#0d1017] border border-white/10 rounded-xl overflow-hidden">
                 <div className="overflow-x-auto max-h-[360px] custom-scrollbar">
                   <table className="w-full text-left border-collapse text-xs">
@@ -2643,6 +2647,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                         <th className="py-2.5 px-2 text-center text-indigo-400">NS (D)</th>
                         <th className="py-2.5 px-2 text-center text-amber-400 w-24">Qty Almacén (E)</th>
                         <th className="py-2.5 px-2 text-center text-rose-400 w-20">Salida (G)</th>
+                        <th className="py-2.5 px-2 text-center text-purple-400 w-20">Nave 7 (N)</th>
                         <th className="py-2.5 px-2 text-center text-cyan-400">Newsoft</th>
                         <th className="py-2.5 px-2 text-center text-[#00f2fe]">DIF (F)</th>
                         <th className="py-2.5 px-2 text-center">Estado</th>
@@ -2799,6 +2804,27 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                               />
                             </td>
 
+                            <td className="py-1.5 px-2 text-center">
+                              <input
+                                ref={(el) => {
+                                  breakdownInputRefs.current[`colN_${idx}`] = el;
+                                }}
+                                type="number"
+                                disabled={rowLocked}
+                                value={draft.colN}
+                                onFocus={activateRowFocus}
+                                onKeyDown={(e) => handleBreakdownCellKeyDown(e, idx, 'colN')}
+                                onChange={(e) =>
+                                  handleUpdateSizeBreakdownField(rowKey, 'colN', e.target.value)
+                                }
+                                className={`w-16 rounded-lg py-1.5 px-1.5 text-center font-bold text-white outline-none disabled:opacity-50 transition-all ${
+                                  isRowActive
+                                    ? 'bg-[#0b0e14] border border-purple-400'
+                                    : 'bg-[#12161f] border border-purple-500/35 focus:border-purple-400'
+                                }`}
+                              />
+                            </td>
+
                             <td className="py-2 px-2 text-center font-black text-cyan-300">
                               {bal}
                             </td>
@@ -2859,7 +2885,12 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                         <td className="py-2.5 px-2 text-center text-amber-300">
                           {breakdownTotals.sumAlm}
                         </td>
-                        <td className="py-2.5 px-2 text-center text-gray-500">—</td>
+                        <td className="py-2.5 px-2 text-center text-rose-300">
+                          {breakdownTotals.sumSal}
+                        </td>
+                        <td className="py-2.5 px-2 text-center text-purple-300">
+                          {breakdownTotals.sumN7}
+                        </td>
                         <td className="py-2.5 px-2 text-center text-cyan-300">
                           {breakdownTotals.sumBal}
                         </td>
