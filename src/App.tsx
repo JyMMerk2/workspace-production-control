@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createClient } from '@supabase/supabase-js';
-import { RefreshCw, Clock, Sparkles } from 'lucide-react';
+import { RefreshCw, Clock, Sparkles, CheckCircle2, AlertCircle, X } from 'lucide-react';
 import { TabType, DashboardData, ThemeType } from './types';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
@@ -15,6 +15,12 @@ import { TestWipNativoView } from './components/TestWipNativoView';
 import { CuadreMView } from './components/CuadreMView';
 import { CuadreFView } from './components/CuadreFView';
 import { MasterDbView } from './components/MasterDbView';
+import { MasterDbCsvModal } from './components/MasterDbCsvModal';
+import {
+  MASTER_DB_APPS_SCRIPT_URL,
+  MASTER_DB_LOCAL_CACHE_KEY,
+} from './components/cuadreF/cuadreFTypes';
+import { MASTER_DB_LOCAL_CACHE_KEY_M } from './components/cuadreM/cuadreMTypes';
 import { WipStocksVendidasView } from './components/WipStocksVendidasView';
 import { InventoryDashboard } from './components/InventoryDashboard';
 import { InventoryDesgloseView } from './components/InventoryDesgloseView';
@@ -107,6 +113,13 @@ export default function App() {
 
   const [isAuthChecking, setIsAuthChecking] = useState<boolean>(true);
   const [isForcingGlobalUpgrade, setIsForcingGlobalUpgrade] = useState<boolean>(false);
+
+  // Estado para modal rápido global de carga CSV a Base de Datos Maestra desde el Header
+  const [isGlobalMasterDbModalOpen, setIsGlobalMasterDbModalOpen] = useState<boolean>(false);
+  const [globalMasterDbToast, setGlobalMasterDbToast] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   // Estado para aviso de actualización remota (Actualizar Ahora vs Aplazar 1 minuto)
   const [pendingRemoteVersion, setPendingRemoteVersion] = useState<string | null>(null);
@@ -541,6 +554,7 @@ export default function App() {
         onToggleTheme={toggleTheme}
         currentTheme={currentTheme}
         onSelectTheme={(theme) => setCurrentTheme(theme)}
+        onOpenMasterDbUpload={() => setIsGlobalMasterDbModalOpen(true)}
         metrics={{
           totalOrdenesDia,
           capturadoOrdenesDia,
@@ -550,6 +564,54 @@ export default function App() {
           ordenesApparel,
         }}
       />
+
+      {/* Modal Rápido Global para Subir CSV a la Base de Datos Maestra desde el Header */}
+      <MasterDbCsvModal
+        isOpen={isGlobalMasterDbModalOpen}
+        initialSheet="PO_NS FullDye & Apparel"
+        appsScriptUrl={MASTER_DB_APPS_SCRIPT_URL}
+        onClose={() => setIsGlobalMasterDbModalOpen(false)}
+        onUploadSuccess={(uploadedSheet, message) => {
+          try {
+            localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY);
+            localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY_M);
+          } catch {}
+          setGlobalMasterDbToast({
+            type: 'success',
+            text: `${message} (${uploadedSheet})`,
+          });
+          setTimeout(() => setGlobalMasterDbToast(null), 5000);
+        }}
+        onUploadError={(errMsg) => {
+          setGlobalMasterDbToast({ type: 'error', text: errMsg });
+          setTimeout(() => setGlobalMasterDbToast(null), 6000);
+        }}
+      />
+
+      {/* Toast discreto tras cargar CSV desde el Header */}
+      {globalMasterDbToast && (
+        <div
+          className={`fixed bottom-4 right-4 z-[90] flex items-center gap-2.5 px-4 py-2.5 rounded-xl border text-xs font-bold shadow-2xl backdrop-blur-md ${
+            globalMasterDbToast.type === 'success'
+              ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+              : 'bg-rose-500/20 border-rose-400/60 text-rose-200'
+          }`}
+        >
+          {globalMasterDbToast.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          ) : (
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+          )}
+          <span>{globalMasterDbToast.text}</span>
+          <button
+            type="button"
+            onClick={() => setGlobalMasterDbToast(null)}
+            className="text-gray-400 hover:text-white cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Modal de Aviso de Actualización Disponible (Actualizar Ahora o Aplazar 1 minuto) */}
       {showUpdateReminderModal && (
