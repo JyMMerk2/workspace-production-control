@@ -25,6 +25,7 @@ import {
   ArrowUpRight,
   ClipboardList,
   Eye,
+  Edit3,
 } from 'lucide-react';
 import {
   MASTER_CUADRE_M_SHEET_URL,
@@ -168,6 +169,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [selectedDay, setSelectedDay] = useState<DiaSemana>('LUNES');
   const [selectedLine, setSelectedLine] = useState<LineaProduccion>('CUSTOM');
   const [lineSubMode, setLineSubMode] = useState<SubModoLineaM>('CAPTURA');
+
+  // PO seleccionado desde los avisos semanales para edición rápida en paralelo
+  const [parallelEditingPo, setParallelEditingPo] = useState<string | null>(null);
 
   // Modales limpios en inicio
   const [isWeeksModalOpen, setIsWeeksModalOpen] = useState<boolean>(false);
@@ -1776,7 +1780,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       if (appearsInActiveDay && (isSameDayDuplicateInActiveDay || isOverPide)) {
         activeDayAlerts.push(status);
       }
-      if ((!entry.isSharedPO && !entry.isTeamSpirit && sameDayDuplicateDays.length > 0) || isOverPide) {
+      if (
+        (!entry.isSharedPO && !entry.isTeamSpirit && sameDayDuplicateDays.length > 0) ||
+        isOverPide
+      ) {
         allWeekAlerts.push(status);
       }
     });
@@ -1889,7 +1896,34 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     };
   }, [weekData, linesData, draftCells, selectedDay, isOrderExcludedFromReport]);
 
-  // Resumen rápido de "Falta por Capturar" agrupado por cada módulo (para el botón/modal de inicio)
+  // Todas las filas de la semana correspondientes al PO seleccionado en el panel paralelo
+  const parallelPoRows = useMemo(() => {
+    if (!parallelEditingPo) return [];
+    const targetPo = parallelEditingPo.trim().toUpperCase();
+    const list: { day: DiaSemana; line: LineaProduccion; row: CuadreLineRow }[] = [];
+
+    for (const dayKey of DIAS_SEMANA) {
+      const dBlocks = weekData[dayKey];
+      if (!dBlocks) continue;
+      for (const lineKey of LINEAS_PRODUCCION) {
+        const blk = dBlocks[lineKey];
+        if (!blk) continue;
+        for (const r of blk.rows) {
+          const ordenKey = `${dayKey}_${lineKey}_${r.rowNumber}_orden`;
+          const effOrden = (
+            draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
+          )
+            .trim()
+            .toUpperCase();
+          if (effOrden === targetPo) {
+            list.push({ day: dayKey, line: lineKey, row: r });
+          }
+        }
+      }
+    }
+    return list;
+  }, [parallelEditingPo, weekData, draftCells]);
+
   const faltaPorCapturarByModule = useMemo(() => {
     const orderMap = new Map<
       string,
@@ -2156,6 +2190,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     return found ? found.shortLabel : activeFileName;
   }, [selectedFileId, backups, activeFileName]);
 
+  const totalWeeklyErrorCount =
+    weeklyValidation.allWeekAlerts.length + weeklyValidation.allWeekModuleMismatches.length;
+
   return (
     <div className="space-y-4 pb-12">
       <style>{`
@@ -2184,7 +2221,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         }
       `}</style>
 
-      {/* Encabezado Principal + Herramientas de Control de Producción */}
+      {/* Encabezado Principal */}
       <div className="bg-[#12161f] border border-white/10 rounded-2xl p-4 shadow-lg space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -2219,7 +2256,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Botón Semana Actual + Modal Estético de Semanas */}
             <button
               type="button"
               onClick={() => setIsWeeksModalOpen(true)}
@@ -2238,7 +2274,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               )}
             </button>
 
-            {/* Botón Falta por Capturar + Modal por Módulo */}
             <button
               type="button"
               onClick={() => setIsFaltaCapturaModalOpen(true)}
@@ -2255,7 +2290,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               </span>
             </button>
 
-            {/* Menú Desplegable Compartido: Actualizar Base de Datos (CSV) */}
             <MasterDbCsvDropdown
               appsScriptUrl={MASTER_DB_APPS_SCRIPT_URL_M}
               defaultPrioritySheet="PO_NS Mochilas"
@@ -2372,7 +2406,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         </div>
       )}
 
-      {/* Selector de Módulo / Pestaña Principal del Libro + Botón Modo Digitación + Botón Modo Cuadre */}
+      {/* Selector de Pestaña Principal */}
       <div className="flex flex-wrap items-center gap-1.5 bg-[#12161f] p-2 rounded-2xl border border-white/10">
         <button
           type="button"
@@ -2385,6 +2419,11 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         >
           <Calendar className="w-3.5 h-3.5" />
           <span>Inicio / Avisos</span>
+          {totalWeeklyErrorCount > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white font-mono text-[10px]">
+              {totalWeeklyErrorCount}
+            </span>
+          )}
         </button>
 
         <button
@@ -2489,93 +2528,328 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         />
       )}
 
-      {/* VISTA 1: INICIO LIMPIO (SOLO AVISOS DE ERRORES + ACCESO A HOJA SUPERVISOR EN MODAL) */}
+      {/* VISTA 1: INICIO / AVISOS (RESUMEN SEMANAL COMPLETO + EDICIÓN EN PARALELO AL HACER CLIC) */}
       {activeView === 'DIAS_LINEAS' && (
         <div className="space-y-4">
-          {weeklyValidation.activeDayAlerts.length > 0 && (
-            <div className="p-3.5 rounded-2xl bg-rose-500/20 border border-rose-500/60 text-rose-100 text-xs space-y-2 shadow-[0_0_20px_rgba(244,63,94,0.2)]">
-              <div className="flex items-center gap-2 font-black uppercase text-rose-300">
-                <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 animate-pulse" />
-                <span>¡Revisar y Corregir PO en {selectedDay}!</span>
-              </div>
-
-              <div className="space-y-1.5 pl-7">
-                {weeklyValidation.activeDayAlerts.map((alert) => {
-                  const locationsText = alert.occurrences
-                    .map((o) => `${o.day} [${o.line} #${o.rowNumber}: ${o.reportado} pcs]`)
-                    .join(' + ');
-
-                  return (
-                    <div
-                      key={alert.po}
-                      className="flex flex-wrap items-center gap-2 bg-rose-950/60 px-2.5 py-1.5 rounded-xl border border-rose-500/40"
-                    >
-                      <span className="font-mono font-black text-white bg-rose-600 px-2 py-0.5 rounded">
-                        {alert.po}
-                      </span>
-
-                      {alert.isOverPide && (
-                        <span className="font-bold text-rose-200">
-                          Excede cantidad pedida{alert.isSharedPO ? ' (PO Compartido)' : ''}:
-                          Reportado{' '}
-                          <strong className="text-white">{alert.totalReportadoWeek}</strong> vs Pide{' '}
-                          <strong className="text-amber-300">{alert.maxPide}</strong> (
-                          <strong className="text-rose-300">+{alert.excessAmount} de más</strong>)
-                        </span>
-                      )}
-
-                      {alert.isSameDayDuplicateInActiveDay && !alert.isOverPide && (
-                        <span className="font-bold text-rose-200">
-                          Repetido dentro de {selectedDay}
-                        </span>
-                      )}
-
-                      <span className="text-gray-300 font-mono text-[11px]">
-                        → Ubicación: <strong>{locationsText}</strong>
+          <div
+            className={`grid grid-cols-1 ${
+              parallelEditingPo ? 'xl:grid-cols-12 gap-4 items-start' : ''
+            }`}
+          >
+            {/* COLUMNA IZQUIERDA (O COMPLETA): RESUMEN SEMANAL DE ERRORES CLICABLES */}
+            <div className={parallelEditingPo ? 'xl:col-span-6 space-y-3' : 'space-y-3'}>
+              {weeklyValidation.allWeekAlerts.length > 0 && (
+                <div className="p-3.5 rounded-2xl bg-rose-500/20 border border-rose-500/60 text-rose-100 text-xs space-y-2 shadow-[0_0_20px_rgba(244,63,94,0.2)]">
+                  <div className="flex items-center justify-between gap-2 font-black uppercase text-rose-300">
+                    <div className="flex items-center gap-2">
+                      <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 animate-pulse" />
+                      <span>
+                        ¡Revisar y Corregir PO en Toda la Semana ({weeklyValidation.allWeekAlerts.length})!
                       </span>
                     </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {weeklyValidation.moduleMismatchAlerts.length > 0 && (
-            <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-400/60 text-amber-100 text-xs space-y-2 shadow-[0_0_20px_rgba(245,158,11,0.15)]">
-              <div className="flex items-center gap-2 font-black uppercase text-amber-300">
-                <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
-                <span>¡Diferencia de Módulo en {selectedDay} — Revisar y Corregir!</span>
-              </div>
-
-              <div className="space-y-1.5 pl-7">
-                {weeklyValidation.moduleMismatchAlerts.map((m, idx) => (
-                  <div
-                    key={`${m.po}_${m.reportedIn}_${m.rowNumber}_${idx}`}
-                    className="flex flex-wrap items-center gap-2 bg-amber-950/60 px-2.5 py-1.5 rounded-xl border border-amber-500/40"
-                  >
-                    <span className="font-mono font-black text-black bg-amber-400 px-2 py-0.5 rounded">
-                      {m.po}
-                    </span>
-                    <span>
-                      Reportado en <strong className="text-[#00f2fe]">{m.reportedIn}</strong> (Fila{' '}
-                      <strong>#{m.rowNumber}</strong>, {m.reportado} pcs), pero figura capturado en{' '}
-                      <strong className="text-amber-300">{m.capturedIn}</strong>.
+                    <span className="text-[10px] font-normal text-rose-200">
+                      Haz clic en un aviso para editarlo en paralelo
                     </span>
                   </div>
-                ))}
-              </div>
-            </div>
-          )}
 
-          {weeklyValidation.activeDayAlerts.length === 0 &&
-            weeklyValidation.moduleMismatchAlerts.length === 0 && (
-              <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2 font-bold">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>
-                  Sin errores de PO ni diferencias de módulo en {selectedDay}. Todo cuadrado.
-                </span>
+                  <div className="space-y-1.5 max-h-64 overflow-y-auto custom-scrollbar pr-1">
+                    {weeklyValidation.allWeekAlerts.map((alert) => {
+                      const locationsText = alert.occurrences
+                        .map((o) => `${o.day} [${o.line} #${o.rowNumber}: ${o.reportado} pcs]`)
+                        .join(' + ');
+                      const isEditingThis = parallelEditingPo === alert.po;
+
+                      return (
+                        <button
+                          key={alert.po}
+                          type="button"
+                          onClick={() => setParallelEditingPo(alert.po)}
+                          className={`w-full text-left flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border transition-all cursor-pointer ${
+                            isEditingThis
+                              ? 'bg-rose-600/45 border-white ring-2 ring-white/60'
+                              : 'bg-rose-950/65 hover:bg-rose-900/70 border-rose-500/40'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-black text-white bg-rose-600 px-2 py-0.5 rounded">
+                              {alert.po}
+                            </span>
+
+                            {alert.isOverPide && (
+                              <span className="font-bold text-rose-200">
+                                Excede Pide{alert.isSharedPO ? ' (Compartido)' : ''}:{' '}
+                                <strong className="text-white">{alert.totalReportadoWeek}</strong> vs{' '}
+                                <strong className="text-amber-300">{alert.maxPide}</strong> (
+                                <strong className="text-rose-300">+{alert.excessAmount}</strong>)
+                              </span>
+                            )}
+
+                            {alert.sameDayDuplicateDays.length > 0 && !alert.isOverPide && (
+                              <span className="font-bold text-rose-200">
+                                Repetido en {alert.sameDayDuplicateDays.join(', ')}
+                              </span>
+                            )}
+
+                            <span className="text-gray-300 font-mono text-[11px]">
+                              → <strong>{locationsText}</strong>
+                            </span>
+                          </div>
+
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/15 text-white text-[10px] font-black shrink-0">
+                            <Edit3 className="w-3 h-3" />
+                            <span>{isEditingThis ? 'Editando' : 'Editar'}</span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {weeklyValidation.allWeekModuleMismatches.length > 0 && (
+                <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-400/60 text-amber-100 text-xs space-y-2 shadow-[0_0_20px_rgba(245,158,11,0.15)]">
+                  <div className="flex items-center justify-between gap-2 font-black uppercase text-amber-300">
+                    <div className="flex items-center gap-2">
+                      <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
+                      <span>
+                        ¡Diferencias de Módulo en Toda la Semana ({weeklyValidation.allWeekModuleMismatches.length})!
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-normal text-amber-200">
+                      Clic para editar en paralelo
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5 max-h-64 overflow-y-auto custom-scrollbar pr-1">
+                    {weeklyValidation.allWeekModuleMismatches.map((m, idx) => {
+                      const isEditingThis = parallelEditingPo === m.po;
+                      return (
+                        <button
+                          key={`${m.day}_${m.po}_${m.reportedIn}_${m.rowNumber}_${idx}`}
+                          type="button"
+                          onClick={() => setParallelEditingPo(m.po)}
+                          className={`w-full text-left flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border transition-all cursor-pointer ${
+                            isEditingThis
+                              ? 'bg-amber-500/35 border-white ring-2 ring-white/60'
+                              : 'bg-amber-950/65 hover:bg-amber-900/70 border-amber-500/40'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="px-2 py-0.5 rounded bg-slate-900 text-amber-300 font-mono text-[10px] font-black">
+                              {m.day}
+                            </span>
+                            <span className="font-mono font-black text-black bg-amber-400 px-2 py-0.5 rounded">
+                              {m.po}
+                            </span>
+                            <span>
+                              Reportado en <strong className="text-[#00f2fe]">{m.reportedIn}</strong>{' '}
+                              (Fila <strong>#{m.rowNumber}</strong>, {m.reportado} pcs), capturado en{' '}
+                              <strong className="text-amber-300">{m.capturedIn}</strong>.
+                            </span>
+                          </div>
+
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/15 text-white text-[10px] font-black shrink-0">
+                            <Edit3 className="w-3 h-3" />
+                            <span>{isEditingThis ? 'Editando' : 'Editar'}</span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {weeklyValidation.allWeekAlerts.length === 0 &&
+                weeklyValidation.allWeekModuleMismatches.length === 0 && (
+                  <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2 font-bold">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>
+                      Sin errores de PO ni diferencias de módulo en toda la semana. Todo cuadrado.
+                    </span>
+                  </div>
+                )}
+            </div>
+
+            {/* COLUMNA DERECHA PARALELA: EDITOR INSTANTÁNEO DE TODAS LAS APARICIONES DEL PO SELECCIONADO */}
+            {parallelEditingPo && (
+              <div className="xl:col-span-6 bg-[#12161f] border-2 border-[#00f2fe]/60 rounded-2xl p-4 shadow-2xl space-y-3">
+                <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+                  <div className="flex items-center gap-2">
+                    <div className="p-1.5 rounded-lg bg-[#00f2fe]/20 text-[#00f2fe]">
+                      <Edit3 className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h3 className="text-xs font-black uppercase text-white flex items-center gap-2">
+                        <span>Edición en Paralelo • PO</span>
+                        <span className="px-2 py-0.5 rounded bg-[#00f2fe] text-black font-mono">
+                          {parallelEditingPo}
+                        </span>
+                      </h3>
+                      <p className="text-[11px] text-gray-400">
+                        {parallelPoRows.length} aparición(es) en toda la semana • Edita directo y presiona Enter
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setParallelEditingPo(null)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-rose-600 text-gray-200 hover:text-white text-xs font-black cursor-pointer transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Cerrar</span>
+                  </button>
+                </div>
+
+                {parallelPoRows.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-emerald-300 font-bold">
+                    ✓ Este PO ya fue corregido o no tiene filas pendientes.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto max-h-[340px] custom-scrollbar border border-white/10 rounded-xl bg-[#0d1017]">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead className="sticky top-0 bg-[#161b26] text-[10px] font-black uppercase text-gray-400 border-b border-white/10">
+                        <tr>
+                          <th className="py-2 px-2.5">Día / Mód</th>
+                          <th className="py-2 px-2">Cap. PO_NS</th>
+                          <th className="py-2 px-2 text-[#00f2fe]">Orden</th>
+                          <th className="py-2 px-2 text-right text-emerald-400">Reportado</th>
+                          <th className="py-2 px-2 text-right">Pide / Cap</th>
+                          <th className="py-2 px-2 text-purple-300">Comentario</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/10">
+                        {parallelPoRows.map(({ day, line, row }) => {
+                          const ordenKey = `${day}_${line}_${row.rowNumber}_orden`;
+                          const repKey = `${day}_${line}_${row.rowNumber}_reportado`;
+                          const comKey = `${day}_${line}_${row.rowNumber}_comentario`;
+
+                          const ordenVal =
+                            draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : row.orden;
+                          const repVal =
+                            draftCells[repKey] !== undefined
+                              ? draftCells[repKey]
+                              : String(row.reportado);
+                          const comVal =
+                            draftCells[comKey] !== undefined ? draftCells[comKey] : row.comentario;
+
+                          return (
+                            <tr
+                              key={`${day}_${line}_${row.rowNumber}`}
+                              className="hover:bg-white/5"
+                            >
+                              <td className="py-2 px-2.5 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedDay(day);
+                                    setSelectedLine(line);
+                                    setIsModoDigitacionOpen(true);
+                                  }}
+                                  title="Abrir esta fila en Modo Digitación"
+                                  className="px-2 py-1 rounded bg-slate-800 hover:bg-[#00f2fe] text-amber-300 hover:text-black font-mono text-[10px] font-black transition-colors cursor-pointer"
+                                >
+                                  {day.slice(0, 3)} • {line} #{row.rowNumber}
+                                </button>
+                              </td>
+
+                              <td className="py-2 px-2 font-mono text-[11px] font-bold text-amber-300">
+                                {row.capturadoEn || '—'}
+                              </td>
+
+                              <td className="py-2 px-2">
+                                <input
+                                  type="text"
+                                  disabled={isReadOnlyBackup}
+                                  value={ordenVal}
+                                  onChange={(e) =>
+                                    setDraftCells((prev) => ({
+                                      ...prev,
+                                      [ordenKey]: e.target.value.toUpperCase(),
+                                    }))
+                                  }
+                                  onBlur={(e) => {
+                                    const val = e.target.value.toUpperCase();
+                                    if (val.trim() !== String(row.orden || '').trim().toUpperCase()) {
+                                      commitCellChange(row, 'orden', val, line, day);
+                                    }
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.currentTarget.blur();
+                                    }
+                                  }}
+                                  className="w-28 px-2 py-1 rounded bg-[#12161f] border border-white/15 focus:border-[#00f2fe] font-mono text-xs font-bold text-[#00f2fe] uppercase outline-none"
+                                />
+                              </td>
+
+                              <td className="py-2 px-2 text-right">
+                                <input
+                                  type="number"
+                                  disabled={isReadOnlyBackup}
+                                  value={repVal}
+                                  onChange={(e) =>
+                                    setDraftCells((prev) => ({
+                                      ...prev,
+                                      [repKey]: e.target.value,
+                                    }))
+                                  }
+                                  onBlur={(e) => {
+                                    const val = e.target.value;
+                                    if ((Number(val) || 0) !== (Number(row.reportado) || 0)) {
+                                      commitCellChange(row, 'reportado', val, line, day);
+                                    }
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.currentTarget.blur();
+                                    }
+                                  }}
+                                  className="w-20 px-2 py-1 text-right rounded bg-[#12161f] border border-emerald-500/40 focus:border-emerald-400 font-mono text-xs font-black text-emerald-300 outline-none"
+                                />
+                              </td>
+
+                              <td className="py-2 px-2 text-right font-mono text-[11px] whitespace-nowrap">
+                                <span className="text-amber-300">{row.pide}</span> /{' '}
+                                <span className="text-white font-bold">{row.capturado}</span>
+                              </td>
+
+                              <td className="py-2 px-2">
+                                <input
+                                  type="text"
+                                  disabled={isReadOnlyBackup}
+                                  value={comVal}
+                                  placeholder="Nota..."
+                                  onChange={(e) =>
+                                    setDraftCells((prev) => ({
+                                      ...prev,
+                                      [comKey]: e.target.value,
+                                    }))
+                                  }
+                                  onBlur={(e) => {
+                                    const val = e.target.value;
+                                    if (val.trim() !== String(row.comentario || '').trim()) {
+                                      commitCellChange(row, 'comentario', val, line, day);
+                                    }
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.currentTarget.blur();
+                                    }
+                                  }}
+                                  className="w-32 px-2 py-1 rounded bg-[#12161f] border border-white/15 focus:border-purple-400 text-[11px] text-gray-200 outline-none"
+                                />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             )}
+          </div>
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-[#12161f] border border-white/10 rounded-2xl p-3.5">
@@ -2640,7 +2914,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {/* Botón para abrir Hoja del Supervisor en Modal */}
                 <button
                   type="button"
                   onClick={() => setIsSupervisorModalOpen(true)}
@@ -3536,7 +3809,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         </div>
       )}
 
-      {/* MODAL 3: SEMANA ACTUAL Y HISTORIAL DE SEMANAS (ESTÉTICA MODO DIGITACIÓN) */}
+      {/* MODAL 3: SEMANA ACTUAL Y HISTORIAL DE SEMANAS */}
       {isWeeksModalOpen && (
         <div className="fixed inset-0 z-[10030] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
           <div className="bg-white text-slate-950 border-2 border-cyan-400 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
