@@ -5,6 +5,7 @@ import {
   ChevronDown,
   RefreshCw,
   X,
+  AlertTriangle,
 } from 'lucide-react';
 
 export interface MasterSheetMeta {
@@ -13,18 +14,66 @@ export interface MasterSheetMeta {
   rowCount: number;
 }
 
-const DEFAULT_MASTER_SHEETS: MasterSheetMeta[] = [
-  { name: 'PO_NS FullDye & Apparel', gid: 0, rowCount: 0 },
-  { name: 'PO_NS Mochilas', gid: 0, rowCount: 0 },
-  { name: 'DATABASE DE CONTRATOS', gid: 0, rowCount: 0 },
-  { name: 'CAPTURA', gid: 0, rowCount: 0 },
-  { name: 'BDSIZES', gid: 0, rowCount: 0 },
-  { name: 'MASTER', gid: 0, rowCount: 0 },
-  { name: 'CustomizationQueue2Results', gid: 0, rowCount: 0 },
-  { name: 'META', gid: 0, rowCount: 0 },
+const FIXED_MASTER_SHEET_NAMES: string[] = [
+  'PO_NS FullDye & Apparel',
+  'PO_NS Mochilas',
+  'DATABASE DE CONTRATOS',
+  'CAPTURA',
+  'BDSIZES',
+  'MASTER',
+  'CustomizationQueue2Results',
+  'META',
 ];
 
+const SHEETS_CACHE_KEY = 'boombah_master_sheets_counts_v1';
 const ROWS_PER_BATCH = 4500;
+
+function buildOrderedSheetsList(
+  prioritySheet?: string,
+  fetchedSheets?: MasterSheetMeta[]
+): MasterSheetMeta[] {
+  const byName = new Map<string, MasterSheetMeta>();
+
+  try {
+    const raw = localStorage.getItem(SHEETS_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (item && item.name) byName.set(item.name, item);
+        }
+      }
+    }
+  } catch {}
+
+  if (Array.isArray(fetchedSheets)) {
+    for (const item of fetchedSheets) {
+      if (item && item.name) byName.set(item.name, item);
+    }
+  }
+
+  const orderedNames = prioritySheet
+    ? [prioritySheet, ...FIXED_MASTER_SHEET_NAMES.filter((n) => n !== prioritySheet)]
+    : [...FIXED_MASTER_SHEET_NAMES];
+
+  if (Array.isArray(fetchedSheets)) {
+    for (const item of fetchedSheets) {
+      if (
+        item &&
+        item.name &&
+        !item.name.startsWith('_') &&
+        !orderedNames.includes(item.name)
+      ) {
+        orderedNames.push(item.name);
+      }
+    }
+  }
+
+  return orderedNames.map((name) => {
+    const existing = byName.get(name);
+    return existing || { name, gid: 0, rowCount: 0 };
+  });
+}
 
 function bytesToBase64UrlSafe(bytes: Uint8Array): string {
   const step = 0x8000;
@@ -58,7 +107,6 @@ async function compressCsvForUpload(
   };
 }
 
-// Divide el CSV en filas reales y sanea comillas sueltas sin cerrar para no fusionar miles de filas
 function extractLogicalCsvRecords(csvText: string): string[] {
   const clean = csvText.replace(/^\uFEFF/, '');
   const rawLines = clean.split(/\r\n|\n|\r/);
@@ -68,7 +116,6 @@ function extractLogicalCsvRecords(csvText: string): string[] {
     const line = rawLines[i];
     if (line.trim() === '') continue;
 
-    // Si una línea tiene un número impar de comillas (comilla suelta en descripción), neutralizarla
     const quoteCount = (line.match(/"/g) || []).length;
     if (quoteCount % 2 !== 0) {
       records.push(line.replace(/"/g, ''));
@@ -105,11 +152,9 @@ export const MasterDbCsvDropdown: React.FC<MasterDbCsvDropdownProps> = ({
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [loadingSheets, setLoadingSheets] = useState(false);
-  const [sheetsList, setSheetsList] = useState<MasterSheetMeta[]>(() => {
-    if (!defaultPrioritySheet) return DEFAULT_MASTER_SHEETS;
-    const rest = DEFAULT_MASTER_SHEETS.filter((s) => s.name !== defaultPrioritySheet);
-    return [{ name: defaultPrioritySheet, gid: 0, rowCount: 0 }, ...rest];
-  });
+  const [sheetsList, setSheetsList] = useState<MasterSheetMeta[]>(() =>
+    buildOrderedSheetsList(defaultPrioritySheet)
+  );
   const dropdownRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -130,13 +175,16 @@ export const MasterDbCsvDropdown: React.FC<MasterDbCsvDropdownProps> = ({
       if (res.ok) {
         const data = await res.json();
         if (data && data.success && Array.isArray(data.sheets) && data.sheets.length > 0) {
-          setSheetsList(data.sheets);
+          try {
+            localStorage.setItem(SHEETS_CACHE_KEY, JSON.stringify(data.sheets));
+          } catch {}
+          setSheetsList(buildOrderedSheetsList(defaultPrioritySheet, data.sheets));
         }
       }
     } catch {} finally {
       setLoadingSheets(false);
     }
-  }, [appsScriptUrl]);
+  }, [appsScriptUrl, defaultPrioritySheet]);
 
   return (
     <div className="relative" ref={dropdownRef}>
@@ -203,12 +251,15 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   onUploadSuccess,
   onUploadError,
 }) => {
-  const [sheetsList, setSheetsList] = useState<MasterSheetMeta[]>(DEFAULT_MASTER_SHEETS);
+  const [sheetsList, setSheetsList] = useState<MasterSheetMeta[]>(() =>
+    buildOrderedSheetsList(initialSheet)
+  );
   const [targetSheet, setTargetSheet] = useState<string>(initialSheet || 'PO_NS FullDye & Apparel');
   const [uploadMode, setUploadMode] = useState<'REPLACE' | 'APPEND'>('REPLACE');
   const [fileName, setFileName] = useState<string>('');
   const [parsedRecords, setParsedRecords] = useState<string[]>([]);
   const [previewLines, setPreviewLines] = useState<string[]>([]);
+  const [confirmSmallContractsOverride, setConfirmSmallContractsOverride] = useState<boolean>(false);
   const [uploading, setUploading] = useState<boolean>(false);
   const [progressText, setProgressText] = useState<string>('');
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -216,9 +267,11 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     if (initialSheet) setTargetSheet(initialSheet);
+    setSheetsList(buildOrderedSheetsList(initialSheet));
     setFileName('');
     setParsedRecords([]);
     setPreviewLines([]);
+    setConfirmSmallContractsOverride(false);
     setProgressText('');
 
     (async () => {
@@ -227,12 +280,19 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
         if (res.ok) {
           const data = await res.json();
           if (data && data.success && Array.isArray(data.sheets) && data.sheets.length > 0) {
-            setSheetsList(data.sheets);
+            try {
+              localStorage.setItem(SHEETS_CACHE_KEY, JSON.stringify(data.sheets));
+            } catch {}
+            setSheetsList(buildOrderedSheetsList(initialSheet, data.sheets));
           }
         }
       } catch {}
     })();
   }, [isOpen, initialSheet, appsScriptUrl]);
+
+  useEffect(() => {
+    setConfirmSmallContractsOverride(false);
+  }, [targetSheet, uploadMode, parsedRecords]);
 
   const handleFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -352,6 +412,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
       setParsedRecords([]);
       setFileName('');
       setPreviewLines([]);
+      setConfirmSmallContractsOverride(false);
       setProgressText('');
       onClose();
       onUploadSuccess(
@@ -369,6 +430,15 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   if (!isOpen) return null;
 
   const isCaptura = targetSheet.toUpperCase() === 'CAPTURA';
+  const isContractsTarget = targetSheet.toUpperCase() === 'DATABASE DE CONTRATOS';
+  const headerUpper = (parsedRecords[0] || '').toUpperCase();
+  const looksLikePoNsFile =
+    headerUpper.includes('CANTIDAD_ACUMULADA') || headerUpper.includes('CANTIDAD_SORTEADA');
+  const isSuspiciousContractsReplace =
+    isContractsTarget &&
+    uploadMode === 'REPLACE' &&
+    parsedRecords.length > 0 &&
+    (parsedRecords.length < 1000 || looksLikePoNsFile);
 
   return (
     <div className="fixed inset-0 z-[10050] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
@@ -389,7 +459,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
         <div className="space-y-3 text-xs">
           <div>
             <label className="block text-[11px] font-bold text-gray-400 mb-1">
-              1. Pestaña destino de la Base de Datos Maestra
+1. Pestaña destino de la Base de Datos Maestra
             </label>
             <select
               value={targetSheet}
@@ -406,7 +476,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
           <div>
             <label className="block text-[11px] font-bold text-gray-400 mb-1">
-              2. Modo de actualización{' '}
+2. Modo de actualización{' '}
               {isCaptura
                 ? '(en CAPTURA preserva Fila 1 y fórmula J1)'
                 : '(reemplaza toda la pestaña desde Fila 1)'}
@@ -439,7 +509,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
           <div>
             <label className="block text-[11px] font-bold text-gray-400 mb-1">
-              3. Seleccionar archivo CSV
+3. Seleccionar archivo CSV
             </label>
             <input
               ref={inputRef}
@@ -463,6 +533,29 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
             </button>
           </div>
 
+          {isSuspiciousContractsReplace && (
+            <div className="p-3 rounded-xl bg-rose-500/20 border border-rose-400 text-rose-200 space-y-2">
+              <div className="flex items-start gap-2 font-black text-rose-300">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+                <span>
+                  ¡Alerta de Protección! Estás a punto de reemplazar{' '}
+                  <strong className="text-white">DATABASE DE CONTRATOS</strong> con solo{' '}
+                  <strong className="text-white">{parsedRecords.length.toLocaleString()}</strong> filas
+                  {looksLikePoNsFile ? ' (y el archivo parece ser de PO_NS)' : ''}.
+                </span>
+              </div>
+              <label className="inline-flex items-center gap-2 cursor-pointer text-[11px] font-bold text-white">
+                <input
+                  type="checkbox"
+                  checked={confirmSmallContractsOverride}
+                  onChange={(e) => setConfirmSmallContractsOverride(e.target.checked)}
+                  className="accent-rose-500"
+                />
+                <span>Confirmo que realmente deseo reemplazar DATABASE DE CONTRATOS</span>
+              </label>
+            </div>
+          )}
+
           {previewLines.length > 0 && (
             <div className="bg-[#0d1017] border border-white/10 rounded-xl p-2.5 space-y-1">
               <div className="text-[10px] font-black uppercase text-emerald-300">
@@ -485,7 +578,11 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={uploading || parsedRecords.length === 0}
+            disabled={
+              uploading ||
+              parsedRecords.length === 0 ||
+              (isSuspiciousContractsReplace && !confirmSmallContractsOverride)
+            }
             onClick={handleConfirmUpload}
             className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs cursor-pointer disabled:opacity-40"
           >
