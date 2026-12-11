@@ -52,14 +52,15 @@ interface DigitacionNoteItem {
 }
 
 const NOTES_STORAGE_KEY_F = 'boombah_cuadref_digitacion_notes_v1';
+// Orden exacto de columnas J..P en PO_NS FullDye & Apparel (según PO_NS_F_COL_IDX_BY_LINE)
 const PO_NS_COL_LABELS_F: LineaCuadreF[] = [
   'CELDA 1',
   'CELDA 2',
   'C3',
   'C4',
+  'H',
   'P1',
   'P2',
-  'H',
 ];
 
 interface CuadreFModoDigitacionViewProps {
