@@ -18,7 +18,8 @@ import {
   ArrowUpCircle,
   Share2,
   Mail,
-  Copy
+  Copy,
+  Database
 } from 'lucide-react';
 import { THEME_OPTIONS } from '../data/themesData';
 import { ThemeType } from '../types';
@@ -51,6 +52,9 @@ interface HeaderProps {
   currentTheme?: ThemeType;
   onSelectTheme?: (theme: ThemeType) => void;
   metrics?: HeaderMetrics;
+  onUploadMasterDbFile?: (file: File) => Promise<void> | void;
+  isUploadingMasterDb?: boolean;
+  masterDbUploadSuccess?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -69,13 +73,17 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleTheme,
   currentTheme = 'neon-cyber',
   onSelectTheme,
-  metrics = {}
+  metrics = {},
+  onUploadMasterDbFile,
+  isUploadingMasterDb = false,
+  masterDbUploadSuccess = false,
 }) => {
   const liveAppVersion = useAppVersion();
   const [loadedAppVersion, setLoadedAppVersion] = useState<string>(() => liveAppVersion || '');
   const { updateAvailable, applyUpdate } = useUpdateChecker();
   const [isThemeModalOpen, setIsThemeModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'neon' | 'corporate'>('neon');
+  const dbFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Congelar la versión con la que cargó esta pestaña hasta que el usuario reinicie o pulse Ctrl+F5
   useEffect(() => {
@@ -156,6 +164,13 @@ export const Header: React.FC<HeaderProps> = ({
     } else {
       await handleCopyLink();
     }
+  };
+
+  const handleDbFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onUploadMasterDbFile) return;
+    await onUploadMasterDbFile(file);
   };
 
   if (!headerVisible) {
@@ -302,7 +317,7 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
 
-        {/* Controles de la Derecha (Compartir, Temas, Sincronización, Usuario y Sesión) */}
+        {/* Controles de la Derecha (Update, Cargar BD Discreto, Compartir, Temas, Sincronización, Usuario) */}
         <div className="flex items-center gap-2">
           {/* BOTÓN ESTILO CHROME CUANDO HAY NUEVA ACTUALIZACIÓN LISTA */}
           {updateAvailable && (
@@ -319,6 +334,38 @@ export const Header: React.FC<HeaderProps> = ({
                   : 'Update • Reiniciar'}
               </span>
             </button>
+          )}
+
+          {/* BOTÓN DISCRETO PARA CARGAR ARCHIVO A LA BASE DE DATOS */}
+          {onUploadMasterDbFile && (
+            <>
+              <input
+                ref={dbFileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                onChange={handleDbFileSelected}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={isUploadingMasterDb}
+                onClick={() => dbFileInputRef.current?.click()}
+                title="Cargar archivo Excel/CSV directamente a la Base de Datos"
+                className={`p-1.5 rounded-md border transition-all cursor-pointer disabled:opacity-50 ${
+                  masterDbUploadSuccess
+                    ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
+                    : 'bg-white/5 border-white/10 text-gray-400 hover:text-[#00f2fe] hover:border-[#00f2fe]/40 hover:bg-[#00f2fe]/10'
+                }`}
+              >
+                {isUploadingMasterDb ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#00f2fe]" />
+                ) : masterDbUploadSuccess ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <Database className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </>
           )}
 
           {/* BOTÓN COMPARTIR APP / ENVIAR POR CORREO */}
