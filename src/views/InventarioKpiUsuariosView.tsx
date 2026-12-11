@@ -797,7 +797,6 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             unidadesTotales,
           });
 
-          // Actualizar inmediatamente las cantidades de eventos ya cargados en memoria (DIGITADO = 0)
           setEvents((prev) => {
             let changed = false;
             const enriched = prev.map((ev) => {
@@ -833,7 +832,6 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
   );
 
   useEffect(() => {
-    // Cargar primero el mapa de cantidades del CSV y en paralelo la actividad en vivo
     syncSheetSummaryStats(true).then(() => {
       syncRealtimeActivityAndLotes();
     });
@@ -885,6 +883,17 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       if (bc) bc.close();
     };
   }, [syncRealtimeActivityAndLotes, syncSheetSummaryStats, enrichEventWithSheetInfo]);
+
+  // Navega al detalle de artículos con filtro opcional por acción específica
+  const handleOpenOperatorDetail = useCallback(
+    (userId: string, specificAction: string = 'ALL') => {
+      setSelectedUserFilter(userId);
+      setActionFilter(specificAction);
+      setDetailPage(1);
+      setActiveTab('DETALLE_ARTICULOS');
+    },
+    []
+  );
 
   // Último timestamp real de actividad por cada operador
   const lastGlobalActionByOperator = useMemo(() => {
@@ -1107,7 +1116,9 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     let cerrados = 0;
     let validados = 0;
     let ediciones = 0;
-    let altasBajas = 0;
+    let creados = 0;
+    let eliminados = 0;
+    let restaurados = 0;
     let unidadesMovidas = 0;
     const skusUnicos = new Set<string>();
 
@@ -1123,7 +1134,9 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       else if (ev.accion === 'CERRADO') cerrados++;
       else if (ev.accion === 'VALIDADO') validados++;
       else if (ev.accion === 'EDICION') ediciones++;
-      else altasBajas++;
+      else if (ev.accion === 'CREACION') creados++;
+      else if (ev.accion === 'ELIMINADO') eliminados++;
+      else if (ev.accion === 'RESTAURADO') restaurados++;
     }
 
     if (
@@ -1159,7 +1172,9 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       cerrados,
       validados,
       ediciones,
-      altasBajas,
+      creados,
+      eliminados,
+      restaurados,
       unidadesMovidas,
     };
   }, [
@@ -1181,7 +1196,10 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         cerrados: number;
         digitados: number;
         ediciones: number;
-        altasBajas: number;
+        creados: number;
+        eliminados: number;
+        restaurados: number;
+        alertasSlack: number;
         unidadesProcesadas: number;
         codigosUnicosCount: number;
         ultimaActividad: string;
@@ -1208,7 +1226,10 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
           cerrados: 0,
           digitados: 0,
           ediciones: 0,
-          altasBajas: 0,
+          creados: 0,
+          eliminados: 0,
+          restaurados: 0,
+          alertasSlack: 0,
           unidadesProcesadas: 0,
           codigosUnicosCount: 0,
           ultimaActividad: globalLast?.fecha || 'Sin acciones en este período',
@@ -1237,7 +1258,10 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       else if (ev.accion === 'CERRADO') stat.cerrados++;
       else if (ev.accion === 'DIGITADO') stat.digitados++;
       else if (ev.accion === 'EDICION') stat.ediciones++;
-      else stat.altasBajas++;
+      else if (ev.accion === 'CREACION') stat.creados++;
+      else if (ev.accion === 'ELIMINADO') stat.eliminados++;
+      else if (ev.accion === 'RESTAURADO') stat.restaurados++;
+      else if (ev.accion === 'SLACK') stat.alertasSlack++;
 
       if ((ev.timestamp || 0) > stat.ultimoTimestamp) {
         stat.ultimoTimestamp = ev.timestamp || 0;
@@ -1654,10 +1678,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                     <button
                       key={op.usuario}
                       type="button"
-                      onClick={() => {
-                        setSelectedUserFilter(isSelected ? 'ALL' : op.usuario);
-                        setActiveTab('DETALLE_ARTICULOS');
-                      }}
+                      onClick={() => handleOpenOperatorDetail(isSelected ? 'ALL' : op.usuario, 'ALL')}
                       title="Clic para ver los artículos procesados por este operador"
                       className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs transition-colors cursor-pointer ${
                         isSelected
@@ -1689,10 +1710,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                   <button
                     key={`paused_${p.usuario}`}
                     type="button"
-                    onClick={() => {
-                      setSelectedUserFilter(p.usuario);
-                      setActiveTab('DETALLE_ARTICULOS');
-                    }}
+                    onClick={() => handleOpenOperatorDetail(p.usuario, 'ALL')}
                     title={`En pausa desde ${p.pausedSinceTime || '—'}`}
                     className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/15 text-xs text-amber-200 transition-colors cursor-pointer"
                   >
@@ -1726,77 +1744,91 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                 </h2>
               </div>
               <span className="text-[11px] text-gray-400">
-                Haz clic en la tarjeta de cualquier operador para ver su detalle
+                Haz clic en una métrica de la tarjeta para filtrarla, o en el nombre para ver todo
               </span>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-2">
               <div className="p-3 rounded-xl bg-[#0d1017] border border-[#00f2fe]/40">
                 <div className="text-[10px] font-black uppercase text-[#00f2fe]">
                   Total {periodSummary.label}
                 </div>
-                <div className="text-xl font-black text-white mt-0.5">
+                <div className="text-lg font-black text-white mt-0.5">
                   {periodSummary.totalAcciones.toLocaleString()}
                 </div>
-                <div className="text-[10px] text-gray-400">Acciones registradas</div>
+                <div className="text-[9px] text-gray-400">Acciones</div>
               </div>
 
               <div className="p-3 rounded-xl bg-[#0d1017] border border-white/10">
                 <div className="text-[10px] font-black uppercase text-gray-300">SKUs Únicos</div>
-                <div className="text-xl font-black text-white mt-0.5">
+                <div className="text-lg font-black text-white mt-0.5">
                   {periodSummary.skusUnicos.toLocaleString()}
                 </div>
-                <div className="text-[10px] text-gray-400">Artículos distintos</div>
+                <div className="text-[9px] text-gray-400">Distintos</div>
               </div>
 
               <div className="p-3 rounded-xl bg-[#0d1017] border border-cyan-500/25">
                 <div className="text-[10px] font-black uppercase text-cyan-300">Digitados</div>
-                <div className="text-xl font-black text-[#00f2fe] mt-0.5">
+                <div className="text-lg font-black text-[#00f2fe] mt-0.5">
                   {periodSummary.digitados.toLocaleString()}
                 </div>
-                <div className="text-[10px] text-gray-400">En Newsoft (Col O)</div>
+                <div className="text-[9px] text-gray-400">Newsoft (Col O)</div>
               </div>
 
               <div className="p-3 rounded-xl bg-[#0d1017] border border-rose-500/25">
                 <div className="text-[10px] font-black uppercase text-rose-300">Cerrados</div>
-                <div className="text-xl font-black text-rose-400 mt-0.5">
+                <div className="text-lg font-black text-rose-400 mt-0.5">
                   {periodSummary.cerrados.toLocaleString()}
                 </div>
-                <div className="text-[10px] text-gray-400">Candado (Col I)</div>
+                <div className="text-[9px] text-gray-400">Candado (Col I)</div>
               </div>
 
               <div className="p-3 rounded-xl bg-[#0d1017] border border-emerald-500/25">
                 <div className="text-[10px] font-black uppercase text-emerald-300">Validados</div>
-                <div className="text-xl font-black text-emerald-400 mt-0.5">
+                <div className="text-lg font-black text-emerald-400 mt-0.5">
                   {periodSummary.validados.toLocaleString()}
                 </div>
-                <div className="text-[10px] text-gray-400">Conteo (Col A)</div>
+                <div className="text-[9px] text-gray-400">Conteo (Col A)</div>
               </div>
 
               <div className="p-3 rounded-xl bg-[#0d1017] border border-amber-500/25">
                 <div className="text-[10px] font-black uppercase text-amber-300">Ediciones</div>
-                <div className="text-xl font-black text-amber-300 mt-0.5">
+                <div className="text-lg font-black text-amber-300 mt-0.5">
                   {periodSummary.ediciones.toLocaleString()}
                 </div>
-                <div className="text-[10px] text-gray-400">Cant. / Ubicación</div>
+                <div className="text-[9px] text-gray-400">Cant. / Ubi.</div>
               </div>
 
               <div className="p-3 rounded-xl bg-[#0d1017] border border-sky-500/25">
-                <div className="text-[10px] font-black uppercase text-sky-300">Altas / Bajas</div>
-                <div className="text-xl font-black text-sky-300 mt-0.5">
-                  {periodSummary.altasBajas.toLocaleString()}
+                <div className="text-[10px] font-black uppercase text-sky-300">Creación</div>
+                <div className="text-lg font-black text-sky-300 mt-0.5">
+                  {periodSummary.creados.toLocaleString()}
                 </div>
-                <div className="text-[10px] text-gray-400">Creación / Elim. / Rest.</div>
+                <div className="text-[9px] text-gray-400">Nuevos ítems</div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#0d1017] border border-red-500/25">
+                <div className="text-[10px] font-black uppercase text-red-300">Eliminados</div>
+                <div className="text-lg font-black text-red-400 mt-0.5">
+                  {periodSummary.eliminados.toLocaleString()}
+                </div>
+                <div className="text-[9px] text-gray-400">Bajas</div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#0d1017] border border-teal-500/25">
+                <div className="text-[10px] font-black uppercase text-teal-300">Restaurados</div>
+                <div className="text-lg font-black text-teal-300 mt-0.5">
+                  {periodSummary.restaurados.toLocaleString()}
+                </div>
+                <div className="text-[9px] text-gray-400">Recuperados</div>
               </div>
 
               <div className="p-3 rounded-xl bg-[#0d1017] border border-emerald-500/25">
-                <div className="text-[10px] font-black uppercase text-emerald-300">
-                  Unidades Movidas
-                </div>
-                <div className="text-xl font-black text-emerald-300 mt-0.5">
+                <div className="text-[10px] font-black uppercase text-emerald-300">Unidades</div>
+                <div className="text-lg font-black text-emerald-300 mt-0.5">
                   {periodSummary.unidadesMovidas.toLocaleString()}
                 </div>
-                <div className="text-[10px] text-gray-400">Piezas en período</div>
+                <div className="text-[9px] text-gray-400">Piezas movidas</div>
               </div>
             </div>
           </div>
@@ -1935,10 +1967,8 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                   return (
                     <div
                       key={u.usuario}
-                      onClick={() => {
-                        setSelectedUserFilter(u.usuario);
-                        setActiveTab('DETALLE_ARTICULOS');
-                      }}
+                      onClick={() => handleOpenOperatorDetail(u.usuario, 'ALL')}
+                      title="Clic en la tarjeta para ver todos los movimientos del operador"
                       className={`p-4 rounded-2xl border transition-colors space-y-3 cursor-pointer ${
                         isPaused
                           ? 'bg-[#0d1017] border-amber-500/40 hover:border-amber-400'
@@ -1994,37 +2024,112 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-5 gap-1.5 text-center pt-2 border-t border-white/10">
-                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-cyan-500/20">
-                          <div className="text-[9px] text-gray-400 font-bold">Digitados</div>
+                      {/* 7 Indicadores clicables individualmente */}
+                      <div className="grid grid-cols-4 sm:grid-cols-7 gap-1 text-center pt-2 border-t border-white/10">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenOperatorDetail(u.usuario, 'DIGITADO');
+                          }}
+                          title="Filtrar solo Digitados en Newsoft"
+                          className="p-1.5 rounded-lg bg-[#12161f] border border-cyan-500/20 hover:border-cyan-400 hover:bg-cyan-500/15 transition-colors cursor-pointer"
+                        >
+                          <div className="text-[8.5px] text-gray-400 font-bold truncate">Digitados</div>
                           <div className="text-xs font-black text-[#00f2fe]">
                             {u.digitados.toLocaleString()}
                           </div>
-                        </div>
-                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-rose-500/20">
-                          <div className="text-[9px] text-gray-400 font-bold">Cerrados</div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenOperatorDetail(u.usuario, 'CERRADO');
+                          }}
+                          title="Filtrar solo Cerrados con Candado"
+                          className="p-1.5 rounded-lg bg-[#12161f] border border-rose-500/20 hover:border-rose-400 hover:bg-rose-500/15 transition-colors cursor-pointer"
+                        >
+                          <div className="text-[8.5px] text-gray-400 font-bold truncate">Cerrados</div>
                           <div className="text-xs font-black text-rose-400">
                             {u.cerrados.toLocaleString()}
                           </div>
-                        </div>
-                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-emerald-500/20">
-                          <div className="text-[9px] text-gray-400 font-bold">Validados</div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenOperatorDetail(u.usuario, 'VALIDADO');
+                          }}
+                          title="Filtrar solo Validados"
+                          className="p-1.5 rounded-lg bg-[#12161f] border border-emerald-500/20 hover:border-emerald-400 hover:bg-emerald-500/15 transition-colors cursor-pointer"
+                        >
+                          <div className="text-[8.5px] text-gray-400 font-bold truncate">Validados</div>
                           <div className="text-xs font-black text-emerald-400">
                             {u.validados.toLocaleString()}
                           </div>
-                        </div>
-                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-amber-500/20">
-                          <div className="text-[9px] text-gray-400 font-bold">Ediciones</div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenOperatorDetail(u.usuario, 'EDICION');
+                          }}
+                          title="Filtrar solo Ediciones de Cantidad / Ubicación"
+                          className="p-1.5 rounded-lg bg-[#12161f] border border-amber-500/20 hover:border-amber-400 hover:bg-amber-500/15 transition-colors cursor-pointer"
+                        >
+                          <div className="text-[8.5px] text-gray-400 font-bold truncate">Ediciones</div>
                           <div className="text-xs font-black text-amber-300">
                             {u.ediciones.toLocaleString()}
                           </div>
-                        </div>
-                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-sky-500/20">
-                          <div className="text-[9px] text-gray-400 font-bold">Altas/Bajas</div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenOperatorDetail(u.usuario, 'CREACION');
+                          }}
+                          title="Filtrar solo Artículos Creados"
+                          className="p-1.5 rounded-lg bg-[#12161f] border border-sky-500/20 hover:border-sky-400 hover:bg-sky-500/15 transition-colors cursor-pointer"
+                        >
+                          <div className="text-[8.5px] text-gray-400 font-bold truncate">Creación</div>
                           <div className="text-xs font-black text-sky-300">
-                            {u.altasBajas.toLocaleString()}
+                            {u.creados.toLocaleString()}
                           </div>
-                        </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenOperatorDetail(u.usuario, 'ELIMINADO');
+                          }}
+                          title="Filtrar solo Artículos Eliminados"
+                          className="p-1.5 rounded-lg bg-[#12161f] border border-red-500/20 hover:border-red-400 hover:bg-red-500/15 transition-colors cursor-pointer"
+                        >
+                          <div className="text-[8.5px] text-gray-400 font-bold truncate">Eliminados</div>
+                          <div className="text-xs font-black text-red-400">
+                            {u.eliminados.toLocaleString()}
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenOperatorDetail(u.usuario, 'RESTAURADO');
+                          }}
+                          title="Filtrar solo Artículos Restaurados"
+                          className="p-1.5 rounded-lg bg-[#12161f] border border-teal-500/20 hover:border-teal-400 hover:bg-teal-500/15 transition-colors cursor-pointer"
+                        >
+                          <div className="text-[8.5px] text-gray-400 font-bold truncate">Restaur.</div>
+                          <div className="text-xs font-black text-teal-300">
+                            {u.restaurados.toLocaleString()}
+                          </div>
+                        </button>
                       </div>
 
                       <div className="flex items-center justify-between text-[11px] text-gray-400 pt-1">
