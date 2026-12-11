@@ -71,7 +71,7 @@ interface InventarioKpiUsuariosViewProps {
   authenticatedUser?: string | null;
 }
 
-type DateRangeFilter = 'SEASON' | 'TODAY' | 'YESTERDAY' | 'WEEK';
+type DateRangeFilter = 'SEASON' | 'TODAY' | 'YESTERDAY' | 'WEEK' | 'CUSTOM_DAY';
 type KpiTabKey = 'LIVE_RENDIMIENTO' | 'RESUMEN_GRAFICAS' | 'DETALLE_ARTICULOS';
 
 const APPS_SCRIPT_URL =
@@ -106,6 +106,25 @@ const FULL_NAME_BY_USER_ID: Record<string, string> = {
   NMERCADO: 'NATHAN MERCADO',
 };
 
+function toLocalIsoDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function formatCustomDateLabel(isoDate: string): string {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate;
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.toLocaleDateString('es-DO', {
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
 // Normaliza el usuario al estándar: Primera letra del nombre + Apellido (ej. JMERCADO, NMARTINEZ, MCAPELLAN)
 function normalizeOperatorName(raw: string): string {
   const clean = (raw || 'OPERADOR').trim().toUpperCase().replace(/\s+/g, ' ');
@@ -133,7 +152,6 @@ function normalizeOperatorName(raw: string): string {
     return 'NMERCADO';
   }
 
-  // Si viene como "NOMBRE APELLIDO", convertir automáticamente a PrimeraLetra + Apellido
   const parts = clean.split(' ').filter(Boolean);
   if (parts.length >= 2) {
     return `${parts[0].charAt(0)}${parts[parts.length - 1]}`;
@@ -141,7 +159,6 @@ function normalizeOperatorName(raw: string): string {
   return clean;
 }
 
-// Devuelve el Nombre y Apellido para mostrar en pantalla junto al usuario
 function getOperatorFullName(userId: string): string {
   const norm = normalizeOperatorName(userId);
   return FULL_NAME_BY_USER_ID[norm] || norm;
@@ -316,6 +333,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
 
   const [loading, setLoading] = useState<boolean>(false);
   const [dateRangeFilter, setDateRangeFilter] = useState<DateRangeFilter>('TODAY');
+  const [customDateIso, setCustomDateIso] = useState<string>(() => toLocalIsoDate(new Date()));
   const [selectedUserFilter, setSelectedUserFilter] = useState<string>('ALL');
   const [actionFilter, setActionFilter] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -337,7 +355,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
 
   useEffect(() => {
     setDetailPage(1);
-  }, [selectedUserFilter, actionFilter, searchTerm, dateRangeFilter]);
+  }, [selectedUserFilter, actionFilter, searchTerm, dateRangeFilter, customDateIso]);
 
   const hiddenOperatorsSet = useMemo(
     () => new Set(hiddenOperators.map(normalizeOperatorName)),
@@ -951,14 +969,25 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     const diffToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
     const startOfWeek = startOfToday - diffToMonday * 24 * 60 * 60 * 1000;
 
+    let customStart = 0;
+    let customEnd = 0;
+    if (dateRangeFilter === 'CUSTOM_DAY' && /^\d{4}-\d{2}-\d{2}$/.test(customDateIso)) {
+      const [cy, cm, cd] = customDateIso.split('-').map(Number);
+      customStart = new Date(cy, cm - 1, cd, 0, 0, 0, 0).getTime();
+      customEnd = customStart + 24 * 60 * 60 * 1000;
+    }
+
     return events.filter((ev) => {
       const ts = ev.timestamp || 0;
       if (dateRangeFilter === 'TODAY') return ts >= startOfToday;
       if (dateRangeFilter === 'YESTERDAY') return ts >= startOfYesterday && ts < startOfToday;
       if (dateRangeFilter === 'WEEK') return ts >= startOfWeek;
+      if (dateRangeFilter === 'CUSTOM_DAY' && customStart > 0) {
+        return ts >= customStart && ts < customEnd;
+      }
       return ts >= SEASON_START_TIMESTAMP;
     });
-  }, [events, dateRangeFilter]);
+  }, [events, dateRangeFilter, customDateIso]);
 
   // Registros iniciales / directos en Google Sheet pertenecientes a JMERCADO (JUAN MERCADO)
   const leadAdminDirectSheetAdjustments = useMemo(() => {
@@ -1035,6 +1064,8 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         ? 'Ayer'
         : dateRangeFilter === 'WEEK'
         ? 'Esta Semana'
+        : dateRangeFilter === 'CUSTOM_DAY'
+        ? formatCustomDateLabel(customDateIso)
         : 'Temporada (desde 13 Nov)';
 
     return {
@@ -1051,7 +1082,13 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       alertasSlack,
       unidadesMovidas,
     };
-  }, [eventsByDateRange, hiddenOperatorsSet, dateRangeFilter, leadAdminDirectSheetAdjustments]);
+  }, [
+    eventsByDateRange,
+    hiddenOperatorsSet,
+    dateRangeFilter,
+    customDateIso,
+    leadAdminDirectSheetAdjustments,
+  ]);
 
   const allOperatorSummaries = useMemo(() => {
     const map = new Map<
@@ -1128,7 +1165,6 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       }
     }
 
-    // Sumar carga inicial / edición directa en Sheet a JMERCADO (JUAN MERCADO) en Temporada
     if (dateRangeFilter === 'SEASON' && leadAdminDirectSheetAdjustments.totalAcciones > 0) {
       const adminStat = ensureUser(LEAD_ADMIN_USER_ID);
       adminStat.totalAcciones += leadAdminDirectSheetAdjustments.totalAcciones;
@@ -1192,7 +1228,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     return { hours, maxHourActions, maxUserActions, maxUserUnits };
   }, [activeTab, eventsByDateRange, hiddenOperatorsSet, permanentUserSummaries]);
 
-  // Datos para las gráficas semanales de la Pestaña 2
+  // Datos para las gráficas semanales de la Pestaña 2 (incluye isoDate para hacer clic por día)
   const weeklyChartsData = useMemo(() => {
     if (activeTab !== 'RESUMEN_GRAFICAS') {
       return { days: [], maxDayActions: 1, maxUserActions: 1, maxUserUnits: 1 };
@@ -1208,6 +1244,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     const days = dayNames.map((name, idx) => {
       const dayStart = startOfMonday + idx * 24 * 60 * 60 * 1000;
       const dayEnd = dayStart + 24 * 60 * 60 * 1000;
+      const isoDate = toLocalIsoDate(new Date(dayStart));
       let acciones = 0;
       let unidades = 0;
       for (const ev of events) {
@@ -1219,7 +1256,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
           unidades += Number(ev.cantidad) || 0;
         }
       }
-      return { name, acciones, unidades };
+      return { name, isoDate, acciones, unidades };
     });
 
     const maxDayActions = Math.max(1, ...days.map((d) => d.acciones));
@@ -1341,8 +1378,8 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Selector de Período */}
-          <div className="flex items-center bg-[#0d1017] rounded-xl border border-white/10 p-1 text-xs gap-1">
+          {/* Selector de Período + Día Específico */}
+          <div className="flex flex-wrap items-center bg-[#0d1017] rounded-xl border border-white/10 p-1 text-xs gap-1">
             <button
               type="button"
               onClick={() => setDateRangeFilter('TODAY')}
@@ -1387,6 +1424,32 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             >
               Temporada (13 Nov)
             </button>
+
+            {/* Selector de Fecha Específica */}
+            <label
+              title="Seleccionar un día específico"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer ${
+                dateRangeFilter === 'CUSTOM_DAY'
+                  ? 'bg-amber-400 text-black'
+                  : 'bg-white/5 text-gray-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <Calendar className="w-3.5 h-3.5 shrink-0" />
+              <input
+                type="date"
+                min="2026-11-13"
+                max={toLocalIsoDate(new Date())}
+                value={customDateIso}
+                onChange={(e) => {
+                  if (e.target.value) {
+                    setCustomDateIso(e.target.value);
+                    setDateRangeFilter('CUSTOM_DAY');
+                  }
+                }}
+                onClick={() => setDateRangeFilter('CUSTOM_DAY')}
+                className="bg-transparent text-xs font-mono font-black outline-none cursor-pointer [color-scheme:dark]"
+              />
+            </label>
           </div>
 
           <button
@@ -1973,7 +2036,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                     Actividad Semanal por Día (Lun – Sáb)
                   </h3>
                 </div>
-                <span className="text-[10px] font-mono text-gray-400">Acciones / Piezas</span>
+                <span className="text-[10px] font-mono text-gray-400">Clic en un día para filtrar</span>
               </div>
 
               <div className="grid grid-cols-6 gap-2 items-end h-52 pt-4 px-2 bg-[#0d1017] rounded-xl border border-white/5">
@@ -1982,10 +2045,20 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                     6,
                     Math.round((d.acciones / weeklyChartsData.maxDayActions) * 100)
                   );
+                  const isDaySelected =
+                    dateRangeFilter === 'CUSTOM_DAY' && customDateIso === d.isoDate;
                   return (
-                    <div
+                    <button
                       key={d.name}
-                      className="flex flex-col items-center gap-1.5 h-full justify-end pb-2"
+                      type="button"
+                      onClick={() => {
+                        setCustomDateIso(d.isoDate);
+                        setDateRangeFilter('CUSTOM_DAY');
+                      }}
+                      title={`Ver productividad del ${d.name} (${d.isoDate})`}
+                      className={`flex flex-col items-center gap-1.5 h-full justify-end pb-2 rounded-lg transition-colors cursor-pointer ${
+                        isDaySelected ? 'bg-amber-400/15 ring-1 ring-amber-400/60' : 'hover:bg-white/5'
+                      }`}
                     >
                       <span className="text-[10px] font-mono font-black text-[#00f2fe]">
                         {d.acciones}
@@ -1993,16 +2066,24 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                       <div className="w-full max-w-[34px] h-32 bg-white/5 rounded-lg flex items-end overflow-hidden p-0.5">
                         <div
                           style={{ height: `${pct}%` }}
-                          className="w-full rounded-md bg-gradient-to-t from-[#00f2fe] to-emerald-400 transition-all duration-500"
+                          className={`w-full rounded-md transition-all duration-500 ${
+                            isDaySelected
+                              ? 'bg-gradient-to-t from-amber-400 to-yellow-300'
+                              : 'bg-gradient-to-t from-[#00f2fe] to-emerald-400'
+                          }`}
                         />
                       </div>
-                      <span className="text-[10px] font-black text-gray-300 uppercase">
+                      <span
+                        className={`text-[10px] font-black uppercase ${
+                          isDaySelected ? 'text-amber-300' : 'text-gray-300'
+                        }`}
+                      >
                         {d.name.slice(0, 3)}
                       </span>
                       <span className="text-[9px] font-mono text-gray-500">
                         {d.unidades.toLocaleString()}u
                       </span>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
@@ -2083,7 +2164,8 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             <div className="flex items-center gap-2">
               <Layers className="w-4 h-4 text-amber-400" />
               <span className="text-xs font-black uppercase tracking-wider text-white">
-                Detalle de Artículos Procesados ({filteredEvents.length.toLocaleString()})
+                Detalle de Artículos Procesados ({filteredEvents.length.toLocaleString()}) •{' '}
+                <span className="text-[#00f2fe]">{periodSummary.label}</span>
               </span>
             </div>
 
