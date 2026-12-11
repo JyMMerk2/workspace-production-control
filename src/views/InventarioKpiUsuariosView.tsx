@@ -2024,8 +2024,8 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                         </div>
                       </div>
 
-                      {/* 7 Indicadores clicables individualmente */}
-                      <div className="grid grid-cols-4 sm:grid-cols-7 gap-1 text-center pt-2 border-t border-white/10">
+                      {/* 2 Líneas de 4 Indicadores clicables individualmente */}
+                      <div className="grid grid-cols-4 gap-1.5 text-center pt-2 border-t border-white/10">
                         <button
                           type="button"
                           onClick={(e) => {
@@ -2033,10 +2033,10 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                             handleOpenOperatorDetail(u.usuario, 'DIGITADO');
                           }}
                           title="Filtrar solo Digitados en Newsoft"
-                          className="p-1.5 rounded-lg bg-[#12161f] border border-cyan-500/20 hover:border-cyan-400 hover:bg-cyan-500/15 transition-colors cursor-pointer"
+                          className="p-2 rounded-lg bg-[#12161f] border border-cyan-500/20 hover:border-cyan-400 hover:bg-cyan-500/15 transition-colors cursor-pointer"
                         >
-                          <div className="text-[8.5px] text-gray-400 font-bold truncate">Digitados</div>
-                          <div className="text-xs font-black text-[#00f2fe]">
+                          <div className="text-[10px] text-gray-400 font-bold">Digitados</div>
+                          <div className="text-sm font-black text-[#00f2fe] mt-0.5">
                             {u.digitados.toLocaleString()}
                           </div>
                         </button>
@@ -2048,10 +2048,10 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                             handleOpenOperatorDetail(u.usuario, 'CERRADO');
                           }}
                           title="Filtrar solo Cerrados con Candado"
-                          className="p-1.5 rounded-lg bg-[#12161f] border border-rose-500/20 hover:border-rose-400 hover:bg-rose-500/15 transition-colors cursor-pointer"
+                          className="p-2 rounded-lg bg-[#12161f] border border-rose-500/20 hover:border-rose-400 hover:bg-rose-500/15 transition-colors cursor-pointer"
                         >
-                          <div className="text-[8.5px] text-gray-400 font-bold truncate">Cerrados</div>
-                          <div className="text-xs font-black text-rose-400">
+                          <div className="text-[10px] text-gray-400 font-bold">Cerrados</div>
+                          <div className="text-sm font-black text-rose-400 mt-0.5">
                             {u.cerrados.toLocaleString()}
                           </div>
                         </button>
@@ -2063,10 +2063,10 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                             handleOpenOperatorDetail(u.usuario, 'VALIDADO');
                           }}
                           title="Filtrar solo Validados"
-                          className="p-1.5 rounded-lg bg-[#12161f] border border-emerald-500/20 hover:border-emerald-400 hover:bg-emerald-500/15 transition-colors cursor-pointer"
+                          className="p-2 rounded-lg bg-[#12161f] border border-emerald-500/20 hover:border-emerald-400 hover:bg-emerald-500/15 transition-colors cursor-pointer"
                         >
-                          <div className="text-[8.5px] text-gray-400 font-bold truncate">Validados</div>
-                          <div className="text-xs font-black text-emerald-400">
+                          <div className="text-[10px] text-gray-400 font-bold">Validados</div>
+                          <div className="text-sm font-black text-emerald-400 mt-0.5">
                             {u.validados.toLocaleString()}
                           </div>
                         </button>
@@ -2078,10 +2078,10 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                             handleOpenOperatorDetail(u.usuario, 'EDICION');
                           }}
                           title="Filtrar solo Ediciones de Cantidad / Ubicación"
-                          className="p-1.5 rounded-lg bg-[#12161f] border border-amber-500/20 hover:border-amber-400 hover:bg-amber-500/15 transition-colors cursor-pointer"
+                          className="p-2 rounded-lg bg-[#12161f] border border-amber-500/20 hover:border-amber-400 hover:bg-amber-500/15 transition-colors cursor-pointer"
                         >
-                          <div className="text-[8.5px] text-gray-400 font-bold truncate">Ediciones</div>
-                          <div className="text-xs font-black text-amber-300">
+                          <div className="text-[10px] text-gray-400 font-bold">Ediciones</div>
+                          <div className="text-sm font-black text-amber-300 mt-0.5">
                             {u.ediciones.toLocaleString()}
                           </div>
                         </button>
@@ -2093,10 +2093,10 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                             handleOpenOperatorDetail(u.usuario, 'CREACION');
                           }}
                           title="Filtrar solo Artículos Creados"
-                          className="p-1.5 rounded-lg bg-[#12161f] border border-sky-500/20 hover:border-sky-400 hover:bg-sky-500/15 transition-colors cursor-pointer"
+                          className="p-2 rounded-lg bg-[#12161f] border border-sky-500/20 hover:border-sky-400 hover:bg-sky-500/15 transition-colors cursor-pointer"
                         >
-                          <div className="text-[8.5px] text-gray-400 font-bold truncate">Creación</div>
-                          <div className="text-xs font-black text-sky-300">
+                          <div className="text-[10px] text-gray-400 font-bold">Creación</div>
+                          <div className="text-sm font-black text-sky-300 mt-0.5">
                             {u.creados.toLocaleString()}
                           </div>
                         </button>
@@ -2108,10 +2108,10 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                             handleOpenOperatorDetail(u.usuario, 'ELIMINADO');
                           }}
                           title="Filtrar solo Artículos Eliminados"
-                          className="p-1.5 rounded-lg bg-[#12161f] border border-red-500/20 hover:border-red-400 hover:bg-red-500/15 transition-colors cursor-pointer"
+                          className="p-2 rounded-lg bg-[#12161f] border border-red-500/20 hover:border-red-400 hover:bg-red-500/15 transition-colors cursor-pointer"
                         >
-                          <div className="text-[8.5px] text-gray-400 font-bold truncate">Eliminados</div>
-                          <div className="text-xs font-black text-red-400">
+                          <div className="text-[10px] text-gray-400 font-bold">Eliminados</div>
+                          <div className="text-sm font-black text-red-400 mt-0.5">
                             {u.eliminados.toLocaleString()}
                           </div>
                         </button>
@@ -2123,11 +2123,26 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                             handleOpenOperatorDetail(u.usuario, 'RESTAURADO');
                           }}
                           title="Filtrar solo Artículos Restaurados"
-                          className="p-1.5 rounded-lg bg-[#12161f] border border-teal-500/20 hover:border-teal-400 hover:bg-teal-500/15 transition-colors cursor-pointer"
+                          className="p-2 rounded-lg bg-[#12161f] border border-teal-500/20 hover:border-teal-400 hover:bg-teal-500/15 transition-colors cursor-pointer"
                         >
-                          <div className="text-[8.5px] text-gray-400 font-bold truncate">Restaur.</div>
-                          <div className="text-xs font-black text-teal-300">
+                          <div className="text-[10px] text-gray-400 font-bold">Restaurados</div>
+                          <div className="text-sm font-black text-teal-300 mt-0.5">
                             {u.restaurados.toLocaleString()}
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenOperatorDetail(u.usuario, 'SLACK');
+                          }}
+                          title="Filtrar solo Alertas enviadas a Slack"
+                          className="p-2 rounded-lg bg-[#12161f] border border-purple-500/20 hover:border-purple-400 hover:bg-purple-500/15 transition-colors cursor-pointer"
+                        >
+                          <div className="text-[10px] text-gray-400 font-bold">Slack</div>
+                          <div className="text-sm font-black text-purple-300 mt-0.5">
+                            {u.alertasSlack.toLocaleString()}
                           </div>
                         </button>
                       </div>
