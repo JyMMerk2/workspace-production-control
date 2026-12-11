@@ -25,6 +25,7 @@ import {
   Trash2,
   RotateCcw,
   PauseCircle,
+  Clock,
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
 import { PaseActiveSession } from './PaseInventarioView';
@@ -78,7 +79,7 @@ const APPS_SCRIPT_URL =
 const CSV_URL =
   'https://docs.google.com/spreadsheets/d/1g5SoP8q1u7n05v0tABvwf2e6UPClSMM8b2ah_1-9A3M/export?format=csv&gid=1178501683';
 const MASTER_PIN = '030621';
-const UNDEFINED_OPERATOR_NAME = 'USUARIO NO DEFINIDO';
+const LEAD_ADMIN_USER_ID = 'JMERCADO';
 const ACTIVITY_LOG_CACHE_KEY = 'nave6_season_activity_v1';
 const DIGITADO_META_CACHE_KEY = 'nave6_digitado_meta_v1';
 const KNOWN_OPERATORS_CACHE_KEY = 'nave6_known_operators_v1';
@@ -94,10 +95,56 @@ const INACTIVITY_THRESHOLD_MS = 10 * 60 * 1000;
 // Inicio oficial de la temporada de inventario: 13 de noviembre de 2026
 const SEASON_START_TIMESTAMP = new Date('2026-11-13T00:00:00').getTime();
 
+const FULL_NAME_BY_USER_ID: Record<string, string> = {
+  JMERCADO: 'JUAN MERCADO',
+  MCAPELLAN: 'MAYELIN CAPELLAN',
+  NMARTINEZ: 'NICOLE MARTINEZ',
+  JHILARIO: 'JAVIER HILARIO',
+  JMAYOR: 'JOSUE MAYOR',
+  JCONSTANZA: 'JCONSTANZA',
+  CROSA: 'CROSA',
+  NMERCADO: 'NATHAN MERCADO',
+};
+
+// Normaliza el usuario al estándar: Primera letra del nombre + Apellido (ej. JMERCADO, NMARTINEZ, MCAPELLAN)
 function normalizeOperatorName(raw: string): string {
   const clean = (raw || 'OPERADOR').trim().toUpperCase().replace(/\s+/g, ' ');
-  if (clean === 'MAYELIN CAPELLAN' || clean === 'MCAPELLAN') return 'MCAPELLAN';
+  if (clean === 'MAYELIN CAPELLAN' || clean === 'M CAPELLAN' || clean === 'MCAPELLAN') {
+    return 'MCAPELLAN';
+  }
+  if (clean === 'NICOLE MARTINEZ' || clean === 'N MARTINEZ' || clean === 'NMARTINEZ') {
+    return 'NMARTINEZ';
+  }
+  if (
+    clean === 'USUARIO NO DEFINIDO' ||
+    clean === 'JUAN MERCADO' ||
+    clean === 'J MERCADO' ||
+    clean === 'JMERCADO'
+  ) {
+    return LEAD_ADMIN_USER_ID;
+  }
+  if (clean === 'JAVIER HILARIO' || clean === 'J HILARIO' || clean === 'JHILARIO') {
+    return 'JHILARIO';
+  }
+  if (clean === 'JOSUE MAYOR' || clean === 'J MAYOR' || clean === 'JMAYOR') {
+    return 'JMAYOR';
+  }
+  if (clean === 'NATHAN MERCADO' || clean === 'N MERCADO' || clean === 'NMERCADO') {
+    return 'NMERCADO';
+  }
+
+  // Si viene como "NOMBRE APELLIDO", convertir automáticamente a PrimeraLetra + Apellido
+  const parts = clean.split(' ').filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0].charAt(0)}${parts[parts.length - 1]}`;
+  }
   return clean;
+}
+
+// Devuelve el Nombre y Apellido para mostrar en pantalla junto al usuario
+function getOperatorFullName(userId: string): string {
+  const norm = normalizeOperatorName(userId);
+  return FULL_NAME_BY_USER_ID[norm] || norm;
 }
 
 function formatElapsedCompact(elapsedMs: number): string {
@@ -204,7 +251,9 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       const saved = localStorage.getItem(KNOWN_OPERATORS_CACHE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          return Array.from(new Set(parsed.map(normalizeOperatorName).filter(Boolean)));
+        }
       }
     } catch {}
     return [];
@@ -215,7 +264,9 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       const saved = localStorage.getItem(HIDDEN_OPERATORS_CACHE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed.map(normalizeOperatorName);
+        if (Array.isArray(parsed)) {
+          return Array.from(new Set(parsed.map(normalizeOperatorName).filter(Boolean)));
+        }
       }
     } catch {}
     return [];
@@ -279,7 +330,6 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
   const lastPaseSignatureRef = useRef<string>('');
   const lastEventsSignatureRef = useRef<string>('');
 
-  // Actualiza el reloj cada 15s para recalcular automáticamente si un operador pasó a "En pausa"
   useEffect(() => {
     const t = setInterval(() => setClockNow(Date.now()), 15000);
     return () => clearInterval(t);
@@ -319,7 +369,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             message: JSON.stringify(uniqueSorted),
             active: true,
             priority: 'AVISO',
-            updated_by: authenticatedUser || 'ADMIN',
+            updated_by: authenticatedUser || LEAD_ADMIN_USER_ID,
             updated_at: new Date().toISOString(),
           });
         }
@@ -391,7 +441,8 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
 
     try {
       const now = Date.now();
-      const discoveredOperators = new Set<string>(knownOperators);
+      const discoveredOperators = new Set<string>(knownOperators.map(normalizeOperatorName));
+      discoveredOperators.add(LEAD_ADMIN_USER_ID);
       if (authenticatedUser) {
         discoveredOperators.add(normalizeOperatorName(authenticatedUser));
       }
@@ -549,7 +600,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             if (parsedDig && typeof parsedDig === 'object') {
               Object.entries(parsedDig).forEach(([key, meta]: [string, any]) => {
                 if (!meta || (meta.timestamp || 0) < SEASON_START_TIMESTAMP) return;
-                const opNorm = normalizeOperatorName(meta.usuario || 'OPERADOR');
+                const opNorm = normalizeOperatorName(meta.usuario || LEAD_ADMIN_USER_ID);
                 discoveredOperators.add(opNorm);
 
                 const synId = `dig_${key}_${meta.timestamp}`;
@@ -584,8 +635,9 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         } catch {}
       }
 
-      if (discoveredOperators.size > knownOperators.length) {
-        persistKnownOperators(Array.from(discoveredOperators));
+      const uniqueDiscovered = Array.from(discoveredOperators);
+      if (uniqueDiscovered.length !== knownOperators.length) {
+        persistKnownOperators(uniqueDiscovered);
       }
     } finally {
       isFastSyncingRef.current = false;
@@ -696,7 +748,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
           setLotesActivos(msg.data.lotes);
         }
         if (msg?.data?.type === 'HIDDEN_OPERATORS_UPDATED' && Array.isArray(msg.data.hidden)) {
-          setHiddenOperators(msg.data.hidden);
+          setHiddenOperators(msg.data.hidden.map(normalizeOperatorName));
         }
         if (msg?.data?.type === 'PASE_PRESENCE_UPDATED' && Array.isArray(msg.data.sessions)) {
           const sorted = [...msg.data.sessions].sort((a: PaseActiveSession, b: PaseActiveSession) =>
@@ -736,7 +788,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     };
   }, [syncRealtimeActivityAndLotes, syncSheetSummaryStats]);
 
-  // Último timestamp real de actividad por cada operador (para detectar si sigue trabajando o lo dejó en pausa)
+  // Último timestamp real de actividad por cada operador
   const lastGlobalActionByOperator = useMemo(() => {
     const map = new Map<string, { timestamp: number; fecha: string }>();
     for (const ev of events) {
@@ -751,15 +803,14 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     return map;
   }, [events]);
 
-  // Clasifica operadores con sesión/lote abierto en:
-  // - activeLiveOperators: actividad real dentro de los últimos 10 minutos (o sesión recién abierta <= 10 min)
-  // - pausedOperators: tiene lote abierto pero lleva > 10 minutos sin registrar movimientos ("lo dejó a tal hora")
+  // Clasifica operadores con sesión/lote abierto en En Vivo (<= 10 min) o En Pausa (> 10 min)
   const { activeLiveOperators, pausedOperators } = useMemo(() => {
     const now = clockNow;
     const map = new Map<
       string,
       {
         usuario: string;
+        fullName: string;
         lotes: string[];
         paseDetalle?: string;
         horaInicio: string;
@@ -774,6 +825,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       if (!map.has(op)) {
         map.set(op, {
           usuario: op,
+          fullName: getOperatorFullName(op),
           lotes: [],
           horaInicio: l.hora || '',
           sessionTimestamp: Number(l.timestamp) || 0,
@@ -797,6 +849,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       if (!map.has(op)) {
         map.set(op, {
           usuario: op,
+          fullName: getOperatorFullName(op),
           lotes: [],
           horaInicio: s.hora || '',
           sessionTimestamp: Number(s.timestamp) || 0,
@@ -819,6 +872,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         if (!map.has(op)) {
           map.set(op, {
             usuario: op,
+            fullName: getOperatorFullName(op),
             lotes: [],
             paseDetalle:
               ev.ubicacion && ev.ubicacion !== '-'
@@ -841,6 +895,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
 
     const liveList: {
       usuario: string;
+      fullName: string;
       lotes: string[];
       paseDetalle?: string;
       hora: string;
@@ -848,6 +903,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
 
     const pausedList: {
       usuario: string;
+      fullName: string;
       lotes: string[];
       leftAtTime: string;
       elapsedLabel: string;
@@ -858,13 +914,13 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       const lastActionTs = lastAction?.timestamp || 0;
       const effectiveLatestTs = Math.max(lastActionTs, entry.paseDetalle ? now : 0);
 
-      // Si tiene actividad reciente (<= 10 min) o acaba de abrir el lote hace <= 10 min, sigue EN VIVO
       const hasRecentAction = effectiveLatestTs > 0 && now - effectiveLatestTs <= INACTIVITY_THRESHOLD_MS;
       const justOpenedLote = entry.sessionTimestamp > 0 && now - entry.sessionTimestamp <= INACTIVITY_THRESHOLD_MS;
 
       if (hasRecentAction || justOpenedLote) {
         liveList.push({
           usuario: entry.usuario,
+          fullName: entry.fullName,
           lotes: entry.lotes,
           paseDetalle: entry.paseDetalle,
           hora: formatTimeShort(lastActionTs, entry.horaInicio),
@@ -873,6 +929,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         const refTs = lastActionTs || entry.sessionTimestamp;
         pausedList.push({
           usuario: entry.usuario,
+          fullName: entry.fullName,
           lotes: entry.lotes,
           leftAtTime: formatTimeShort(refTs, entry.horaInicio),
           elapsedLabel: refTs > 0 ? formatElapsedCompact(now - refTs) : '',
@@ -880,8 +937,8 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       }
     });
 
-    liveList.sort((a, b) => a.usuario.localeCompare(b.usuario));
-    pausedList.sort((a, b) => a.usuario.localeCompare(b.usuario));
+    liveList.sort((a, b) => a.fullName.localeCompare(b.fullName));
+    pausedList.sort((a, b) => a.fullName.localeCompare(b.fullName));
 
     return { activeLiveOperators: liveList, pausedOperators: pausedList };
   }, [lotesActivos, paseSessions, events, hiddenOperatorsSet, lastGlobalActionByOperator, clockNow]);
@@ -903,7 +960,8 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     });
   }, [events, dateRangeFilter]);
 
-  const undefinedOperatorSummary = useMemo(() => {
+  // Registros iniciales / directos en Google Sheet pertenecientes a JMERCADO (JUAN MERCADO)
+  const leadAdminDirectSheetAdjustments = useMemo(() => {
     let trackedValidados = 0;
     let trackedCerrados = 0;
     let trackedDigitados = 0;
@@ -919,26 +977,18 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     const diffValidados = Math.max(0, sheetStats.validados - trackedValidados);
     const diffCerrados = Math.max(0, sheetStats.cerrados - trackedCerrados);
     const diffDigitados = Math.max(0, sheetStats.digitados - trackedDigitados);
-    const totalSinUsuario = diffValidados + diffCerrados + diffDigitados;
-    const skusEstimadosSinUsuario = Math.max(
+    const totalDirectSheet = diffValidados + diffCerrados + diffDigitados;
+    const skusDirectSheet = Math.max(
       0,
       Math.max(sheetStats.validados, sheetStats.digitados) - trackedSkus.size
     );
 
     return {
-      usuario: UNDEFINED_OPERATOR_NAME,
-      totalAcciones: totalSinUsuario,
+      totalAcciones: totalDirectSheet,
       validados: diffValidados,
       cerrados: diffCerrados,
       digitados: diffDigitados,
-      ediciones: 0,
-      alertasSlack: 0,
-      unidadesProcesadas: 0,
-      codigosUnicosCount: skusEstimadosSinUsuario,
-      ultimaActividad: 'Carga inicial / Edición directa en Google Sheet',
-      estaActivoAhora: false,
-      pausedInfo: undefined as { lotes: string[]; leftAtTime: string; elapsedLabel: string } | undefined,
-      isUndefinedBucket: true,
+      codigosUnicosCount: skusDirectSheet,
     };
   }, [events, sheetStats]);
 
@@ -969,13 +1019,13 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
 
     if (
       dateRangeFilter === 'SEASON' &&
-      !hiddenOperatorsSet.has(UNDEFINED_OPERATOR_NAME) &&
-      undefinedOperatorSummary.totalAcciones > 0
+      !hiddenOperatorsSet.has(LEAD_ADMIN_USER_ID) &&
+      leadAdminDirectSheetAdjustments.totalAcciones > 0
     ) {
-      totalAcciones += undefinedOperatorSummary.totalAcciones;
-      digitados += undefinedOperatorSummary.digitados;
-      cerrados += undefinedOperatorSummary.cerrados;
-      validados += undefinedOperatorSummary.validados;
+      totalAcciones += leadAdminDirectSheetAdjustments.totalAcciones;
+      digitados += leadAdminDirectSheetAdjustments.digitados;
+      cerrados += leadAdminDirectSheetAdjustments.cerrados;
+      validados += leadAdminDirectSheetAdjustments.validados;
     }
 
     const label =
@@ -991,8 +1041,8 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       label,
       totalAcciones,
       skusUnicos:
-        dateRangeFilter === 'SEASON' && !hiddenOperatorsSet.has(UNDEFINED_OPERATOR_NAME)
-          ? skusUnicos.size + undefinedOperatorSummary.codigosUnicosCount
+        dateRangeFilter === 'SEASON' && !hiddenOperatorsSet.has(LEAD_ADMIN_USER_ID)
+          ? skusUnicos.size + leadAdminDirectSheetAdjustments.codigosUnicosCount
           : skusUnicos.size,
       digitados,
       cerrados,
@@ -1001,13 +1051,14 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       alertasSlack,
       unidadesMovidas,
     };
-  }, [eventsByDateRange, hiddenOperatorsSet, dateRangeFilter, undefinedOperatorSummary]);
+  }, [eventsByDateRange, hiddenOperatorsSet, dateRangeFilter, leadAdminDirectSheetAdjustments]);
 
   const allOperatorSummaries = useMemo(() => {
     const map = new Map<
       string,
       {
         usuario: string;
+        fullName: string;
         totalAcciones: number;
         validados: number;
         cerrados: number;
@@ -1020,7 +1071,6 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         ultimoTimestamp: number;
         estaActivoAhora: boolean;
         pausedInfo?: { lotes: string[]; leftAtTime: string; elapsedLabel: string };
-        isUndefinedBucket?: boolean;
       }
     >();
 
@@ -1035,6 +1085,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         const globalLast = lastGlobalActionByOperator.get(user);
         map.set(user, {
           usuario: user,
+          fullName: getOperatorFullName(user),
           totalAcciones: 0,
           validados: 0,
           cerrados: 0,
@@ -1052,6 +1103,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       return map.get(user)!;
     };
 
+    ensureUser(LEAD_ADMIN_USER_ID);
     for (const op of knownOperators) ensureUser(op);
     for (const op of activeSet) ensureUser(op);
     for (const p of pausedOperators) ensureUser(p.usuario);
@@ -1076,31 +1128,28 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       }
     }
 
-    const list = Array.from(map.values()).sort((a, b) => {
-      if (b.totalAcciones !== a.totalAcciones) return b.totalAcciones - a.totalAcciones;
-      return a.usuario.localeCompare(b.usuario);
-    });
-
-    if (
-      undefinedOperatorSummary.totalAcciones > 0 &&
-      (dateRangeFilter === 'SEASON' || isConfigModalOpen)
-    ) {
-      list.push({
-        ...undefinedOperatorSummary,
-        ultimoTimestamp: 0,
-      });
+    // Sumar carga inicial / edición directa en Sheet a JMERCADO (JUAN MERCADO) en Temporada
+    if (dateRangeFilter === 'SEASON' && leadAdminDirectSheetAdjustments.totalAcciones > 0) {
+      const adminStat = ensureUser(LEAD_ADMIN_USER_ID);
+      adminStat.totalAcciones += leadAdminDirectSheetAdjustments.totalAcciones;
+      adminStat.validados += leadAdminDirectSheetAdjustments.validados;
+      adminStat.cerrados += leadAdminDirectSheetAdjustments.cerrados;
+      adminStat.digitados += leadAdminDirectSheetAdjustments.digitados;
+      adminStat.codigosUnicosCount += leadAdminDirectSheetAdjustments.codigosUnicosCount;
     }
 
-    return list;
+    return Array.from(map.values()).sort((a, b) => {
+      if (b.totalAcciones !== a.totalAcciones) return b.totalAcciones - a.totalAcciones;
+      return a.fullName.localeCompare(b.fullName);
+    });
   }, [
     knownOperators,
     activeLiveOperators,
     pausedOperators,
     lastGlobalActionByOperator,
     eventsByDateRange,
-    undefinedOperatorSummary,
+    leadAdminDirectSheetAdjustments,
     dateRangeFilter,
-    isConfigModalOpen,
   ]);
 
   const permanentUserSummaries = useMemo(
@@ -1108,7 +1157,42 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     [allOperatorSummaries, hiddenOperatorsSet]
   );
 
-  // Datos para las gráficas semanales (solo se computan al abrir la pestaña 2)
+  // Datos para gráficas en vivo de la Pestaña 1 (Ritmo por Hora del período + Ranking)
+  const liveChartsData = useMemo(() => {
+    if (activeTab !== 'LIVE_RENDIMIENTO') {
+      return { hours: [], maxHourActions: 1, maxUserActions: 1, maxUserUnits: 1 };
+    }
+
+    const hourSlots = [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
+    const hourMap = new Map<number, { acciones: number; unidades: number }>();
+    hourSlots.forEach((h) => hourMap.set(h, { acciones: 0, unidades: 0 }));
+
+    for (const ev of eventsByDateRange) {
+      const op = normalizeOperatorName(ev.usuario);
+      if (hiddenOperatorsSet.has(op)) continue;
+      const d = new Date(ev.timestamp || 0);
+      const hr = d.getHours();
+      if (hourMap.has(hr)) {
+        const slot = hourMap.get(hr)!;
+        slot.acciones++;
+        slot.unidades += Number(ev.cantidad) || 0;
+      }
+    }
+
+    const hours = hourSlots.map((h) => {
+      const slot = hourMap.get(h)!;
+      const label = h === 12 ? '12p' : h > 12 ? `${h - 12}p` : `${h}a`;
+      return { hour: h, label, acciones: slot.acciones, unidades: slot.unidades };
+    });
+
+    const maxHourActions = Math.max(1, ...hours.map((x) => x.acciones));
+    const maxUserActions = Math.max(1, ...permanentUserSummaries.map((u) => u.totalAcciones));
+    const maxUserUnits = Math.max(1, ...permanentUserSummaries.map((u) => u.unidadesProcesadas));
+
+    return { hours, maxHourActions, maxUserActions, maxUserUnits };
+  }, [activeTab, eventsByDateRange, hiddenOperatorsSet, permanentUserSummaries]);
+
+  // Datos para las gráficas semanales de la Pestaña 2
   const weeklyChartsData = useMemo(() => {
     if (activeTab !== 'RESUMEN_GRAFICAS') {
       return { days: [], maxDayActions: 1, maxUserActions: 1, maxUserUnits: 1 };
@@ -1138,10 +1222,9 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       return { name, acciones, unidades };
     });
 
-    const activeOps = permanentUserSummaries.filter((u) => !u.isUndefinedBucket);
     const maxDayActions = Math.max(1, ...days.map((d) => d.acciones));
-    const maxUserActions = Math.max(1, ...activeOps.map((u) => u.totalAcciones));
-    const maxUserUnits = Math.max(1, ...activeOps.map((u) => u.unidadesProcesadas));
+    const maxUserActions = Math.max(1, ...permanentUserSummaries.map((u) => u.totalAcciones));
+    const maxUserUnits = Math.max(1, ...permanentUserSummaries.map((u) => u.unidadesProcesadas));
 
     return { days, maxDayActions, maxUserActions, maxUserUnits };
   }, [activeTab, events, hiddenOperatorsSet, permanentUserSummaries]);
@@ -1155,11 +1238,13 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       if (selectedUserFilter !== 'ALL' && opNorm !== selectedUserFilter) return false;
       if (actionFilter !== 'ALL' && ev.accion !== actionFilter) return false;
       if (q) {
+        const fullName = getOperatorFullName(opNorm).toLowerCase();
         return (
           ev.codigo.toLowerCase().includes(q) ||
           ev.item.toLowerCase().includes(q) ||
           ev.ubicacion.toLowerCase().includes(q) ||
-          ev.usuario.toLowerCase().includes(q)
+          opNorm.toLowerCase().includes(q) ||
+          fullName.includes(q)
         );
       }
       return true;
@@ -1248,7 +1333,9 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             </h1>
             <p className="text-xs text-gray-400">
               Medición permanente de efectividad por operador y detección automática de pausa por inactividad (&gt;10 min)
-              {authenticatedUser ? ` • Sesión: ${authenticatedUser}` : ''}
+              {authenticatedUser
+                ? ` • Sesión: ${getOperatorFullName(authenticatedUser)} (${normalizeOperatorName(authenticatedUser)})`
+                : ''}
             </p>
           </div>
         </div>
@@ -1393,7 +1480,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       </div>
 
       {/* ===================================================================== */}
-      {/* PESTAÑA 1: OPERADORES ACTIVOS EN VIVO / EN PAUSA Y RENDIMIENTO         */}
+      {/* PESTAÑA 1: OPERADORES ACTIVOS EN VIVO / EN PAUSA, GRÁFICAS Y TARJETAS */}
       {/* ===================================================================== */}
       {activeTab === 'LIVE_RENDIMIENTO' && (
         <div className="space-y-4">
@@ -1429,14 +1516,15 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                         setActiveTab('DETALLE_ARTICULOS');
                       }}
                       title="Clic para ver los artículos procesados por este operador"
-                      className={`inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl border text-xs transition-colors cursor-pointer ${
+                      className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs transition-colors cursor-pointer ${
                         isSelected
                           ? 'bg-[#00f2fe]/20 border-[#00f2fe] text-white'
                           : 'bg-[#0d1017] border-emerald-500/35 hover:border-emerald-400 text-gray-200'
                       }`}
                     >
                       <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                      <span className="font-black text-white">{op.usuario}</span>
+                      <span className="font-black text-white">{op.fullName}</span>
+                      <span className="text-[10px] font-mono text-gray-400">({op.usuario})</span>
                       {op.lotes.length > 0 && (
                         <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/30 text-[10px] font-mono font-bold text-emerald-300">
                           Lote: {op.lotes.join(', ')}
@@ -1466,7 +1554,8 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                     className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/15 text-xs text-amber-200 transition-colors cursor-pointer"
                   >
                     <PauseCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    <span className="font-black text-white">{p.usuario}</span>
+                    <span className="font-black text-white">{p.fullName}</span>
+                    <span className="text-[10px] font-mono text-gray-400">({p.usuario})</span>
                     <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-[10px] font-mono font-bold text-amber-300">
                       Lote: {p.lotes.join(', ')}
                     </span>
@@ -1561,6 +1650,112 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             </div>
           </div>
 
+          {/* Gráficas en Vivo del Período Activo (Ritmo por Hora + Ranking en Vivo) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div className="lg:col-span-5 bg-[#12161f] border border-white/10 rounded-2xl p-4 shadow-lg space-y-4">
+              <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-[#00f2fe]" />
+                  <h3 className="text-xs font-black uppercase text-white tracking-wider">
+                    Ritmo por Hora • {periodSummary.label} (7 AM – 6 PM)
+                  </h3>
+                </div>
+                <span className="text-[10px] font-mono text-gray-400">Acciones / Piezas</span>
+              </div>
+
+              <div className="grid grid-cols-12 gap-1 items-end h-52 pt-4 px-2 bg-[#0d1017] rounded-xl border border-white/5">
+                {liveChartsData.hours.map((h) => {
+                  const pct = Math.max(
+                    6,
+                    Math.round((h.acciones / liveChartsData.maxHourActions) * 100)
+                  );
+                  return (
+                    <div
+                      key={h.hour}
+                      className="flex flex-col items-center gap-1 h-full justify-end pb-2"
+                    >
+                      <span className="text-[9px] font-mono font-black text-[#00f2fe]">
+                        {h.acciones > 0 ? h.acciones : ''}
+                      </span>
+                      <div className="w-full max-w-[18px] h-32 bg-white/5 rounded-md flex items-end overflow-hidden p-0.5">
+                        <div
+                          style={{ height: `${pct}%` }}
+                          className="w-full rounded-sm bg-gradient-to-t from-[#00f2fe] to-emerald-400 transition-all duration-500"
+                        />
+                      </div>
+                      <span className="text-[9px] font-black text-gray-300 uppercase">
+                        {h.label}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="lg:col-span-7 bg-[#12161f] border border-white/10 rounded-2xl p-4 shadow-lg space-y-4">
+              <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+                <div className="flex items-center gap-2">
+                  <BarChart3 className="w-4 h-4 text-amber-400" />
+                  <h3 className="text-xs font-black uppercase text-white tracking-wider">
+                    Ranking en Vivo por Operador • {periodSummary.label}
+                  </h3>
+                </div>
+                <span className="text-[10px] font-mono text-gray-400">
+                  Acciones Totales vs Unidades Movidas
+                </span>
+              </div>
+
+              <div className="space-y-3 bg-[#0d1017] p-3.5 rounded-xl border border-white/5">
+                {permanentUserSummaries.map((u, idx) => {
+                  const actionPct = Math.max(
+                    4,
+                    Math.round((u.totalAcciones / liveChartsData.maxUserActions) * 100)
+                  );
+                  const unitPct = Math.max(
+                    4,
+                    Math.round((u.unidadesProcesadas / liveChartsData.maxUserUnits) * 100)
+                  );
+                  return (
+                    <div key={u.usuario} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-[10px] font-black text-amber-400">
+                            #{idx + 1}
+                          </span>
+                          <span className="font-black text-white uppercase">{u.fullName}</span>
+                          <span className="text-[10px] font-mono text-gray-400">({u.usuario})</span>
+                        </div>
+                        <div className="flex items-center gap-3 font-mono text-[11px]">
+                          <span className="text-[#00f2fe] font-bold">
+                            {u.totalAcciones.toLocaleString()} acc.
+                          </span>
+                          <span className="text-emerald-300 font-bold">
+                            {u.unidadesProcesadas.toLocaleString()} pcs
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="w-full h-2 bg-white/5 rounded-full overflow-hidden">
+                          <div
+                            style={{ width: `${actionPct}%` }}
+                            className="h-full bg-[#00f2fe] rounded-full transition-all duration-500"
+                          />
+                        </div>
+                        <div className="w-full h-1.5 bg-white/5 rounded-full overflow-hidden">
+                          <div
+                            style={{ width: `${unitPct}%` }}
+                            className="h-full bg-emerald-400 rounded-full transition-all duration-500"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
           {/* Tarjetas de Rendimiento por Operador */}
           <div className="bg-[#12161f] border border-white/10 rounded-2xl p-4 shadow-lg space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1570,13 +1765,13 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                   Rendimiento por Operador • {periodSummary.label}
                 </h2>
               </div>
-              {dateRangeFilter !== 'SEASON' && undefinedOperatorSummary.totalAcciones > 0 && (
+              {dateRangeFilter !== 'SEASON' && leadAdminDirectSheetAdjustments.totalAcciones > 0 && (
                 <button
                   type="button"
                   onClick={() => setDateRangeFilter('SEASON')}
                   className="text-[11px] font-bold text-amber-300 hover:underline cursor-pointer"
                 >
-                  Ver cuadrando al 100% con Usuario No Definido (Temporada)
+                  Ver acumulado completo de Temporada (incluye carga inicial de JUAN MERCADO)
                 </button>
               )}
             </div>
@@ -1584,38 +1779,25 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             {permanentUserSummaries.length > 0 ? (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                 {permanentUserSummaries.map((u, idx) => {
-                  const isUndefined = Boolean(u.isUndefinedBucket);
                   const isPaused = Boolean(!u.estaActivoAhora && u.pausedInfo);
 
                   return (
                     <div
                       key={u.usuario}
                       onClick={() => {
-                        if (!isUndefined) {
-                          setSelectedUserFilter(u.usuario);
-                          setActiveTab('DETALLE_ARTICULOS');
-                        }
+                        setSelectedUserFilter(u.usuario);
+                        setActiveTab('DETALLE_ARTICULOS');
                       }}
-                      className={`p-4 rounded-2xl border transition-colors space-y-3 ${
-                        isUndefined
-                          ? 'bg-[#0d1017]/85 border-amber-500/35 border-dashed cursor-default'
-                          : isPaused
-                          ? 'bg-[#0d1017] border-amber-500/40 hover:border-amber-400 cursor-pointer'
-                          : 'bg-[#0d1017] border-white/10 hover:border-[#00f2fe]/60 cursor-pointer'
+                      className={`p-4 rounded-2xl border transition-colors space-y-3 cursor-pointer ${
+                        isPaused
+                          ? 'bg-[#0d1017] border-amber-500/40 hover:border-amber-400'
+                          : 'bg-[#0d1017] border-white/10 hover:border-[#00f2fe]/60'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
-                          <span
-                            className={`w-6 h-6 rounded-full border font-black text-xs flex items-center justify-center ${
-                              isUndefined
-                                ? 'bg-slate-700/40 border-slate-500/50 text-slate-300'
-                                : 'bg-amber-500/20 border-amber-400/40 text-amber-300'
-                            }`}
-                          >
-                            {isUndefined ? (
-                              '?'
-                            ) : idx === 0 && u.totalAcciones > 0 ? (
+                          <span className="w-6 h-6 rounded-full border font-black text-xs flex items-center justify-center bg-amber-500/20 border-amber-400/40 text-amber-300">
+                            {idx === 0 && u.totalAcciones > 0 ? (
                               <Award className="w-3.5 h-3.5" />
                             ) : (
                               idx + 1
@@ -1623,14 +1805,11 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                           </span>
                           <div>
                             <div className="text-xs font-black text-white uppercase flex flex-wrap items-center gap-1.5">
-                              <span className={isUndefined ? 'text-amber-300' : 'text-white'}>
-                                {u.usuario}
+                              <span>{u.fullName}</span>
+                              <span className="text-[10px] font-mono text-gray-400">
+                                ({u.usuario})
                               </span>
-                              {isUndefined ? (
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-[9px] font-mono text-amber-300">
-                                  SHEET / SIN SESIÓN
-                                </span>
-                              ) : u.estaActivoAhora ? (
+                              {u.estaActivoAhora ? (
                                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/40 text-[9px] font-mono text-emerald-300">
                                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                                   EN VIVO
@@ -1647,9 +1826,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                               )}
                             </div>
                             <div className="text-[10px] text-gray-400">
-                              {isUndefined
-                                ? u.ultimaActividad
-                                : isPaused && u.pausedInfo
+                              {isPaused && u.pausedInfo
                                 ? `Lo dejó a las ${u.pausedInfo.leftAtTime || '—'} (${u.pausedInfo.elapsedLabel})`
                                 : `Última actividad: ${u.ultimaActividad}`}
                             </div>
@@ -1657,11 +1834,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                         </div>
 
                         <div className="text-right">
-                          <div
-                            className={`text-base font-black ${
-                              isUndefined ? 'text-amber-300' : 'text-[#00f2fe]'
-                            }`}
-                          >
+                          <div className="text-base font-black text-[#00f2fe]">
                             {u.totalAcciones.toLocaleString()}
                           </div>
                           <div className="text-[9px] uppercase font-bold text-gray-400">
@@ -1699,24 +1872,16 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
 
                       <div className="flex items-center justify-between text-[11px] text-gray-400 pt-1">
                         <span>
-                          {isUndefined ? 'SKUs sin operador:' : 'SKUs distintos:'}{' '}
+                          SKUs distintos:{' '}
                           <strong className="text-white">
                             {u.codigosUnicosCount.toLocaleString()}
                           </strong>
                         </span>
                         <span>
-                          {isUndefined ? (
-                            <span className="text-amber-300/80 font-mono text-[10px]">
-                              Ajuste cuadre 100%
-                            </span>
-                          ) : (
-                            <>
-                              Unidades movidas:{' '}
-                              <strong className="text-emerald-300">
-                                {u.unidadesProcesadas.toLocaleString()}
-                              </strong>
-                            </>
-                          )}
+                          Unidades movidas:{' '}
+                          <strong className="text-emerald-300">
+                            {u.unidadesProcesadas.toLocaleString()}
+                          </strong>
                         </span>
                       </div>
                     </div>
@@ -1857,53 +2022,52 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
               </div>
 
               <div className="space-y-3 bg-[#0d1017] p-3.5 rounded-xl border border-white/5">
-                {permanentUserSummaries
-                  .filter((u) => !u.isUndefinedBucket)
-                  .map((u, idx) => {
-                    const actionPct = Math.max(
-                      4,
-                      Math.round((u.totalAcciones / weeklyChartsData.maxUserActions) * 100)
-                    );
-                    const unitPct = Math.max(
-                      4,
-                      Math.round((u.unidadesProcesadas / weeklyChartsData.maxUserUnits) * 100)
-                    );
-                    return (
-                      <div key={u.usuario} className="space-y-1">
-                        <div className="flex items-center justify-between text-xs">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono text-[10px] font-black text-amber-400">
-                              #{idx + 1}
-                            </span>
-                            <span className="font-black text-white uppercase">{u.usuario}</span>
-                          </div>
-                          <div className="flex items-center gap-3 font-mono text-[11px]">
-                            <span className="text-[#00f2fe] font-bold">
-                              {u.totalAcciones.toLocaleString()} acc.
-                            </span>
-                            <span className="text-emerald-300 font-bold">
-                              {u.unidadesProcesadas.toLocaleString()} pcs
-                            </span>
-                          </div>
+                {permanentUserSummaries.map((u, idx) => {
+                  const actionPct = Math.max(
+                    4,
+                    Math.round((u.totalAcciones / weeklyChartsData.maxUserActions) * 100)
+                  );
+                  const unitPct = Math.max(
+                    4,
+                    Math.round((u.unidadesProcesadas / weeklyChartsData.maxUserUnits) * 100)
+                  );
+                  return (
+                    <div key={u.usuario} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-[10px] font-black text-amber-400">
+                            #{idx + 1}
+                          </span>
+                          <span className="font-black text-white uppercase">{u.fullName}</span>
+                          <span className="text-[10px] font-mono text-gray-400">({u.usuario})</span>
                         </div>
-
-                        <div className="space-y-1">
-                          <div className="w-full h-2 bg-white/5 rounded-full overflow-hidden">
-                            <div
-                              style={{ width: `${actionPct}%` }}
-                              className="h-full bg-[#00f2fe] rounded-full transition-all duration-500"
-                            />
-                          </div>
-                          <div className="w-full h-1.5 bg-white/5 rounded-full overflow-hidden">
-                            <div
-                              style={{ width: `${unitPct}%` }}
-                              className="h-full bg-emerald-400 rounded-full transition-all duration-500"
-                            />
-                          </div>
+                        <div className="flex items-center gap-3 font-mono text-[11px]">
+                          <span className="text-[#00f2fe] font-bold">
+                            {u.totalAcciones.toLocaleString()} acc.
+                          </span>
+                          <span className="text-emerald-300 font-bold">
+                            {u.unidadesProcesadas.toLocaleString()} pcs
+                          </span>
                         </div>
                       </div>
-                    );
-                  })}
+
+                      <div className="space-y-1">
+                        <div className="w-full h-2 bg-white/5 rounded-full overflow-hidden">
+                          <div
+                            style={{ width: `${actionPct}%` }}
+                            className="h-full bg-[#00f2fe] rounded-full transition-all duration-500"
+                          />
+                        </div>
+                        <div className="w-full h-1.5 bg-white/5 rounded-full overflow-hidden">
+                          <div
+                            style={{ width: `${unitPct}%` }}
+                            className="h-full bg-emerald-400 rounded-full transition-all duration-500"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -1930,13 +2094,11 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                 className="bg-[#0d1017] border border-white/15 text-xs text-white rounded-xl px-3 py-1.5 outline-none font-bold cursor-pointer"
               >
                 <option value="ALL">Todos los Usuarios</option>
-                {permanentUserSummaries
-                  .filter((u) => !u.isUndefinedBucket)
-                  .map((u) => (
-                    <option key={u.usuario} value={u.usuario}>
-                      {u.usuario} ({u.totalAcciones})
-                    </option>
-                  ))}
+                {permanentUserSummaries.map((u) => (
+                  <option key={u.usuario} value={u.usuario}>
+                    {u.fullName} ({u.usuario} • {u.totalAcciones})
+                  </option>
+                ))}
               </select>
 
               <select
@@ -1972,7 +2134,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             <table className="w-full text-left text-xs border-collapse">
               <thead className="sticky top-0 bg-[#0d1017] z-10">
                 <tr className="border-b border-white/10 text-gray-400 font-bold uppercase text-[10px]">
-                  <th className="py-2.5 px-3">Usuario</th>
+                  <th className="py-2.5 px-3">Usuario / Nombre</th>
                   <th className="py-2.5 px-3">Qué Hizo</th>
                   <th className="py-2.5 px-3">Código</th>
                   <th className="py-2.5 px-3">Artículo</th>
@@ -1983,23 +2145,28 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
               </thead>
               <tbody className="divide-y divide-white/5">
                 {paginatedEvents.length > 0 ? (
-                  paginatedEvents.map((ev) => (
-                    <tr key={ev.id} className="hover:bg-white/5">
-                      <td className="py-2 px-3 font-black text-white uppercase">
-                        {normalizeOperatorName(ev.usuario)}
-                      </td>
-                      <td className="py-2 px-3">{getActionBadge(ev.accion)}</td>
-                      <td className="py-2 px-3 font-mono font-bold text-amber-400">{ev.codigo}</td>
-                      <td className="py-2 px-3 text-gray-200 max-w-[260px] truncate">{ev.item}</td>
-                      <td className="py-2 px-3 font-mono text-gray-300">{ev.ubicacion || '-'}</td>
-                      <td className="py-2 px-3 text-right font-mono font-bold text-[#00f2fe]">
-                        {(Number(ev.cantidad) || 0).toLocaleString()}
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono text-[11px] text-gray-400">
-                        {ev.fecha}
-                      </td>
-                    </tr>
-                  ))
+                  paginatedEvents.map((ev) => {
+                    const userId = normalizeOperatorName(ev.usuario);
+                    const fullName = getOperatorFullName(userId);
+                    return (
+                      <tr key={ev.id} className="hover:bg-white/5">
+                        <td className="py-2 px-3 uppercase">
+                          <div className="font-black text-white">{fullName}</div>
+                          <div className="text-[10px] font-mono text-gray-400">{userId}</div>
+                        </td>
+                        <td className="py-2 px-3">{getActionBadge(ev.accion)}</td>
+                        <td className="py-2 px-3 font-mono font-bold text-amber-400">{ev.codigo}</td>
+                        <td className="py-2 px-3 text-gray-200 max-w-[260px] truncate">{ev.item}</td>
+                        <td className="py-2 px-3 font-mono text-gray-300">{ev.ubicacion || '-'}</td>
+                        <td className="py-2 px-3 text-right font-mono font-bold text-[#00f2fe]">
+                          {(Number(ev.cantidad) || 0).toLocaleString()}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono text-[11px] text-gray-400">
+                          {ev.fecha}
+                        </td>
+                      </tr>
+                    );
+                  })
                 ) : (
                   <tr>
                     <td colSpan={7} className="py-10 text-center text-gray-500 text-xs">
@@ -2161,7 +2328,8 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                     >
                       <div className="space-y-0.5">
                         <div className="font-black text-white uppercase flex items-center gap-2">
-                          <span>{op.usuario}</span>
+                          <span>{op.fullName}</span>
+                          <span className="text-[10px] font-mono text-gray-400">({op.usuario})</span>
                           {isHidden ? (
                             <span className="px-2 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-[9px] font-mono text-rose-300">
                               RETIRADO
