@@ -141,6 +141,27 @@ export const MasterDbView: React.FC = () => {
     return () => clearTimeout(timer);
   }, [activeSheet, searchTerm, fetchSheetRows]);
 
+  // Refrescar automáticamente si se subió un CSV desde el botón discreto del Header
+  useEffect(() => {
+    const handleGlobalMasterDbUpdated = (e: Event) => {
+      const customEvent = e as CustomEvent<{ uploadedSheet?: string; message?: string }>;
+      const uploadedSheet = customEvent.detail?.uploadedSheet || activeSheet;
+      if (customEvent.detail?.message) {
+        setNotification({ type: 'success', text: customEvent.detail.message });
+      }
+      setRows([]);
+      setTotalRows(0);
+      setActiveSheet(uploadedSheet);
+      fetchSheetsList(uploadedSheet);
+      fetchSheetRows(uploadedSheet, searchTerm);
+    };
+
+    window.addEventListener('boombah_master_db_updated', handleGlobalMasterDbUpdated);
+    return () => {
+      window.removeEventListener('boombah_master_db_updated', handleGlobalMasterDbUpdated);
+    };
+  }, [activeSheet, searchTerm, fetchSheetsList, fetchSheetRows]);
+
   const handleSelectSheetTab = (sheetName: string) => {
     if (sheetName === activeSheet) return;
     setRows([]);
