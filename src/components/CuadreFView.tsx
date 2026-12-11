@@ -748,6 +748,44 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     [persistSupervisorCache]
   );
 
+  // Sincroniza tablas maestras (PO_NS / CAPTURA) y fuerza recarga inmediata del supervisor y la semana
+  const handleSyncAndRefreshSupervisor = useCallback(
+    async (targetLine: LineaCuadreF = selectedLine) => {
+      setLoadingSupervisor(true);
+      try {
+        await loadMasterCatalog(true);
+        try {
+          await callCuadreFGAS({
+            action: 'SYNC_MASTER_TABLES',
+            syncLocalTabs: selectedFileId === '' ? 'true' : 'false',
+          });
+        } catch {}
+        supervisorCacheRef.current = {};
+        try {
+          localStorage.removeItem(`${SUPERVISOR_CACHE_PREFIX_F}${selectedFileId || 'active'}`);
+        } catch {}
+        await Promise.all([
+          loadWeekData(selectedFileId, true),
+          loadSupervisorSheet(targetLine, selectedFileId, false),
+        ]);
+      } finally {
+        setLoadingSupervisor(false);
+      }
+    },
+    [selectedLine, selectedFileId, loadMasterCatalog, loadWeekData, loadSupervisorSheet]
+  );
+
+  // Escuchar cargas globales de CSV hechas desde el botón discreto del Header
+  useEffect(() => {
+    const onGlobalDbUpdated = () => {
+      handleSyncAndRefreshSupervisor(selectedLine);
+    };
+    window.addEventListener('boombah_master_db_updated', onGlobalDbUpdated);
+    return () => {
+      window.removeEventListener('boombah_master_db_updated', onGlobalDbUpdated);
+    };
+  }, [handleSyncAndRefreshSupervisor, selectedLine]);
+
   const loadSummaryTab = useCallback(async (sheetName: string, fileId: string) => {
     setLoadingSummary(true);
     setSummarySearchTerm('');
@@ -3976,7 +4014,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                 onClearAllScreenshots={handleClearAllScreenshots}
                 onOpenPrintModal={() => setIsPrintModalOpen(true)}
                 onRefreshSupervisor={() =>
-                  loadSupervisorSheet(selectedLine, selectedFileId, false)
+                  handleSyncAndRefreshSupervisor(selectedLine)
                 }
               />
             </div>
@@ -4211,10 +4249,14 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                 });
               } catch {}
             }
+            supervisorCacheRef.current = {};
+            try {
+              localStorage.removeItem(`${SUPERVISOR_CACHE_PREFIX_F}${selectedFileId || 'active'}`);
+            } catch {}
             await loadMasterCatalog(true);
             await loadWeekData(selectedFileId, true);
             if (activeView === 'DIAS_LINEAS') {
-              loadSupervisorSheet(selectedLine, selectedFileId, true);
+              loadSupervisorSheet(selectedLine, selectedFileId, false);
             }
           })();
         }}
