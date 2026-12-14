@@ -17,6 +17,7 @@ import {
   Check,
   Package,
   Eye,
+  Radio,
 } from 'lucide-react';
 import {
   DIAS_SEMANA,
@@ -37,6 +38,16 @@ import {
   evaluateMasterPoNsF,
   callMasterDbGAS,
 } from './cuadreFTypes';
+import { supabase } from '../../data/supabaseClient';
+import { ProductionUserPresence } from '../../types';
+import {
+  PROD_PRESENCE_PREFIX,
+  PROD_BROADCAST_CHANNEL,
+  publishProductionPresence,
+  logProductionActivity,
+  normalizeProdUser,
+  getProdUserFullName,
+} from '../../utils/productionActivityTracker';
 
 interface MasterSheetMeta {
   name: string;
@@ -101,6 +112,7 @@ interface CuadreFModoDigitacionViewProps {
   onOpenCsvUpload?: (preselectedSheet?: string) => void;
   onOpenSupervisorModal?: () => void;
   onClose: () => void;
+  authenticatedUser?: string | null;
 }
 
 export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps> = ({
@@ -126,13 +138,17 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
   onOpenCsvUpload,
   onOpenSupervisorModal,
   onClose,
+  authenticatedUser,
 }) => {
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [showEmptyRows, setShowEmptyRows] = useState<boolean>(true);
   const [selectedRows, setSelectedRows] = useState<number[]>([]);
   const [insertCount, setInsertCount] = useState<number>(1);
-  const [insertPosition, setInsertPosition] = useState<'above' | 'below'>('above');
+  const [insertPosition, setInsertPosition] = useState<'above' | 'below'>('below');
   const [anchorRow, setAnchorRow] = useState<number>(2);
+  const [activeEditRow, setActiveEditRow] = useState<number | undefined>(undefined);
+  const [activeEditField, setActiveEditField] = useState<string | undefined>(undefined);
+  const [collaborators, setCollaborators] = useState<ProductionUserPresence[]>([]);
 
   // Estado local rápido para la celda que se está tecleando (evita re-renders pesados en cada tecla)
   const [typingCell, setTypingCell] = useState<{ key: string; value: string } | null>(null);
@@ -152,6 +168,87 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
     return [];
   });
   const [newNoteText, setNewNoteText] = useState<string>('');
+
+  const currentUserNorm = useMemo(
+    () => normalizeProdUser(authenticatedUser || sessionStorage.getItem('authenticated_user')),
+    [authenticatedUser]
+  );
+
+  // Publicar presencia en tiempo real y escuchar a otros colaboradores
+  useEffect(() => {
+    publishProductionPresence(
+      currentUserNorm,
+      'CUADRE_F',
+      selectedDay,
+      selectedLine,
+      activeEditRow,
+      activeEditField
+    );
+
+    const fetchPeers = async () => {
+      try {
+        if (!supabase) return;
+        const { data } = await supabase
+          .from('boombah_announcements')
+          .select('message, updated_at')
+          .like('id', `${PROD_PRESENCE_PREFIX}%`)
+          .eq('active', true);
+
+        if (Array.isArray(data)) {
+          const now = Date.now();
+          const peers: ProductionUserPresence[] = [];
+          for (const r of data) {
+            try {
+              const parsed = JSON.parse(r.message) as ProductionUserPresence;
+              const ts = r.updated_at ? new Date(r.updated_at).getTime() : parsed.updatedAt;
+              if (
+                parsed &&
+                normalizeProdUser(parsed.user) !== currentUserNorm &&
+                now - ts <= 30000
+              ) {
+                peers.push({ ...parsed, updatedAt: ts });
+              }
+            } catch {}
+          }
+          setCollaborators(peers);
+        }
+      } catch {}
+    };
+
+    fetchPeers();
+    const iv = setInterval(() => {
+      publishProductionPresence(
+        currentUserNorm,
+        'CUADRE_F',
+        selectedDay,
+        selectedLine,
+        activeEditRow,
+        activeEditField
+      );
+      fetchPeers();
+    }, 5000);
+
+    let bc: BroadcastChannel | null = null;
+    try {
+      bc = new BroadcastChannel(PROD_BROADCAST_CHANNEL);
+      bc.onmessage = (ev) => {
+        if (ev?.data?.type === 'PRESENCE_PING' && ev.data.presence) {
+          const p: ProductionUserPresence = ev.data.presence;
+          if (normalizeProdUser(p.user) !== currentUserNorm) {
+            setCollaborators((prev) => {
+              const others = prev.filter((x) => x.user !== p.user);
+              return [...others, p];
+            });
+          }
+        }
+      };
+    } catch {}
+
+    return () => {
+      clearInterval(iv);
+      if (bc) bc.close();
+    };
+  }, [currentUserNorm, selectedDay, selectedLine, activeEditRow, activeEditField]);
 
   const persistNotes = (next: DigitacionNoteItem[]) => {
     setNotes(next);
@@ -198,7 +295,9 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const skipNextBlurKeyRef = useRef<string | null>(null);
 
+  // Limpiar draftCells SOLO cuando no hay envíos pendientes y el servidor ya reflejó el valor
   useEffect(() => {
+    if (pendingSyncCount > 0 || isRowActionLoading) return;
     const keys = Object.keys(draftCells);
     if (keys.length === 0) return;
 
@@ -235,7 +334,7 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
         return next;
       });
     }
-  }, [weekData, draftCells, setDraftCells]);
+  }, [weekData, draftCells, setDraftCells, pendingSyncCount, isRowActionLoading]);
 
   useEffect(() => {
     const handleOutside = (ev: MouseEvent) => {
@@ -527,8 +626,12 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
     }
   };
 
-  const effectiveAnchor =
-    selectedRows.length > 0 ? selectedRows[selectedRows.length - 1] : anchorRow;
+  const effectiveAnchor = useMemo(() => {
+    if (selectedRows.length > 0) return selectedRows[selectedRows.length - 1];
+    const activeRows = currentLineBlock?.rows || [];
+    const lastNonEmpty = [...activeRows].reverse().find((r) => !r.isEmpty || r.orden !== '');
+    return lastNonEmpty ? lastNonEmpty.rowNumber : anchorRow;
+  }, [selectedRows, currentLineBlock, anchorRow]);
 
   const dayTotalCap = useMemo(() => {
     let total = 0;
@@ -552,6 +655,29 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
   const activeDayAlerts = weeklyValidation.activeDayAlerts || [];
   const moduleMismatchAlerts = weeklyValidation.moduleMismatchAlerts || [];
 
+  const handleCellCommitWithKpi = (
+    row: CuadreFLineRow,
+    field: 'orden' | 'reportado' | 'comentario',
+    val: string,
+    rowModule: LineaCuadreF,
+    rowDay: DiaSemana
+  ) => {
+    commitCellChange(row, field, val, rowModule, rowDay);
+    const poClean = (field === 'orden' ? val : row.orden || '').trim().toUpperCase();
+    const pcs = field === 'reportado' ? parseFloat(val) || 0 : Number(row.reportado) || 0;
+    logProductionActivity({
+      user: currentUserNorm,
+      module: 'CUADRE_F',
+      action: 'DIGITACION',
+      day: rowDay,
+      line: rowModule,
+      rowNumber: row.rowNumber,
+      po: poClean,
+      pieces: pcs,
+      details: `${field.toUpperCase()}: ${val}`,
+    });
+  };
+
   return createPortal(
     <div className="fixed inset-0 w-screen h-dvh z-[9999] bg-white text-slate-900 flex flex-col overflow-hidden cuadre-led-frame">
       {/* Barra Superior Fija */}
@@ -561,7 +687,7 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
             <Keyboard className="w-5 h-5" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm md:text-base font-black uppercase tracking-wide">
                 MODO DIGITACIÓN • CUADRE F (6.1)
               </h2>
@@ -575,6 +701,22 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                   ✓ Sincronizado
                 </span>
               )}
+
+              {/* Indicador en vivo de colaboradores digitando */}
+              {collaborators.map((peer) => (
+                <span
+                  key={peer.user}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-purple-500/20 border border-purple-400/50 text-purple-200 text-[10px] font-mono font-bold"
+                >
+                  <Radio className="w-3 h-3 text-emerald-400 animate-pulse" />
+                  <span>
+                    {getProdUserFullName(peer.user)} •{' '}
+                    {peer.module === 'CUADRE_M' ? 'Cuadre M' : 'Cuadre F'} ({peer.day.slice(0, 3)}{' '}
+                    {peer.line}
+                    {peer.rowNumber ? ` #${peer.rowNumber}` : ''})
+                  </span>
+                </span>
+              ))}
             </div>
             <p className="text-[11px] text-slate-300">
               Flujo rápido: <strong>Orden</strong> → <kbd className="px-1 bg-slate-800 rounded">Enter</kbd> →{' '}
@@ -848,26 +990,25 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                   onChange={(e) => setInsertPosition(e.target.value as 'above' | 'below')}
                   className="px-2 py-0.5 rounded border border-slate-300 font-bold text-slate-800 cursor-pointer"
                 >
-                  <option value="above">Arriba de</option>
                   <option value="below">Abajo de</option>
+                  <option value="above">Arriba de</option>
                 </select>
                 <span className="text-[10px] font-black uppercase text-slate-500">fila #</span>
                 <input
                   type="number"
                   min={2}
-                  max={98}
+                  max={500}
                   value={effectiveAnchor}
                   onChange={(e) => {
-                    setAnchorRow(Math.max(2, Math.min(98, Number(e.target.value) || 2)));
+                    setAnchorRow(Math.max(2, Math.min(500, Number(e.target.value) || 2)));
                     setSelectedRows([]);
                   }}
-                  className="w-11 px-1 py-0.5 text-center rounded border border-slate-300 font-mono font-bold text-slate-900"
+                  className="w-12 px-1 py-0.5 text-center rounded border border-slate-300 font-mono font-bold text-slate-900"
                 />
                 <button
                   type="button"
-                  disabled={isRowActionLoading}
                   onClick={() => onInsertRows(effectiveAnchor, insertPosition, insertCount)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-black cursor-pointer disabled:opacity-40"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-black cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Agregar</span>
@@ -875,13 +1016,12 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                 {selectedRows.length > 0 && (
                   <button
                     type="button"
-                    disabled={isRowActionLoading}
                     onClick={() => {
                       const toDel = [...selectedRows];
                       setSelectedRows([]);
                       onDeleteRows(toDel);
                     }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-black cursor-pointer disabled:opacity-40"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-black cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>Eliminar ({selectedRows.length})</span>
@@ -1065,12 +1205,12 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                     Capturado En (PO_NS)
                   </th>
                   <th className="py-2.5 px-3 min-w-[220px] border-r border-slate-700 text-cyan-300">
-                    1. Orden (Col B)
+1. Orden (Col B)
                   </th>
                   <th className="py-2.5 px-3 w-28 border-r border-slate-700">Estilo</th>
                   <th className="py-2.5 px-3 w-24 border-r border-slate-700">Color</th>
                   <th className="py-2.5 px-3 w-32 text-right border-r border-slate-700 text-emerald-300">
-                    2. Reportado
+2. Reportado
                   </th>
                   <th className="py-2.5 px-3 w-28 text-right border-r border-slate-700">Pide</th>
                   <th className="py-2.5 px-3 w-28 text-right border-r border-slate-700">Capturado</th>
@@ -1089,15 +1229,18 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                       FALDITAS (Auto)
                     </th>
                   )}
-                  <th className="py-2.5 px-3 min-w-[230px] text-purple-300">
-                    3. Comentario (Col H)
+                  <th className="py-2.5 px-3 min-w-[200px] border-r border-slate-700 text-purple-300">
+3. Comentario (Col H)
                   </th>
+                  {!isGlobalSearch && !isReadOnlyBackup && (
+                    <th className="py-2.5 px-2 text-center w-20 text-slate-300">Filas</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {visibleRows.length === 0 ? (
                   <tr>
-                    <td colSpan={12} className="py-16 text-center text-sm text-slate-500">
+                    <td colSpan={13} className="py-16 text-center text-sm text-slate-500">
                       No hay filas para mostrar en {selectedLine} ({selectedDay}).
                     </td>
                   </tr>
@@ -1108,6 +1251,14 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                     const ordenKey = `${rowDay}_${rowModule}_${row.rowNumber}_orden`;
                     const repKey = `${rowDay}_${rowModule}_${row.rowNumber}_reportado`;
                     const comKey = `${rowDay}_${rowModule}_${row.rowNumber}_comentario`;
+
+                    const peerEditingThisRow = collaborators.find(
+                      (c) =>
+                        c.module === 'CUADRE_F' &&
+                        c.day === rowDay &&
+                        c.line === rowModule &&
+                        c.rowNumber === row.rowNumber
+                    );
 
                     const cleanRev = roundCleanF(Number(row.rev) || 0);
                     const cleanFbRev = roundCleanF(Number(row.fbRev) || 0);
@@ -1228,7 +1379,9 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                       <tr
                         key={`${rowDay}_${rowModule}_${row.rowNumber}`}
                         className={`transition-colors ${
-                          isExcluded
+                          peerEditingThisRow
+                            ? 'bg-purple-100 ring-2 ring-inset ring-purple-500'
+                            : isExcluded
                             ? 'bg-slate-200/70 opacity-65'
                             : priorWeekInfo.isPrior
                             ? 'bg-purple-50'
@@ -1270,7 +1423,11 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                         )}
 
                         <td className="py-1.5 px-3 font-mono font-bold border-r border-slate-200">
-                          {priorWeekInfo.isPrior ? (
+                          {peerEditingThisRow ? (
+                            <span className="px-2 py-0.5 rounded bg-purple-600 text-white text-[9px] font-black uppercase">
+                              ✎ {getProdUserFullName(peerEditingThisRow.user)}
+                            </span>
+                          ) : priorWeekInfo.isPrior ? (
                             <span className="px-2 py-0.5 rounded bg-purple-200 text-purple-900 text-[10px] font-black">
                               Semana Anterior
                             </span>
@@ -1305,6 +1462,8 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                               value={ordenDisplay}
                               placeholder="+ Orden..."
                               onFocus={() => {
+                                setActiveEditRow(row.rowNumber);
+                                setActiveEditField('orden');
                                 setTypingCell({ key: ordenKey, value: ordenDisplay });
                                 if (ordenDisplay.trim()) {
                                   setPoLookupQuery(ordenDisplay.trim().toUpperCase());
@@ -1326,7 +1485,7 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                                 const val = e.target.value.toUpperCase();
                                 if (val.trim() !== String(row.orden || '').trim().toUpperCase()) {
                                   setDraftCells((prev) => ({ ...prev, [ordenKey]: val }));
-                                  commitCellChange(row, 'orden', val, rowModule, rowDay);
+                                  handleCellCommitWithKpi(row, 'orden', val, rowModule, rowDay);
                                 } else {
                                   setDraftCells((prev) => {
                                     const next = { ...prev };
@@ -1343,7 +1502,7 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                                   const val = (e.target as HTMLInputElement).value.toUpperCase();
                                   if (val.trim() !== String(row.orden || '').trim().toUpperCase()) {
                                     setDraftCells((prev) => ({ ...prev, [ordenKey]: val }));
-                                    commitCellChange(row, 'orden', val, rowModule, rowDay);
+                                    handleCellCommitWithKpi(row, 'orden', val, rowModule, rowDay);
                                   } else {
                                     setDraftCells((prev) => {
                                       const next = { ...prev };
@@ -1406,7 +1565,11 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                             disabled={isReadOnlyBackup}
                             value={repDisplay}
                             placeholder="0"
-                            onFocus={() => setTypingCell({ key: repKey, value: repDisplay })}
+                            onFocus={() => {
+                              setActiveEditRow(row.rowNumber);
+                              setActiveEditField('reportado');
+                              setTypingCell({ key: repKey, value: repDisplay });
+                            }}
                             onChange={(e) =>
                               setTypingCell({ key: repKey, value: e.target.value })
                             }
@@ -1422,7 +1585,7 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                                 roundCleanF(Number(row.reportado) || 0)
                               ) {
                                 setDraftCells((prev) => ({ ...prev, [repKey]: val }));
-                                commitCellChange(row, 'reportado', val, rowModule, rowDay);
+                                handleCellCommitWithKpi(row, 'reportado', val, rowModule, rowDay);
                               } else {
                                 setDraftCells((prev) => {
                                   const next = { ...prev };
@@ -1442,7 +1605,7 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                                   roundCleanF(Number(row.reportado) || 0)
                                 ) {
                                   setDraftCells((prev) => ({ ...prev, [repKey]: val }));
-                                  commitCellChange(row, 'reportado', val, rowModule, rowDay);
+                                  handleCellCommitWithKpi(row, 'reportado', val, rowModule, rowDay);
                                 } else {
                                   setDraftCells((prev) => {
                                     const next = { ...prev };
@@ -1497,7 +1660,7 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                         )}
 
                         {/* 3. COMENTARIO */}
-                        <td className="py-1.5 px-3">
+                        <td className="py-1.5 px-3 border-r border-slate-200">
                           <input
                             ref={(el) => {
                               inputRefs.current[
@@ -1508,7 +1671,11 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                             disabled={isReadOnlyBackup}
                             value={comDisplay}
                             placeholder="Nota / Comentario..."
-                            onFocus={() => setTypingCell({ key: comKey, value: comDisplay })}
+                            onFocus={() => {
+                              setActiveEditRow(row.rowNumber);
+                              setActiveEditField('comentario');
+                              setTypingCell({ key: comKey, value: comDisplay });
+                            }}
                             onChange={(e) =>
                               setTypingCell({ key: comKey, value: e.target.value })
                             }
@@ -1521,7 +1688,7 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                               const val = e.target.value;
                               if (val.trim() !== String(row.comentario || '').trim()) {
                                 setDraftCells((prev) => ({ ...prev, [comKey]: val }));
-                                commitCellChange(row, 'comentario', val, rowModule, rowDay);
+                                handleCellCommitWithKpi(row, 'comentario', val, rowModule, rowDay);
                               } else {
                                 setDraftCells((prev) => {
                                   const next = { ...prev };
@@ -1538,7 +1705,7 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                                 const val = (e.target as HTMLInputElement).value;
                                 if (val.trim() !== String(row.comentario || '').trim()) {
                                   setDraftCells((prev) => ({ ...prev, [comKey]: val }));
-                                  commitCellChange(row, 'comentario', val, rowModule, rowDay);
+                                  handleCellCommitWithKpi(row, 'comentario', val, rowModule, rowDay);
                                 } else {
                                   setDraftCells((prev) => {
                                     const next = { ...prev };
@@ -1551,9 +1718,33 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                                 handleVerticalArrow(e, rowIndex, 'comentario');
                               }
                             }}
-                            className="w-full min-w-[200px] px-2.5 py-1.5 rounded-lg bg-white border-2 border-slate-300 focus:border-slate-950 focus:bg-purple-50/50 text-xs font-semibold text-slate-900 outline-none"
+                            className="w-full min-w-[180px] px-2.5 py-1.5 rounded-lg bg-white border-2 border-slate-300 focus:border-slate-950 focus:bg-purple-50/50 text-xs font-semibold text-slate-900 outline-none"
                           />
                         </td>
+
+                        {/* Botones rápidos por fila: + abajo / borrar esta fila en 0 ms */}
+                        {!isGlobalSearch && !isReadOnlyBackup && (
+                          <td className="py-1.5 px-2 text-center whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => onInsertRows(row.rowNumber, 'below', 1)}
+                                title="Agregar 1 fila vacía debajo al instante"
+                                className="p-1 rounded bg-emerald-100 hover:bg-emerald-600 text-emerald-900 hover:text-white transition-colors cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteRows([row.rowNumber])}
+                                title="Eliminar esta fila al instante"
+                                className="p-1 rounded bg-rose-100 hover:bg-rose-600 text-rose-800 hover:text-white transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        )}
                       </tr>
                     );
                   })
