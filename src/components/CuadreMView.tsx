@@ -26,6 +26,7 @@ import {
   ClipboardList,
   Eye,
   Edit3,
+  Radio,
 } from 'lucide-react';
 import {
   MASTER_CUADRE_M_SHEET_URL,
@@ -74,6 +75,16 @@ import { CuadreMModoDigitacionView } from './cuadreM/CuadreMModoDigitacionView';
 import { CuadreMMatchView } from './cuadreM/CuadreMMatchView';
 import { CuadreMSupervisorPanel } from './cuadreM/CuadreMSupervisorPanel';
 import { MasterDbCsvDropdown, MasterDbCsvModal } from './MasterDbCsvModal';
+import { supabase } from '../data/supabaseClient';
+import { ProductionUserPresence } from '../types';
+import {
+  PROD_PRESENCE_PREFIX,
+  PROD_BROADCAST_CHANNEL,
+  logProductionActivity,
+  publishProductionPresence,
+  normalizeProdUser,
+  getProdUserFullName,
+} from '../utils/productionActivityTracker';
 
 const WEEK_DATA_CACHE_PREFIX_M = 'boombah_cuadrem_week_cache_v1_';
 const SUPERVISOR_CACHE_PREFIX_M = 'boombah_cuadrem_sup_cache_v1_';
@@ -169,6 +180,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [selectedDay, setSelectedDay] = useState<DiaSemana>('LUNES');
   const [selectedLine, setSelectedLine] = useState<LineaProduccion>('CUSTOM');
   const [lineSubMode, setLineSubMode] = useState<SubModoLineaM>('CAPTURA');
+  const [collaborators, setCollaborators] = useState<ProductionUserPresence[]>([]);
 
   // PO seleccionado desde los avisos semanales para edición rápida en paralelo
   const [parallelEditingPo, setParallelEditingPo] = useState<string | null>(null);
@@ -177,6 +189,94 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [isWeeksModalOpen, setIsWeeksModalOpen] = useState<boolean>(false);
   const [isSupervisorModalOpen, setIsSupervisorModalOpen] = useState<boolean>(false);
   const [isFaltaCapturaModalOpen, setIsFaltaCapturaModalOpen] = useState<boolean>(false);
+
+  const currentUserNorm = useMemo(
+    () => normalizeProdUser(authenticatedUser || sessionStorage.getItem('authenticated_user')),
+    [authenticatedUser]
+  );
+
+  const supervisorTabName = SUPERVISOR_TAB_BY_LINE[selectedLine];
+
+  // Publicar presencia en tiempo real en cualquier sub-ventana de Cuadre M
+  useEffect(() => {
+    if (isModoDigitacionOpen || activeView === 'MODO_CUADRE') return;
+
+    const locationLabel = isSupervisorModalOpen
+      ? `Hoja Supervisor (${supervisorTabName})`
+      : activeView === 'DIAS_LINEAS' && lineSubMode === 'MATCH'
+      ? `Auditoría / Match (${supervisorTabName})`
+      : activeView === 'DIAS_LINEAS'
+      ? `Inicio / Avisos (${selectedDay})`
+      : `Vista ${activeView}`;
+
+    publishProductionPresence(currentUserNorm, 'CUADRE_M', 'INICIO', locationLabel);
+
+    const fetchPeers = async () => {
+      try {
+        if (!supabase) return;
+        const { data } = await supabase
+          .from('boombah_announcements')
+          .select('message, updated_at')
+          .like('id', `${PROD_PRESENCE_PREFIX}%`)
+          .eq('active', true);
+
+        if (Array.isArray(data)) {
+          const now = Date.now();
+          const peers: ProductionUserPresence[] = [];
+          for (const r of data) {
+            try {
+              const parsed = JSON.parse(r.message) as ProductionUserPresence;
+              const ts = r.updated_at ? new Date(r.updated_at).getTime() : parsed.updatedAt;
+              if (
+                parsed &&
+                normalizeProdUser(parsed.user) !== currentUserNorm &&
+                now - ts <= 30000
+              ) {
+                peers.push({ ...parsed, updatedAt: ts });
+              }
+            } catch {}
+          }
+          setCollaborators(peers);
+        }
+      } catch {}
+    };
+
+    fetchPeers();
+    const iv = setInterval(() => {
+      if (document.hidden) return;
+      publishProductionPresence(currentUserNorm, 'CUADRE_M', 'INICIO', locationLabel);
+      fetchPeers();
+    }, 5000);
+
+    let bc: BroadcastChannel | null = null;
+    try {
+      bc = new BroadcastChannel(PROD_BROADCAST_CHANNEL);
+      bc.onmessage = (ev) => {
+        if (ev?.data?.type === 'PRESENCE_PING' && ev.data.presence) {
+          const p: ProductionUserPresence = ev.data.presence;
+          if (normalizeProdUser(p.user) !== currentUserNorm) {
+            setCollaborators((prev) => {
+              const others = prev.filter((x) => x.user !== p.user);
+              return [...others, p];
+            });
+          }
+        }
+      };
+    } catch {}
+
+    return () => {
+      clearInterval(iv);
+      if (bc) bc.close();
+    };
+  }, [
+    currentUserNorm,
+    activeView,
+    selectedDay,
+    lineSubMode,
+    isSupervisorModalOpen,
+    supervisorTabName,
+    isModoDigitacionOpen,
+  ]);
 
   const [loadingAllSupervisors, setLoadingAllSupervisors] = useState<boolean>(false);
   const [supervisorCacheVersion, setSupervisorCacheVersion] = useState<number>(0);
@@ -272,6 +372,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const isProcessingQueueRef = useRef<boolean>(false);
   const inFlightMutationKeysRef = useRef<Set<string>>(new Set());
   const inFlightRowOpsCountRef = useRef<number>(0);
+  const lastLocalEditAtRef = useRef<number>(0);
   const skipGlobalBlurKeyRef = useRef<string | null>(null);
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
@@ -349,7 +450,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
   const linesData = useMemo(() => weekData[selectedDay] || {}, [weekData, selectedDay]);
 
-  const supervisorTabName = SUPERVISOR_TAB_BY_LINE[selectedLine];
   const screenshotKey = useMemo(
     () => `${SCREENSHOT_STORAGE_PREFIX}${selectedFileId || 'active'}_${supervisorTabName}`,
     [selectedFileId, supervisorTabName]
@@ -579,6 +679,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         const res = await callCuadreMGAS({ action: 'GET_DAY_DATA', fileId, day: dayKey });
         if (res && res.success && res.lines) {
           if (
+            Date.now() - lastLocalEditAtRef.current < 5000 ||
             inFlightRowOpsCountRef.current > 0 ||
             inFlightMutationKeysRef.current.size > 0 ||
             mutationQueueRef.current.some((m) => m.day === dayKey)
@@ -615,9 +716,11 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         const res = await callCuadreMGAS({ action: 'GET_WEEK_DATA', fileId });
         if (res && res.success && res.weekLines) {
           if (
-            inFlightRowOpsCountRef.current > 0 ||
-            inFlightMutationKeysRef.current.size > 0 ||
-            mutationQueueRef.current.length > 0
+            silent &&
+            (Date.now() - lastLocalEditAtRef.current < 5000 ||
+              inFlightRowOpsCountRef.current > 0 ||
+              inFlightMutationKeysRef.current.size > 0 ||
+              mutationQueueRef.current.length > 0)
           ) {
             return;
           }
@@ -825,6 +928,12 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           if (Array.isArray(res.backgrounds)) setSummaryBg(res.backgrounds);
           setLastSync(new Date().toLocaleTimeString());
           supervisorCacheRef.current = {};
+          logProductionActivity({
+            user: authenticatedUser,
+            module: 'CUADRE_M',
+            action: 'EDICION_META',
+            details: `Importe de Meta fila #${rIdx + 1}: ${cleanVal}`,
+          });
         } else if (res?.error) {
           setNotification({ type: 'error', text: res.error });
           await loadSummaryTab(activeView, selectedFileId, true);
@@ -835,7 +944,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         setSavingSummaryCell(false);
       }
     },
-    [isReadOnlyBackup, activeView, summaryRows, selectedFileId, loadSummaryTab]
+    [isReadOnlyBackup, activeView, summaryRows, selectedFileId, loadSummaryTab, authenticatedUser]
   );
 
   useEffect(() => {
@@ -905,6 +1014,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   useEffect(() => {
     const interval = setInterval(() => {
       if (document.hidden) return;
+      if (Date.now() - lastLocalEditAtRef.current < 5000) return;
       if (pendingSyncCount > 0 || isRowActionLoading || inFlightRowOpsCountRef.current > 0 || savingSummaryCell) return;
       if (Object.keys(draftCells).length > 0 || Object.keys(summaryDraftCells).length > 0) return;
 
@@ -954,6 +1064,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
       const mutKey = `${task.day}_${task.line}_${task.rowNumber}_${task.field}`;
       inFlightMutationKeysRef.current.add(mutKey);
+      lastLocalEditAtRef.current = Date.now();
 
       try {
         const res = await callCuadreMGAS({
@@ -1056,6 +1167,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         });
       } finally {
         inFlightMutationKeysRef.current.delete(mutKey);
+        lastLocalEditAtRef.current = Date.now();
       }
     }
 
@@ -1083,6 +1195,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         if (numNew === row.reportado && !(cleanVal === '' && row.reportado !== 0)) return;
       }
 
+      lastLocalEditAtRef.current = Date.now();
       const catalog = masterCatalogRef.current;
 
       setWeekData((prev) => {
@@ -1256,13 +1369,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       countToInsert: number
     ) => {
       if (isReadOnlyBackup) return;
+      lastLocalEditAtRef.current = Date.now();
       const safeCount = Math.max(1, Math.min(50, Number(countToInsert) || 1));
       const targetStartRow =
         position === 'below'
           ? Math.max(2, anchorRowNumber + 1)
           : Math.max(2, anchorRowNumber);
 
-      // 1. Actualizar estado local inmediatamente (0 ms) para evitar esperas y clics perdidos
       setWeekData((prev) => {
         const dayBlocks = prev[selectedDay] || {};
         const currentBlock = dayBlocks[selectedLine];
@@ -1332,7 +1445,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       inFlightRowOpsCountRef.current += 1;
       setIsRowActionLoading(true);
 
-      // 2. Sincronizar con Google Sheets en segundo plano
       try {
         const res = await callCuadreMGAS({
           action: 'INSERT_ROWS',
@@ -1366,6 +1478,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         setNotification({ type: 'error', text: err.message });
       } finally {
         inFlightRowOpsCountRef.current = Math.max(0, inFlightRowOpsCountRef.current - 1);
+        lastLocalEditAtRef.current = Date.now();
         if (inFlightRowOpsCountRef.current === 0) {
           setIsRowActionLoading(false);
         }
@@ -1378,10 +1491,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const handleDeleteRows = useCallback(
     async (rowsToRemove: number[]) => {
       if (isReadOnlyBackup || rowsToRemove.length === 0) return;
+      lastLocalEditAtRef.current = Date.now();
       const removeSet = new Set(rowsToRemove);
       const sortedRemoved = Array.from(removeSet).sort((a, b) => a - b);
 
-      // 1. Eliminar inmediatamente en memoria (0 ms) y renumerar filas siguientes
       setWeekData((prev) => {
         const dayBlocks = prev[selectedDay] || {};
         const currentBlock = dayBlocks[selectedLine];
@@ -1463,7 +1576,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       inFlightRowOpsCountRef.current += 1;
       setIsRowActionLoading(true);
 
-      // 2. Sincronizar borrado con Google Sheets en segundo plano
       try {
         const res = await callCuadreMGAS({
           action: 'DELETE_ROWS',
@@ -1496,6 +1608,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         setNotification({ type: 'error', text: err.message });
       } finally {
         inFlightRowOpsCountRef.current = Math.max(0, inFlightRowOpsCountRef.current - 1);
+        lastLocalEditAtRef.current = Date.now();
         if (inFlightRowOpsCountRef.current === 0) {
           setIsRowActionLoading(false);
         }
@@ -1545,6 +1658,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       if (res && res.success) {
         setIsReportModalOpen(false);
         setReportNota('');
+        logProductionActivity({
+          user: authenticatedUser,
+          module: 'REPORTE',
+          action: 'REPORTE',
+          day: reportDia.toUpperCase(),
+          details: `Reporte Mochilas (${reportDia}) enviado`,
+        });
         setNotification({ type: 'success', text: res.message || 'Reporte enviado correctamente.' });
       } else {
         setNotification({ type: 'error', text: res?.error || 'No se pudo enviar el reporte.' });
@@ -1626,6 +1746,12 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         fileId: selectedFileId,
       });
       if (res && res.success) {
+        logProductionActivity({
+          user: authenticatedUser,
+          module: 'WIP',
+          action: 'ENVIO_WIP',
+          details: 'Órdenes en 0 enviadas al WIP (BUSCAR BP)',
+        });
         setNotification({
           type: 'success',
           text: res.message || 'Órdenes en 0 enviadas al WIP (BUSCAR BP).',
@@ -2448,6 +2574,30 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                     En Vivo
                   </span>
                 )}
+
+                {collaborators.map((peer) => (
+                  <span
+                    key={peer.user}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-purple-500/20 border border-purple-400/50 text-purple-200 text-[10px] font-mono font-bold"
+                  >
+                    <Radio className="w-3 h-3 text-emerald-400 animate-pulse" />
+                    <span>
+                      {getProdUserFullName(peer.user)} •{' '}
+                      {peer.module === 'CUADRE_M'
+                        ? 'Cuadre M'
+                        : peer.module === 'CUADRE_F'
+                        ? 'Cuadre F'
+                        : 'Workspace'}{' '}
+                      (
+                      {peer.day === 'INICIO' || peer.day === 'EN_LINEA'
+                        ? peer.line
+                        : `${peer.day.slice(0, 3)} ${peer.line}${
+                            peer.rowNumber ? ` #${peer.rowNumber}` : ''
+                          }`}
+                      )
+                    </span>
+                  </span>
+                ))}
               </h2>
               <span className="text-xs text-gray-400">
                 Archivo: <strong className="text-white">{activeFileName}</strong>
@@ -2551,6 +2701,12 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                     syncLocalTabs: selectedFileId === '' ? 'true' : 'false',
                   });
                 } catch {}
+                logProductionActivity({
+                  user: authenticatedUser,
+                  module: 'CUADRE_M',
+                  action: 'ACTUALIZACION',
+                  details: 'Sincronización manual de tablas maestras y Cuadre M',
+                });
                 if (activeView === 'DIAS_LINEAS') {
                   loadWeekData(selectedFileId, false);
                   loadSupervisorSheet(selectedLine, selectedFileId, false);
@@ -2679,6 +2835,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           draftCells={draftCells}
           setDraftCells={setDraftCells}
           isReadOnlyBackup={isReadOnlyBackup}
+          authenticatedUser={authenticatedUser}
           loadingDay={loadingDay}
           pendingSyncCount={pendingSyncCount}
           isRowActionLoading={isRowActionLoading}
@@ -4126,6 +4283,12 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         onClose={() => setIsCsvModalOpen(false)}
         onUploadSuccess={(uploadedSheet, message) => {
           setNotification({ type: 'success', text: message });
+          logProductionActivity({
+            user: authenticatedUser,
+            module: 'MASTER_DB',
+            action: 'CSV_UPLOAD',
+            details: `CSV cargado en ${uploadedSheet} desde Cuadre M`,
+          });
           (async () => {
             const targetUpper = uploadedSheet.toUpperCase();
             if (targetUpper === 'PO_NS MOCHILAS' || targetUpper === 'CAPTURA') {
