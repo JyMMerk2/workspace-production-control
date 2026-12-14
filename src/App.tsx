@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import { RefreshCw, Clock, Sparkles, CheckCircle2, AlertCircle, X } from 'lucide-react';
 import { TabType, DashboardData, ThemeType } from './types';
 import { Header } from './components/Header';
+import { CollaboratorProfileGlobalHost } from './components/CollaboratorProfileModal';
 import { Sidebar } from './components/Sidebar';
 import { DashboardView } from './components/DashboardView';
 import { PlanosView } from './components/PlanosView';
@@ -154,7 +155,6 @@ export default function App() {
     );
   }, [authenticatedUser, userEmail]);
 
-  // Temporizador para reactivar automáticamente el recordatorio al cumplirse 1 minuto de aplazamiento
   useEffect(() => {
     if (!pendingRemoteVersion || snoozedUntil <= 0) {
       setSnoozeSecondsLeft(0);
@@ -176,7 +176,6 @@ export default function App() {
     return () => clearInterval(timer);
   }, [pendingRemoteVersion, snoozedUntil]);
 
-  // Persistir continuamente la vista/sheet embebido activo para restaurarlo tras UPDATE • REINICIAR
   useEffect(() => {
     try {
       sessionStorage.setItem(
@@ -187,15 +186,12 @@ export default function App() {
           title: currentTabTitle,
         })
       );
-    } catch {
-      // Ignorar
-    }
+    } catch {}
     if (currentTabTitle) {
       document.title = `${currentTabTitle} - Boombah Workspace`;
     }
   }, [activeTab, activeSubTabGid, currentTabTitle]);
 
-  // Guardar correo y foto del usuario actual en mapa local para avatars en KPIs
   useEffect(() => {
     if (!authenticatedUser) return;
     try {
@@ -214,7 +210,6 @@ export default function App() {
     } catch {}
   }, [authenticatedUser, userEmail, userPicture]);
 
-  // Publicar presencia también cuando el usuario está en la pantalla de Inicio de Sesión / Acceso
   useEffect(() => {
     if (isAuthChecking || authenticatedUser) return;
     const knownUser = localStorage.getItem('boombah_last_known_user');
@@ -240,7 +235,6 @@ export default function App() {
     return () => clearInterval(iv);
   }, [isAuthChecking, authenticatedUser]);
 
-  // Publicar presencia global en vivo para cualquier vista (incluyendo DASHBOARD EN VIVO) o Google Sheet embebido
   useEffect(() => {
     if (!authenticatedUser) return;
     const tabStr = String(activeTab);
@@ -282,12 +276,10 @@ export default function App() {
     return () => clearInterval(iv);
   }, [authenticatedUser, userEmail, userPicture, activeTab, activeSubTabGid, currentTabTitle]);
 
-  // Selector de Temas / Apariencia
   const [currentTheme, setCurrentTheme] = useState<ThemeType>(() => {
     return (localStorage.getItem('boombah_app_theme') as ThemeType) || 'neon-cyber';
   });
 
-  // Selector de Modo Claro / Modo Oscuro
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     return localStorage.getItem('theme_mode') !== 'light';
   });
@@ -324,7 +316,6 @@ export default function App() {
     });
   };
 
-  // VERIFICACIÓN INICIAL Y TIEMPO REAL DE SUPABASE AUTH (GOOGLE OAUTH)
   useEffect(() => {
     let isMounted = true;
 
@@ -424,7 +415,6 @@ export default function App() {
   const [isLiveConnection, setIsLiveConnection] = useState<boolean>(false);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
 
-  // REFRESH GLOBAL EN TIEMPO REAL + DETECCIÓN REMOTA DE VERSIÓN (SIN PERDER DATOS)
   const refreshDashboard = useCallback(async () => {
     setIsRefreshing(true);
     try {
@@ -455,7 +445,6 @@ export default function App() {
     }
   }, []);
 
-  // DISPARADOR EXCLUSIVO PARA JUAN MERCADO: FORZAR UPGRADE EN TODOS LOS DISPOSITIVOS
   const handleForceGlobalUpgrade = useCallback(async () => {
     if (!isJuanMercado || isForcingGlobalUpgrade) return;
     setIsForcingGlobalUpgrade(true);
@@ -482,7 +471,6 @@ export default function App() {
     setSnoozedUntil(Date.now() + SNOOZE_DURATION_MS);
   }, []);
 
-  // POLLING AUTOMÁTICO CADA 5 SEGUNDOS + REFRESCAMIENTO POR FOCO Y VISIBILIDAD
   useEffect(() => {
     if (authenticatedUser) {
       refreshDashboard();
@@ -744,6 +732,9 @@ export default function App() {
         }}
       />
 
+      {/* Ficha Ejecutiva Global de Colaborador (se abre al darle clic a cualquier avatar/foto en la app) */}
+      <CollaboratorProfileGlobalHost onNavigateToLocation={handleNavigateToUserLocation} />
+
       {/* Modal Rápido Global para Subir CSV a la Base de Datos Maestra desde el Header */}
       <MasterDbCsvModal
         isOpen={isGlobalMasterDbModalOpen}
@@ -900,18 +891,12 @@ export default function App() {
 
             {/* 3.1. Módulo Cuadre M (7.0) Nativo */}
             {(activeTab as string) === 'cuadre-m' && (
-              <CuadreMView
-                authenticatedUser={authenticatedUser}
-                onNavigateToUserLocation={handleNavigateToUserLocation}
-              />
+              <CuadreMView authenticatedUser={authenticatedUser} />
             )}
 
             {/* 3.2. Módulo Cuadre F (6.1) Nativo */}
             {(activeTab as string) === 'cuadre-f' && (
-              <CuadreFView
-                authenticatedUser={authenticatedUser}
-                onNavigateToUserLocation={handleNavigateToUserLocation}
-              />
+              <CuadreFView authenticatedUser={authenticatedUser} />
             )}
 
             {/* 3.3. Base de Datos Maestra Nativa */}
@@ -958,7 +943,6 @@ export default function App() {
               <InventarioKpiUsuariosView
                 authenticatedUser={authenticatedUser}
                 onNavigateToOperatorLocation={handleNavigateInventoryOperator}
-                onNavigateToUserLocation={handleNavigateToUserLocation}
               />
             )}
 
