@@ -3041,6 +3041,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           draftCells={draftCells}
           setDraftCells={setDraftCells}
           isReadOnlyBackup={isReadOnlyBackup}
+          authenticatedUser={authenticatedUser}
           loadingDay={loadingDay}
           pendingSyncCount={pendingSyncCount}
           isRowActionLoading={isRowActionLoading}
@@ -3673,7 +3674,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                     <button
                       type="button"
                       onClick={() => setModuleSubMode('MATCH')}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
                         moduleSubMode === 'MATCH'
                           ? 'bg-[#00f2fe] text-[#0b0e14] shadow-[0_0_12px_rgba(0,242,254,0.3)]'
                           : 'text-emerald-300/80 hover:text-emerald-200 hover:bg-emerald-500/10 border border-emerald-500/25'
