@@ -26,6 +26,8 @@ import { InventoryDashboard } from './components/InventoryDashboard';
 import { InventoryDesgloseView } from './components/InventoryDesgloseView';
 import { PaseInventarioView } from './views/PaseInventarioView';
 import { InventarioKpiUsuariosView } from './views/InventarioKpiUsuariosView';
+import { ProductionKpiView } from './views/ProductionKpiView';
+import { logProductionActivity } from './utils/productionActivityTracker';
 import ProductionControlToolbar from './components/ProductionControlToolbar';
 import { FeaturesTicker } from './components/FeaturesTicker';
 import { UpdatesHistoryView } from './components/UpdatesHistoryView';
@@ -576,6 +578,17 @@ export default function App() {
             localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY);
             localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY_M);
           } catch {}
+          window.dispatchEvent(
+            new CustomEvent('boombah_master_db_updated', {
+              detail: { uploadedSheet, message },
+            })
+          );
+          logProductionActivity({
+            user: authenticatedUser,
+            module: 'MASTER_DB',
+            action: 'CSV_UPLOAD',
+            details: `CSV cargado en ${uploadedSheet}`,
+          });
           setGlobalMasterDbToast({
             type: 'success',
             text: `${message} (${uploadedSheet})`,
@@ -720,6 +733,11 @@ export default function App() {
 
             {/* 3.3. Base de Datos Maestra Nativa */}
             {(activeTab as string) === 'master-db' && <MasterDbView />}
+
+            {/* 3.4. KPIs del Departamento de Control de Producción */}
+            {(activeTab as string) === 'production-kpi' && (
+              <ProductionKpiView authenticatedUser={authenticatedUser} />
+            )}
 
             {/* 4. Planos */}
             {activeTab === 'planos' && <PlanosView />}
