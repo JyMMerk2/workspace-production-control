@@ -4,14 +4,14 @@ const INITIAL_SINCE_ISO = '2026-11-30T16:15:00Z';
 const GITHUB_COMMITS_ENDPOINT =
   'https://api.github.com/repos/JyMMerk2/workspace-production-control/commits';
 
-const VERSION_STORAGE_KEY = 'boombah_dynamic_version_v4_4';
-const CHECKPOINT_STORAGE_KEY = 'boombah_version_checkpoint_v1';
+const VERSION_STORAGE_KEY = 'boombah_dynamic_version_v4_6';
+const CHECKPOINT_STORAGE_KEY = 'boombah_version_checkpoint_v2';
 const GLOBAL_APP_VERSION_KEY = 'boombah_global_app_version';
 
 const BASE_MAJOR = 4;
 const BASE_MINOR = 2;
 const BASE_PATCH = 0;
-const FLOOR_VERSION = 'v4.5.16';
+const FLOOR_VERSION = 'v4.6.0';
 
 interface VersionCheckpoint {
   minor: number;
@@ -44,38 +44,48 @@ function pickHighestVersion(...versions: (string | null | undefined)[]): string 
   return best;
 }
 
-// Detecta automáticamente si el commit crea una vista/módulo nuevo aunque se suba desde GitHub Web
+// Detecta automáticamente si el commit crea una vista/módulo/funcionalidad nueva
 function isMinorFeatureCommit(commitMsg: string): boolean {
-  const msg = commitMsg.toLowerCase();
+  const trimmed = commitMsg.trim();
+  const msg = trimmed.toLowerCase();
 
-  // 1. Prefijos explícitos
+  // 1. Prefijos explícitos tipo Conventional Commits o en español
   if (
     msg.startsWith('feat:') ||
     msg.startsWith('feat(') ||
+    msg.startsWith('feature:') ||
     msg.startsWith('nuevo:') ||
+    msg.startsWith('nueva:') ||
     msg.startsWith('module:') ||
-    msg.startsWith('modulo:')
+    msg.startsWith('modulo:') ||
+    msg.startsWith('módulo:')
   ) {
     return true;
   }
 
-  // 2. Mensajes automáticos de GitHub Web al crear una nueva vista (*View.tsx)
-  if (/^create\s+.*view\.tsx$/i.test(commitMsg.trim())) {
+  // 2. Mensajes automáticos de GitHub Web al crear nuevas vistas, utilidades o componentes
+  if (/^create\s+.*(view|panel|modal|tracker|service)\.(tsx|ts)$/i.test(trimmed)) {
     return true;
   }
 
-  // 3. Palabras clave de nuevos módulos operativos
-  if (
-    msg.includes('nuevo modulo') ||
-    msg.includes('nuevo módulo') ||
-    msg.includes('vista nativa') ||
-    msg.includes('módulo nativo') ||
-    msg.includes('modulo nativo')
-  ) {
-    return true;
-  }
+  // 3. Palabras clave de nuevos módulos, secciones o tableros operativos
+  const minorKeywords = [
+    'nuevo modulo',
+    'nuevo módulo',
+    'nueva vista',
+    'nueva seccion',
+    'nueva sección',
+    'vista nativa',
+    'módulo nativo',
+    'modulo nativo',
+    'kpi',
+    'presencia en vivo',
+    'modo digitacion',
+    'modo digitación',
+    'modo cuadre',
+  ];
 
-  return false;
+  return minorKeywords.some((kw) => msg.includes(kw));
 }
 
 function extractNextPageUrl(linkHeader: string | null): string | null {
