@@ -29,6 +29,11 @@ import {
   parsePriorWeekCaptureF,
   escapeHtmlF,
 } from './cuadreFTypes';
+import {
+  logProductionActivity,
+  publishProductionPresence,
+  normalizeProdUser,
+} from '../../utils/productionActivityTracker';
 
 interface CuadreFModoCuadreViewProps {
   weekData: Partial<Record<DiaSemana, Record<string, CuadreFLineBlock>>>;
@@ -83,6 +88,57 @@ export const CuadreFModoCuadreView: React.FC<CuadreFModoCuadreViewProps> = ({
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [showExcluded, setShowExcluded] = useState<boolean>(true);
   const [hideReady, setHideReady] = useState<boolean>(false);
+
+  const currentUserNorm = useMemo(
+    () => normalizeProdUser(authenticatedUser || sessionStorage.getItem('authenticated_user')),
+    [authenticatedUser]
+  );
+
+  // Publicar presencia activa en Modo Cuadre F
+  useEffect(() => {
+    const activeModLabel = moduleFilter === 'ALL' ? 'MODO CUADRE (TODOS)' : `MODO CUADRE (${moduleFilter})`;
+    publishProductionPresence(currentUserNorm, 'CUADRE_F', 'SEMANA', activeModLabel);
+    const iv = setInterval(() => {
+      publishProductionPresence(currentUserNorm, 'CUADRE_F', 'SEMANA', activeModLabel);
+    }, 6000);
+    return () => clearInterval(iv);
+  }, [currentUserNorm, moduleFilter]);
+
+  // Limpiar draftCells solo cuando weekData ya reflejó el valor guardado en servidor
+  useEffect(() => {
+    const keys = Object.keys(draftCells);
+    if (keys.length === 0) return;
+
+    const toClear: string[] = [];
+    for (const key of keys) {
+      const parts = key.split('_');
+      if (parts.length < 4) continue;
+      const [dia, lineKey, rowNumStr, field] = parts;
+      const rowNum = Number(rowNumStr);
+      const blk = weekData[dia as DiaSemana]?.[lineKey];
+      const row = blk?.rows.find((r) => r.rowNumber === rowNum);
+      if (!row) continue;
+
+      const draftVal = draftCells[key];
+      if (field === 'reportado') {
+        if ((Number(draftVal) || 0) === (Number(row.reportado) || 0)) {
+          toClear.push(key);
+        }
+      } else if (field === 'comentario') {
+        if (draftVal.trim() === String(row.comentario || '').trim()) {
+          toClear.push(key);
+        }
+      }
+    }
+
+    if (toClear.length > 0) {
+      setDraftCells((prev) => {
+        const next = { ...prev };
+        for (const k of toClear) delete next[k];
+        return next;
+      });
+    }
+  }, [weekData, draftCells, setDraftCells]);
 
   // Cerrar pantalla completa con Escape (si no se está escribiendo en un input) y bloquear scroll del body
   useEffect(() => {
@@ -607,7 +663,7 @@ export const CuadreFModoCuadreView: React.FC<CuadreFModoCuadreViewProps> = ({
       <div style="font-size:15px;font-weight:900;">BOOMBAH WORKSPACE • MODO CUADRE SEMANAL (CUADRE F 6.1)</div>
       <div style="font-size:10px;color:#475569;">Impreso por: ${escapeHtmlF(
         authenticatedUser || 'OPERADOR'
-      )} •${escapeHtmlF(nowFormatted)} • Órdenes faltantes por capturar (Lunes a Sábado)</div>
+      )} • ${escapeHtmlF(nowFormatted)} • Órdenes faltantes por capturar (Lunes a Sábado)</div>
     </div>
     <div style="font-size:10px;font-weight:800;text-align:right;">
       <div>Archivo: ${escapeHtmlF(activeFileName)}</div>
@@ -1035,7 +1091,20 @@ export const CuadreFModoCuadreView: React.FC<CuadreFModoCuadreViewProps> = ({
                                   <input
                                     type="checkbox"
                                     checked={isReady}
-                                    onChange={() => onToggleReadyOrder(orderItem.key)}
+                                    onChange={() => {
+                                      onToggleReadyOrder(orderItem.key);
+                                      logProductionActivity({
+                                        user: currentUserNorm,
+                                        module: 'CUADRE_F',
+                                        action: 'CUADRE',
+                                        line: orderItem.module,
+                                        po: orderItem.orden,
+                                        pieces: orderItem.totalReportado,
+                                        details: !isReady
+                                          ? 'Marcada Listo en Modo Cuadre'
+                                          : 'Desmarcada Listo en Modo Cuadre',
+                                      });
+                                    }}
                                     title="Marcar esta orden como Lista / Revisada"
                                     className="w-4 h-4 accent-emerald-700 cursor-pointer"
                                   />
@@ -1047,7 +1116,20 @@ export const CuadreFModoCuadreView: React.FC<CuadreFModoCuadreViewProps> = ({
                                     <input
                                       type="checkbox"
                                       checked={isExcluded}
-                                      onChange={() => onToggleExcludedOrder(orderItem.key)}
+                                      onChange={() => {
+                                        onToggleExcludedOrder(orderItem.key);
+                                        logProductionActivity({
+                                          user: currentUserNorm,
+                                          module: 'CUADRE_F',
+                                          action: 'CUADRE',
+                                          line: orderItem.module,
+                                          po: orderItem.orden,
+                                          pieces: orderItem.totalReportado,
+                                          details: !isExcluded
+                                            ? 'Excluida (No Sumar) en Modo Cuadre'
+                                            : 'Restaurada en Modo Cuadre',
+                                        });
+                                      }}
                                       title="No sumar esta orden ni en el Modo Cuadre ni en los totales del Reporte"
                                       className="w-4 h-4 accent-rose-700 cursor-pointer"
                                     />
@@ -1115,18 +1197,39 @@ export const CuadreFModoCuadreView: React.FC<CuadreFModoCuadreViewProps> = ({
                                       }
                                       onBlur={(e) => {
                                         const val = e.target.value;
-                                        setDraftCells((prev) => {
-                                          const next = { ...prev };
-                                          delete next[singleRepKey];
-                                          return next;
-                                        });
-                                        commitCellChange(
-                                          primaryOcc.rowRef,
-                                          'reportado',
-                                          val,
-                                          primaryOcc.line,
-                                          primaryOcc.day
-                                        );
+                                        if (
+                                          roundCleanF(Number(val) || 0) !==
+                                          roundCleanF(Number(primaryOcc.rowRef.reportado) || 0)
+                                        ) {
+                                          setDraftCells((prev) => ({
+                                            ...prev,
+                                            [singleRepKey]: val,
+                                          }));
+                                          commitCellChange(
+                                            primaryOcc.rowRef,
+                                            'reportado',
+                                            val,
+                                            primaryOcc.line,
+                                            primaryOcc.day
+                                          );
+                                          logProductionActivity({
+                                            user: currentUserNorm,
+                                            module: 'CUADRE_F',
+                                            action: 'CUADRE',
+                                            day: primaryOcc.day,
+                                            line: primaryOcc.line,
+                                            rowNumber: primaryOcc.rowNumber,
+                                            po: orderItem.orden,
+                                            pieces: Number(val) || 0,
+                                            details: `Reportado ajustado a ${val} en Modo Cuadre`,
+                                          });
+                                        } else {
+                                          setDraftCells((prev) => {
+                                            const next = { ...prev };
+                                            delete next[singleRepKey];
+                                            return next;
+                                          });
+                                        }
                                       }}
                                       onKeyDown={(e) => {
                                         if (e.key === 'Enter') {
@@ -1167,18 +1270,39 @@ export const CuadreFModoCuadreView: React.FC<CuadreFModoCuadreViewProps> = ({
                                                   }
                                                   onBlur={(e) => {
                                                     const val = e.target.value;
-                                                    setDraftCells((prev) => {
-                                                      const next = { ...prev };
-                                                      delete next[occRepKey];
-                                                      return next;
-                                                    });
-                                                    commitCellChange(
-                                                      occ.rowRef,
-                                                      'reportado',
-                                                      val,
-                                                      occ.line,
-                                                      occ.day
-                                                    );
+                                                    if (
+                                                      roundCleanF(Number(val) || 0) !==
+                                                      roundCleanF(Number(occ.rowRef.reportado) || 0)
+                                                    ) {
+                                                      setDraftCells((prev) => ({
+                                                        ...prev,
+                                                        [occRepKey]: val,
+                                                      }));
+                                                      commitCellChange(
+                                                        occ.rowRef,
+                                                        'reportado',
+                                                        val,
+                                                        occ.line,
+                                                        occ.day
+                                                      );
+                                                      logProductionActivity({
+                                                        user: currentUserNorm,
+                                                        module: 'CUADRE_F',
+                                                        action: 'CUADRE',
+                                                        day: occ.day,
+                                                        line: occ.line,
+                                                        rowNumber: occ.rowNumber,
+                                                        po: orderItem.orden,
+                                                        pieces: Number(val) || 0,
+                                                        details: `Reportado ajustado a ${val} en Modo Cuadre`,
+                                                      });
+                                                    } else {
+                                                      setDraftCells((prev) => {
+                                                        const next = { ...prev };
+                                                        delete next[occRepKey];
+                                                        return next;
+                                                      });
+                                                    }
                                                   }}
                                                   onKeyDown={(e) => {
                                                     if (e.key === 'Enter') {
@@ -1257,18 +1381,38 @@ export const CuadreFModoCuadreView: React.FC<CuadreFModoCuadreViewProps> = ({
                                       }
                                       onBlur={(e) => {
                                         const val = e.target.value;
-                                        setDraftCells((prev) => {
-                                          const next = { ...prev };
-                                          delete next[singleComKey];
-                                          return next;
-                                        });
-                                        commitCellChange(
-                                          primaryOcc.rowRef,
-                                          'comentario',
-                                          val,
-                                          primaryOcc.line,
-                                          primaryOcc.day
-                                        );
+                                        if (
+                                          val.trim() !==
+                                          String(primaryOcc.rowRef.comentario || '').trim()
+                                        ) {
+                                          setDraftCells((prev) => ({
+                                            ...prev,
+                                            [singleComKey]: val,
+                                          }));
+                                          commitCellChange(
+                                            primaryOcc.rowRef,
+                                            'comentario',
+                                            val,
+                                            primaryOcc.line,
+                                            primaryOcc.day
+                                          );
+                                          logProductionActivity({
+                                            user: currentUserNorm,
+                                            module: 'CUADRE_F',
+                                            action: 'CUADRE',
+                                            day: primaryOcc.day,
+                                            line: primaryOcc.line,
+                                            rowNumber: primaryOcc.rowNumber,
+                                            po: orderItem.orden,
+                                            details: `Nota en Modo Cuadre: ${val}`,
+                                          });
+                                        } else {
+                                          setDraftCells((prev) => {
+                                            const next = { ...prev };
+                                            delete next[singleComKey];
+                                            return next;
+                                          });
+                                        }
                                       }}
                                       onKeyDown={(e) => {
                                         if (e.key === 'Enter') {
