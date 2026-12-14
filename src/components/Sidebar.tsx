@@ -147,7 +147,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             : 'text-[#6c7a89] hover:text-[#00f2fe] hover:bg-white/5'
         }`}
       >
-        - {sub.nombre}
+- {sub.nombre}
       </button>
     ));
   };
@@ -418,6 +418,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
         >
           <Database className="w-3.5 h-3.5 text-emerald-400" />
           <span>🗄️ BASE DE DATOS MAESTRA</span>
+        </button>
+
+        {/* KPIs Control de Producción */}
+        <button
+          onClick={() =>
+            onSelectTab(
+              'production-kpi' as TabType,
+              undefined,
+              'KPIs • CONTROL DE PRODUCCIÓN'
+            )
+          }
+          className={`flex items-center justify-between px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-left transition-all border-l-4 cursor-pointer ${
+            activeTab === ('production-kpi' as TabType)
+              ? 'text-amber-300 bg-amber-500/15 border-amber-400 shadow-[inset_0_0_12px_rgba(245,158,11,0.2)]'
+              : 'text-amber-300/85 border-transparent hover:text-amber-200 hover:bg-white/5'
+          }`}
+        >
+          <div className="flex items-center gap-3">
+            <BarChart3 className="w-3.5 h-3.5 text-amber-400" />
+            <span>📊 KPIs PRODUCCIÓN</span>
+          </div>
+          <span className="text-[9px] font-mono text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/25">
+            En Vivo
+          </span>
         </button>
 
         {/* WIP Incompletos */}
