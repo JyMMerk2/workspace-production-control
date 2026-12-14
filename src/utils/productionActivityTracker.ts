@@ -16,9 +16,13 @@ export const PROD_INACTIVITY_THRESHOLD_MS = 10 * 60 * 1000;
 
 const TAB_ID_SESSION_KEY = 'boombah_prod_tab_id_v1';
 const LAST_INTERACTION_KEY = 'boombah_prod_last_interaction_v1';
+const GITHUB_SYNC_CACHE_KEY = 'boombah_prod_github_sync_ts_v1';
+const GITHUB_COMMITS_URL =
+  'https://api.github.com/repos/JyMMerk2/workspace-production-control/commits?per_page=40';
 
 const FULL_NAME_MAP: Record<string, string> = {
   JMERCADO: 'JUAN MERCADO',
+  JRMERCADO: 'JUAN RAFAEL MERCADO ROSA',
   MCAPELLAN: 'MAYELIN CAPELLAN',
   NMARTINEZ: 'NICOLE MARTINEZ',
   JHILARIO: 'JAVIER HILARIO',
@@ -78,11 +82,23 @@ export function normalizeProdUser(raw?: string | null): string {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/\s+/g, ' ');
 
+  // 1. Diferenciar explícitamente Juan Rafael Mercado Rosa antes de evaluar "JUAN"
+  if (
+    clean.includes('RAFAEL') ||
+    (clean.includes('JUAN') && clean.includes('ROSA')) ||
+    clean === 'JRMERCADO'
+  ) {
+    return 'JRMERCADO';
+  }
+
   if (clean.includes('MAYELIN') || clean === 'M CAPELLAN' || clean === 'MCAPELLAN') {
     return 'MCAPELLAN';
   }
   if (clean.includes('NICOLE') || clean === 'N MARTINEZ' || clean === 'NMARTINEZ') {
     return 'NMARTINEZ';
+  }
+  if (clean.includes('NATHAN') || clean === 'N MERCADO' || clean === 'NMERCADO') {
+    return 'NMERCADO';
   }
   if (
     clean.includes('JUAN') ||
@@ -97,9 +113,6 @@ export function normalizeProdUser(raw?: string | null): string {
   }
   if (clean.includes('JOSUE') || clean === 'J MAYOR' || clean === 'JMAYOR') {
     return 'JMAYOR';
-  }
-  if (clean.includes('NATHAN') || clean === 'N MERCADO' || clean === 'NMERCADO') {
-    return 'NMERCADO';
   }
   if (clean.includes('CONSTANZA') || clean === 'JCONSTANZA') {
     return 'JCONSTANZA';
@@ -152,7 +165,6 @@ export async function publishProductionPresence(
     const rawCache = localStorage.getItem(PROD_PRESENCE_LOCAL_CACHE);
     const map = rawCache ? JSON.parse(rawCache) : {};
     map[presenceKey] = payload;
-    // Limpiar entradas antiguas (> 45s) del caché local
     const now = Date.now();
     Object.keys(map).forEach((k) => {
       if (!map[k] || now - (map[k].updatedAt || 0) > 45000) {
@@ -184,18 +196,21 @@ export async function publishProductionPresence(
 
 export async function logProductionActivity(params: {
   user?: string | null;
-  module: ProductionKpiModule;
-  action: ProductionActivityLog['action'];
+  module: ProductionKpiModule | string;
+  action: ProductionActivityLog['action'] | string;
   day?: string;
   line?: string;
   rowNumber?: number;
   po?: string;
   pieces?: number;
   details?: string;
+  customId?: string;
+  customTimestamp?: number;
 }): Promise<void> {
   markTabInteraction();
   const user = normalizeProdUser(params.user);
-  const now = new Date();
+  const ts = params.customTimestamp || Date.now();
+  const now = new Date(ts);
   const dateStr = now.toLocaleString('es-DO', {
     day: '2-digit',
     month: 'short',
@@ -205,13 +220,13 @@ export async function logProductionActivity(params: {
   });
 
   const entry: ProductionActivityLog = {
-    id: `prod_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-    timestamp: now.getTime(),
+    id: params.customId || `prod_${ts}_${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: ts,
     dateStr,
     hour: now.getHours(),
     user,
-    module: params.module,
-    action: params.action,
+    module: params.module as ProductionKpiModule,
+    action: params.action as ProductionActivityLog['action'],
     day: params.day,
     line: params.line,
     rowNumber: params.rowNumber,
@@ -229,7 +244,14 @@ export async function logProductionActivity(params: {
     }
   } catch {}
 
-  const nextList = [entry, ...currentList].slice(0, 2500);
+  const dedupMap = new Map<string, ProductionActivityLog>();
+  for (const item of [entry, ...currentList]) {
+    if (item?.id) dedupMap.set(item.id, item);
+  }
+  const nextList = Array.from(dedupMap.values())
+    .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+    .slice(0, 3000);
+
   try {
     localStorage.setItem(PROD_ACTIVITY_LOCAL_CACHE, JSON.stringify(nextList));
   } catch {}
@@ -263,7 +285,7 @@ export async function logProductionActivity(params: {
 
       const finalSorted = Array.from(mergedMap.values())
         .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
-        .slice(0, 2500);
+        .slice(0, 3000);
 
       await supabase.from('boombah_announcements').upsert({
         id: PROD_ACTIVITY_GLOBAL_ID,
@@ -275,4 +297,122 @@ export async function logProductionActivity(params: {
       });
     }
   } catch {}
+}
+
+// Importa automáticamente mejoras, correcciones y actualizaciones de la app para JMERCADO (JUAN MERCADO)
+export async function syncAppImprovementsForLead(force = false): Promise<number> {
+  try {
+    const lastSync = Number(localStorage.getItem(GITHUB_SYNC_CACHE_KEY) || '0');
+    if (!force && Date.now() - lastSync < 3 * 60 * 1000) return 0;
+
+    const res = await fetch(GITHUB_COMMITS_URL, {
+      headers: { Accept: 'application/vnd.github.v3+json' },
+    });
+    if (!res.ok) return 0;
+
+    const commits = await res.json();
+    if (!Array.isArray(commits) || commits.length === 0) return 0;
+
+    localStorage.setItem(GITHUB_SYNC_CACHE_KEY, String(Date.now()));
+
+    let existingList: ProductionActivityLog[] = [];
+    try {
+      const raw = localStorage.getItem(PROD_ACTIVITY_LOCAL_CACHE);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) existingList = parsed;
+      }
+    } catch {}
+
+    const existingIds = new Set(existingList.map((e) => e.id));
+    const newEntries: ProductionActivityLog[] = [];
+
+    for (const c of commits) {
+      const sha = String(c?.sha || '').trim();
+      if (!sha) continue;
+      const customId = `gh_commit_${sha.slice(0, 12)}`;
+      if (existingIds.has(customId)) continue;
+
+      const msg = String(c?.commit?.message || '')
+        .split('\n')[0]
+        .trim();
+      if (!msg) continue;
+
+      const isoDate = c?.commit?.committer?.date || c?.commit?.author?.date;
+      const ts = isoDate ? new Date(isoDate).getTime() : Date.now();
+      const dt = new Date(ts);
+      const dateStr = dt.toLocaleString('es-DO', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+
+      newEntries.push({
+        id: customId,
+        timestamp: ts,
+        dateStr,
+        hour: dt.getHours(),
+        user: 'JMERCADO',
+        module: 'APP_MEJORA' as ProductionKpiModule,
+        action: 'MEJORA_APP' as ProductionActivityLog['action'],
+        details: `Mejora / Actualización App: ${msg}`,
+        pieces: 0,
+      });
+    }
+
+    if (newEntries.length === 0) return 0;
+
+    const mergedMap = new Map<string, ProductionActivityLog>();
+    for (const item of [...newEntries, ...existingList]) {
+      if (item?.id) mergedMap.set(item.id, item);
+    }
+
+    const sortedLocal = Array.from(mergedMap.values())
+      .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+      .slice(0, 3000);
+
+    try {
+      localStorage.setItem(PROD_ACTIVITY_LOCAL_CACHE, JSON.stringify(sortedLocal));
+    } catch {}
+
+    if (supabase) {
+      const { data } = await supabase
+        .from('boombah_announcements')
+        .select('message')
+        .eq('id', PROD_ACTIVITY_GLOBAL_ID)
+        .maybeSingle();
+
+      let remoteList: ProductionActivityLog[] = [];
+      if (data?.message) {
+        try {
+          const parsed = JSON.parse(data.message);
+          if (Array.isArray(parsed)) remoteList = parsed;
+        } catch {}
+      }
+
+      const remoteMerged = new Map<string, ProductionActivityLog>();
+      for (const item of [...newEntries, ...remoteList, ...sortedLocal]) {
+        if (item?.id) remoteMerged.set(item.id, item);
+      }
+
+      const finalRemote = Array.from(remoteMerged.values())
+        .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+        .slice(0, 3000);
+
+      await supabase.from('boombah_announcements').upsert({
+        id: PROD_ACTIVITY_GLOBAL_ID,
+        message: JSON.stringify(finalRemote),
+        active: true,
+        priority: 'AVISO',
+        updated_by: 'JMERCADO',
+        updated_at: new Date().toISOString(),
+      });
+    }
+
+    return newEntries.length;
+  } catch {
+    return 0;
+  }
 }
