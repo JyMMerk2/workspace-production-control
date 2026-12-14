@@ -23,13 +23,22 @@ import {
   MasterDbCsvModal,
   MasterSheetMeta,
 } from './MasterDbCsvModal';
+import {
+  logProductionActivity,
+  publishProductionPresence,
+  normalizeProdUser,
+} from '../utils/productionActivityTracker';
 
 const MASTER_DB_SHEET_URL =
   'https://docs.google.com/spreadsheets/d/1UQGhFP-ihxictCz0A1Z941nKM-g3p2_kfu0nU11WGZA/edit';
 
 const PAGE_SIZE = 150;
 
-export const MasterDbView: React.FC = () => {
+interface MasterDbViewProps {
+  authenticatedUser?: string | null;
+}
+
+export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser }) => {
   const [sheetsList, setSheetsList] = useState<MasterSheetMeta[]>([]);
   const [activeSheet, setActiveSheet] = useState<string>('PO_NS FullDye & Apparel');
   const [loadingSheets, setLoadingSheets] = useState<boolean>(false);
@@ -51,6 +60,22 @@ export const MasterDbView: React.FC = () => {
 
   const activeFetchAbortRef = useRef<AbortController | null>(null);
   const fetchRequestSeqRef = useRef<number>(0);
+
+  const currentUserNorm = useMemo(
+    () => normalizeProdUser(authenticatedUser || sessionStorage.getItem('authenticated_user')),
+    [authenticatedUser]
+  );
+
+  // Reportar presencia en vivo indicando la pestaña activa de Base de Datos Maestra
+  useEffect(() => {
+    const label = `Base de Datos Maestra • ${activeSheet}`;
+    publishProductionPresence(currentUserNorm, 'MASTER_DB', 'EN_LINEA', label);
+    const iv = setInterval(() => {
+      if (document.hidden) return;
+      publishProductionPresence(currentUserNorm, 'MASTER_DB', 'EN_LINEA', label);
+    }, 6000);
+    return () => clearInterval(iv);
+  }, [currentUserNorm, activeSheet]);
 
   const fetchSheetsList = useCallback(async (preferredSheet?: string) => {
     setLoadingSheets(true);
@@ -443,6 +468,17 @@ export const MasterDbView: React.FC = () => {
             localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY);
             localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY_M);
           } catch {}
+          window.dispatchEvent(
+            new CustomEvent('boombah_master_db_updated', {
+              detail: { uploadedSheet, message },
+            })
+          );
+          logProductionActivity({
+            user: currentUserNorm,
+            module: 'MASTER_DB',
+            action: 'CSV_UPLOAD',
+            details: `CSV cargado en ${uploadedSheet}`,
+          });
           setRows([]);
           setTotalRows(0);
           setActiveSheet(uploadedSheet);
