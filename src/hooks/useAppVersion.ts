@@ -1,15 +1,14 @@
 import { useState, useEffect } from 'react';
 
-const INITIAL_SINCE_ISO = '2026-11-30T16:15:00Z';
+const INITIAL_SINCE_ISO = '2026-12-14T14:40:00Z';
 const GITHUB_COMMITS_ENDPOINT =
   'https://api.github.com/repos/JyMMerk2/workspace-production-control/commits';
 
-const VERSION_STORAGE_KEY = 'boombah_dynamic_version_v4_6';
-const CHECKPOINT_STORAGE_KEY = 'boombah_version_checkpoint_v2';
-const GLOBAL_APP_VERSION_KEY = 'boombah_global_app_version';
+const VERSION_STORAGE_KEY = 'boombah_dynamic_version_v4_6_clean';
+const CHECKPOINT_STORAGE_KEY = 'boombah_version_checkpoint_v3';
 
 const BASE_MAJOR = 4;
-const BASE_MINOR = 2;
+const BASE_MINOR = 6;
 const BASE_PATCH = 0;
 const FLOOR_VERSION = 'v4.6.0';
 
@@ -44,12 +43,12 @@ function pickHighestVersion(...versions: (string | null | undefined)[]): string 
   return best;
 }
 
-// Detecta automáticamente si el commit crea una vista/módulo/funcionalidad nueva
+// Detecta automáticamente solo cuando se crea una vista o módulo nuevo
 function isMinorFeatureCommit(commitMsg: string): boolean {
   const trimmed = commitMsg.trim();
   const msg = trimmed.toLowerCase();
 
-  // 1. Prefijos explícitos tipo Conventional Commits o en español
+  // 1. Prefijos explícitos de nueva funcionalidad
   if (
     msg.startsWith('feat:') ||
     msg.startsWith('feat(') ||
@@ -63,29 +62,12 @@ function isMinorFeatureCommit(commitMsg: string): boolean {
     return true;
   }
 
-  // 2. Mensajes automáticos de GitHub Web al crear nuevas vistas, utilidades o componentes
-  if (/^create\s+.*(view|panel|modal|tracker|service)\.(tsx|ts)$/i.test(trimmed)) {
+  // 2. Creación de una vista nueva (*View.tsx) desde GitHub Web o CLI
+  if (/^create\s+.*view\.tsx$/i.test(trimmed)) {
     return true;
   }
 
-  // 3. Palabras clave de nuevos módulos, secciones o tableros operativos
-  const minorKeywords = [
-    'nuevo modulo',
-    'nuevo módulo',
-    'nueva vista',
-    'nueva seccion',
-    'nueva sección',
-    'vista nativa',
-    'módulo nativo',
-    'modulo nativo',
-    'kpi',
-    'presencia en vivo',
-    'modo digitacion',
-    'modo digitación',
-    'modo cuadre',
-  ];
-
-  return minorKeywords.some((kw) => msg.includes(kw));
+  return false;
 }
 
 function extractNextPageUrl(linkHeader: string | null): string | null {
@@ -119,8 +101,7 @@ export function useAppVersion(): string {
   const [version, setVersion] = useState<string>(() => {
     try {
       const saved = localStorage.getItem(VERSION_STORAGE_KEY);
-      const globalVer = localStorage.getItem(GLOBAL_APP_VERSION_KEY);
-      return pickHighestVersion(FLOOR_VERSION, saved, globalVer);
+      return pickHighestVersion(FLOOR_VERSION, saved);
     } catch {
       return FLOOR_VERSION;
     }
@@ -193,11 +174,7 @@ export function useAppVersion(): string {
 
         if (isMounted) {
           setVersion((prev) => {
-            let globalVer: string | null = null;
-            try {
-              globalVer = localStorage.getItem(GLOBAL_APP_VERSION_KEY);
-            } catch {}
-            const nextBest = pickHighestVersion(prev, computed, globalVer);
+            const nextBest = pickHighestVersion(prev, computed);
             try {
               localStorage.setItem(VERSION_STORAGE_KEY, nextBest);
             } catch {
