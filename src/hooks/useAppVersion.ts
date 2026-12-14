@@ -1,16 +1,16 @@
 import { useState, useEffect } from 'react';
 
-const INITIAL_SINCE_ISO = '2026-12-14T14:40:00Z';
+const INITIAL_SINCE_ISO = '2026-12-14T15:00:00Z';
 const GITHUB_COMMITS_ENDPOINT =
   'https://api.github.com/repos/JyMMerk2/workspace-production-control/commits';
 
-const VERSION_STORAGE_KEY = 'boombah_dynamic_version_v4_6_clean';
-const CHECKPOINT_STORAGE_KEY = 'boombah_version_checkpoint_v3';
+const VERSION_STORAGE_KEY = 'boombah_dynamic_version_v4_7';
+const CHECKPOINT_STORAGE_KEY = 'boombah_version_checkpoint_v4';
 
 const BASE_MAJOR = 4;
-const BASE_MINOR = 6;
+const BASE_MINOR = 7;
 const BASE_PATCH = 0;
-const FLOOR_VERSION = 'v4.6.0';
+const FLOOR_VERSION = 'v4.7.0';
 
 interface VersionCheckpoint {
   minor: number;
