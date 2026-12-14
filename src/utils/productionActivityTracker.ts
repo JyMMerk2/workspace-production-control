@@ -10,6 +10,7 @@ export const PROD_PRESENCE_PREFIX = 'prod_presence_';
 export const PROD_ACTIVITY_LOCAL_CACHE = 'boombah_prod_kpi_activity_cache_v1';
 export const PROD_PRESENCE_LOCAL_CACHE = 'boombah_prod_kpi_presence_cache_v1';
 export const PROD_BROADCAST_CHANNEL = 'boombah_prod_realtime_channel_v1';
+export const USER_PROFILES_LOCAL_CACHE = 'boombah_user_profiles_v1';
 
 // Igual que en KPIs de Inventario: tras 10 minutos sin interacción real pasa de EN VIVO a EN PAUSA
 export const PROD_INACTIVITY_THRESHOLD_MS = 10 * 60 * 1000;
@@ -32,10 +33,22 @@ const FULL_NAME_MAP: Record<string, string> = {
   NMERCADO: 'NATHAN MERCADO',
 };
 
+export const USER_EMAIL_MAP: Record<string, string> = {
+  JMERCADO: 'juan.mercado@boombah.com',
+  JRMERCADO: 'juan.rafael.mercado@boombah.com',
+  MCAPELLAN: 'mayelin.capellan@boombah.com',
+  NMARTINEZ: 'nicole.martinez@boombah.com',
+  JHILARIO: 'javier.hilario@boombah.com',
+  JMAYOR: 'josue.mayor@boombah.com',
+  NMERCADO: 'nathan.mercado@boombah.com',
+};
+
 export interface ExtendedProductionPresence extends ProductionUserPresence {
   tabId?: string;
   isFocused?: boolean;
   lastInteractionAt?: number;
+  email?: string;
+  picture?: string;
 }
 
 export function getCurrentProdTabId(): string {
@@ -131,12 +144,34 @@ export function getProdUserFullName(userId: string): string {
   return FULL_NAME_MAP[norm] || norm;
 }
 
+export function getStoredUserProfile(userId: string): { email?: string; picture?: string } {
+  const norm = normalizeProdUser(userId);
+  const fullName = getProdUserFullName(norm);
+  try {
+    const rawMap = localStorage.getItem(USER_PROFILES_LOCAL_CACHE);
+    if (rawMap) {
+      const profiles = JSON.parse(rawMap);
+      const entry = profiles[norm] || profiles[fullName];
+      if (entry) {
+        return {
+          email: entry.email || USER_EMAIL_MAP[norm],
+          picture: entry.picture || undefined,
+        };
+      }
+    }
+  } catch {}
+  return {
+    email: USER_EMAIL_MAP[norm],
+    picture: undefined,
+  };
+}
+
 export async function publishProductionPresence(
   rawUser: string | null | undefined,
   module: string,
   day: string,
   line: string,
-  rowNumber?: number,
+  rowNumberOrMeta?: number | { email?: string; picture?: string },
   field?: string
 ): Promise<void> {
   if (!rawUser) return;
@@ -148,6 +183,49 @@ export async function publishProductionPresence(
   const lastInteractionAt = getLastTabInteraction();
   const presenceKey = `${user}__${tabId}`;
 
+  const rowNumber = typeof rowNumberOrMeta === 'number' ? rowNumberOrMeta : undefined;
+  const metaObj = typeof rowNumberOrMeta === 'object' && rowNumberOrMeta !== null ? rowNumberOrMeta : {};
+
+  let sessionEmail = metaObj.email;
+  let sessionPicture = metaObj.picture;
+  try {
+    const currentNorm = normalizeProdUser(
+      sessionStorage.getItem('authenticated_user') || localStorage.getItem('authenticated_user')
+    );
+    if (currentNorm === user) {
+      if (!sessionEmail) {
+        sessionEmail =
+          sessionStorage.getItem('authenticated_email') ||
+          localStorage.getItem('authenticated_email') ||
+          undefined;
+      }
+      if (!sessionPicture) {
+        sessionPicture =
+          sessionStorage.getItem('authenticated_picture') ||
+          localStorage.getItem('authenticated_picture') ||
+          undefined;
+      }
+    }
+  } catch {}
+
+  const storedProfile = getStoredUserProfile(user);
+  const resolvedEmail = sessionEmail || storedProfile.email;
+  const resolvedPicture = sessionPicture || storedProfile.picture;
+
+  if (resolvedEmail || resolvedPicture) {
+    try {
+      const rawProfiles = localStorage.getItem(USER_PROFILES_LOCAL_CACHE);
+      const profiles = rawProfiles ? JSON.parse(rawProfiles) : {};
+      profiles[user] = {
+        name: getProdUserFullName(user),
+        email: resolvedEmail || profiles[user]?.email || '',
+        picture: resolvedPicture || profiles[user]?.picture || '',
+        updatedAt: Date.now(),
+      };
+      localStorage.setItem(USER_PROFILES_LOCAL_CACHE, JSON.stringify(profiles));
+    } catch {}
+  }
+
   const payload: ExtendedProductionPresence = {
     user,
     tabId,
@@ -158,6 +236,8 @@ export async function publishProductionPresence(
     field,
     isFocused,
     lastInteractionAt,
+    email: resolvedEmail,
+    picture: resolvedPicture,
     updatedAt: Date.now(),
   };
 
@@ -196,7 +276,7 @@ export async function publishProductionPresence(
 
 export async function logProductionActivity(params: {
   user?: string | null;
-  module: ProductionKpiModule | string;
+  module: ProductionKpiModule | 'WIP' | 'INCOMPLETOS' | 'REEMPLAZOS' | string;
   action: ProductionActivityLog['action'] | string;
   day?: string;
   line?: string;
