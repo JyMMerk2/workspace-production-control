@@ -24,7 +24,6 @@ import {
   UserCheck,
   Sparkles,
   Phone,
-  MessageSquare,
   ExternalLink,
   FolderOpen,
   Image as ImageIcon,
@@ -42,6 +41,7 @@ import {
   USER_PROFILES_LOCAL_CACHE,
   PROD_PRESENCE_LOCAL_CACHE,
   PROD_INACTIVITY_THRESHOLD_MS,
+  SHARED_DRIVE_GALLERY_FOLDER_ID,
   ExtendedProductionPresence,
 } from '../utils/productionActivityTracker';
 import { MASTER_DB_APPS_SCRIPT_URL } from './cuadreF/cuadreFTypes';
@@ -62,16 +62,6 @@ export const PRESET_AVATARS = [
   { id: 'analytics', label: 'KPIs', bg: 'from-indigo-500 to-violet-700', emoji: '📊' },
   { id: 'star', label: 'Líder', bg: 'from-amber-400 to-yellow-600', emoji: '⭐' },
 ];
-
-export function extractDriveFolderId(rawInput?: string): string {
-  const clean = String(rawInput || '').trim();
-  if (!clean) return '';
-  const folderMatch = clean.match(/\/folders\/([a-zA-Z0-9_-]+)/);
-  if (folderMatch) return folderMatch[1];
-  const idParamMatch = clean.match(/[?&]id=([a-zA-Z0-9_-]+)/);
-  if (idParamMatch) return idParamMatch[1];
-  return clean;
-}
 
 export function renderAvatarContent(
   picture: string | undefined,
@@ -125,8 +115,6 @@ export interface ZoomedUserProfileData {
   picture?: string;
   email?: string;
   phone?: string;
-  slackUrl?: string;
-  driveFolderId?: string;
   location?: string;
 }
 
@@ -146,18 +134,29 @@ export const UserProfileZoomModal: React.FC<{
   const [driveImages, setDriveImages] = useState<DriveGalleryImage[]>([]);
   const [loadingGallery, setLoadingGallery] = useState<boolean>(false);
   const [selectedGalleryImg, setSelectedGalleryImg] = useState<DriveGalleryImage | null>(null);
-  const [folderInput, setFolderInput] = useState<string>('');
-  const [savingFolder, setSavingFolder] = useState<boolean>(false);
 
   const normUserId = profile ? normalizeProdUser(profile.userId) : '';
-  const stored = normUserId ? (getStoredUserProfile(normUserId) as any) : {};
+  const stored = normUserId ? getStoredUserProfile(normUserId) : {};
 
   const resolvedEmail = profile?.email || stored?.email || '';
   const resolvedPhone = profile?.phone || stored?.phone || '';
-  const resolvedSlack = profile?.slackUrl || stored?.slackUrl || '';
-  const resolvedDriveFolder = extractDriveFolderId(
-    profile?.driveFolderId || stored?.driveFolderId || ''
-  );
+
+  // Detectar si quien está viendo la ficha es Juan Mercado (JMERCADO)
+  const isViewerJuanMercado = React.useMemo(() => {
+    try {
+      const currentViewer = normalizeProdUser(
+        sessionStorage.getItem('authenticated_user') || localStorage.getItem('authenticated_user')
+      );
+      const currentViewerEmail = String(
+        sessionStorage.getItem('authenticated_email') ||
+          localStorage.getItem('authenticated_email') ||
+          ''
+      ).toLowerCase();
+      return currentViewer === 'JMERCADO' || currentViewerEmail.includes('juan.mercado');
+    } catch {
+      return false;
+    }
+  }, []);
 
   // Obtener todas las áreas / ventanas activas en vivo de este usuario
   const activeAreas = React.useMemo(() => {
@@ -194,16 +193,11 @@ export const UserProfileZoomModal: React.FC<{
     return list;
   }, [normUserId, profile?.location]);
 
-  const fetchDriveGallery = React.useCallback(async (folderId: string) => {
-    const cleanId = extractDriveFolderId(folderId);
-    if (!cleanId) {
-      setDriveImages([]);
-      return;
-    }
+  const fetchDriveGallery = React.useCallback(async () => {
     setLoadingGallery(true);
     try {
       const url = `${MASTER_DB_APPS_SCRIPT_URL}?action=GET_DRIVE_FOLDER_IMAGES&folderId=${encodeURIComponent(
-        cleanId
+        SHARED_DRIVE_GALLERY_FOLDER_ID
       )}`;
       const res = await fetch(url);
       const data = await res.json();
@@ -222,66 +216,12 @@ export const UserProfileZoomModal: React.FC<{
   useEffect(() => {
     if (!profile) return;
     setSelectedGalleryImg(null);
-    setFolderInput(resolvedDriveFolder);
-    if (resolvedDriveFolder) {
-      fetchDriveGallery(resolvedDriveFolder);
-    } else {
-      setDriveImages([]);
-    }
-  }, [profile, resolvedDriveFolder, fetchDriveGallery]);
-
-  const handleSaveDriveFolder = async () => {
-    if (!normUserId) return;
-    const cleanId = extractDriveFolderId(folderInput);
-    setSavingFolder(true);
-    try {
-      const rawProfiles = localStorage.getItem(USER_PROFILES_LOCAL_CACHE);
-      const localProfiles = rawProfiles ? JSON.parse(rawProfiles) : {};
-      localProfiles[normUserId] = {
-        ...(localProfiles[normUserId] || {}),
-        name: profile?.fullName || getProdUserFullName(normUserId),
-        driveFolderId: cleanId,
-        updatedAt: Date.now(),
-      };
-      localStorage.setItem(USER_PROFILES_LOCAL_CACHE, JSON.stringify(localProfiles));
-
-      if (supabase) {
-        const { data } = await supabase
-          .from('boombah_announcements')
-          .select('message')
-          .eq('id', GLOBAL_USER_AVATARS_DOC_ID)
-          .maybeSingle();
-
-        const cloudMap = data?.message ? JSON.parse(data.message) : {};
-        cloudMap[normUserId] = {
-          ...(cloudMap[normUserId] || {}),
-          driveFolderId: cleanId,
-          updatedAt: Date.now(),
-        };
-        await supabase.from('boombah_announcements').upsert({
-          id: GLOBAL_USER_AVATARS_DOC_ID,
-          message: JSON.stringify(cloudMap),
-          active: true,
-          priority: 'AVISO',
-          updated_by: normUserId,
-          updated_at: new Date().toISOString(),
-        });
-      }
-      window.dispatchEvent(new CustomEvent('boombah_avatars_updated'));
-      if (cleanId) await fetchDriveGallery(cleanId);
-    } catch {} finally {
-      setSavingFolder(false);
-    }
-  };
+    fetchDriveGallery();
+  }, [profile, fetchDriveGallery]);
 
   if (!profile) return null;
 
   const cleanPhoneDigits = resolvedPhone.replace(/[^0-9+]/g, '');
-  const slackHref = resolvedSlack
-    ? resolvedSlack.startsWith('http')
-      ? resolvedSlack
-      : `https://slack.com/app_redirect?channel=${encodeURIComponent(resolvedSlack)}`
-    : 'https://app.slack.com/client';
 
   return (
     <div
@@ -322,15 +262,18 @@ export const UserProfileZoomModal: React.FC<{
             </div>
           </div>
 
-          {/* Información de Contacto Clicable */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-            {/* Correo */}
+          {/* Información de Contacto (Correo de inicio de sesión + Teléfono opcional) */}
+          <div
+            className={`grid grid-cols-1 ${
+              cleanPhoneDigits ? 'sm:grid-cols-2' : 'grid-cols-1'
+            } gap-2 text-xs`}
+          >
             <a
               href={resolvedEmail ? `mailto:${resolvedEmail}` : '#'}
               onClick={(e) => {
                 if (!resolvedEmail) e.preventDefault();
               }}
-              className="flex items-center gap-2 p-2.5 rounded-xl bg-[#0d1017] hover:bg-[#00f2fe]/15 border border-white/10 hover:border-[#00f2fe]/50 transition-colors"
+              className="flex items-center gap-2.5 p-2.5 rounded-xl bg-[#0d1017] hover:bg-[#00f2fe]/15 border border-white/10 hover:border-[#00f2fe]/50 transition-colors"
             >
               <Mail className="w-4 h-4 text-[#00f2fe] shrink-0" />
               <div className="min-w-0">
@@ -341,42 +284,21 @@ export const UserProfileZoomModal: React.FC<{
               </div>
             </a>
 
-            {/* Teléfono */}
-            <a
-              href={cleanPhoneDigits ? `tel:${cleanPhoneDigits}` : '#'}
-              onClick={(e) => {
-                if (!cleanPhoneDigits) e.preventDefault();
-              }}
-              className="flex items-center gap-2 p-2.5 rounded-xl bg-[#0d1017] hover:bg-emerald-500/15 border border-white/10 hover:border-emerald-400/50 transition-colors"
-            >
-              <Phone className="w-4 h-4 text-emerald-400 shrink-0" />
-              <div className="min-w-0">
-                <div className="text-[9px] font-black uppercase text-gray-400">Teléfono</div>
-                <div className="text-[11px] font-mono text-white truncate">
-                  {resolvedPhone || 'No asignado'}
+            {cleanPhoneDigits && (
+              <a
+                href={`tel:${cleanPhoneDigits}`}
+                className="flex items-center gap-2.5 p-2.5 rounded-xl bg-[#0d1017] hover:bg-emerald-500/15 border border-white/10 hover:border-emerald-400/50 transition-colors"
+              >
+                <Phone className="w-4 h-4 text-emerald-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-[9px] font-black uppercase text-gray-400">Teléfono</div>
+                  <div className="text-[11px] font-mono text-white truncate">{resolvedPhone}</div>
                 </div>
-              </div>
-            </a>
-
-            {/* Slack */}
-            <a
-              href={slackHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center gap-2 p-2.5 rounded-xl bg-[#0d1017] hover:bg-fuchsia-500/15 border border-white/10 hover:border-fuchsia-400/50 transition-colors"
-            >
-              <MessageSquare className="w-4 h-4 text-fuchsia-400 shrink-0" />
-              <div className="min-w-0">
-                <div className="text-[9px] font-black uppercase text-gray-400">Slack Directo</div>
-                <div className="text-[11px] font-mono text-fuchsia-300 truncate flex items-center gap-1">
-                  <span>Abrir Slack</span>
-                  <ExternalLink className="w-2.5 h-2.5 shrink-0" />
-                </div>
-              </div>
-            </a>
+              </a>
+            )}
           </div>
 
-          {/* Áreas Activas en Vivo (Clicables para navegar directo) */}
+          {/* Áreas Activas en Vivo (Clicables para navegar directo al módulo) */}
           <div className="bg-[#0d1017] border border-emerald-500/30 rounded-2xl p-3 space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-black uppercase text-emerald-300 flex items-center gap-1.5">
@@ -417,51 +339,45 @@ export const UserProfileZoomModal: React.FC<{
             )}
           </div>
 
-          {/* Galería de Imágenes desde Carpeta de Google Drive */}
+          {/* Galería de Imágenes (Solo lectura visual para todos; enlace a carpeta Drive solo para Juan Mercado) */}
           <div className="bg-[#0d1017] border border-white/10 rounded-2xl p-3 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[10px] font-black uppercase text-amber-300 flex items-center gap-1.5">
                 <ImageIcon className="w-3.5 h-3.5 text-amber-400" />
-                Galería de Imágenes (Carpeta Google Drive)
+                Galería de Imágenes ({driveImages.length})
               </span>
-              {resolvedDriveFolder && (
-                <a
-                  href={`https://drive.google.com/drive/folders/${resolvedDriveFolder}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-[10px] font-mono text-[#00f2fe] hover:underline inline-flex items-center gap-1"
-                >
-                  <FolderOpen className="w-3 h-3" /> Abrir Carpeta Drive
-                </a>
-              )}
-            </div>
 
-            {/* Configurar / Cambiar carpeta de Drive */}
-            <div className="flex items-center gap-1.5">
-              <input
-                type="text"
-                value={folderInput}
-                onChange={(e) => setFolderInput(e.target.value)}
-                placeholder="Pega el enlace o ID de carpeta de Google Drive..."
-                className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#12161f] border border-white/15 text-[11px] font-mono text-white outline-none focus:border-[#00f2fe]"
-              />
-              <button
-                type="button"
-                disabled={savingFolder}
-                onClick={handleSaveDriveFolder}
-                className="px-3 py-1.5 rounded-lg bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-[11px] cursor-pointer disabled:opacity-50"
-              >
-                {savingFolder ? '...' : 'Vincular'}
-              </button>
+              <div className="flex items-center gap-3">
+                {isViewerJuanMercado && (
+                  <a
+                    href={`https://drive.google.com/drive/folders/${SHARED_DRIVE_GALLERY_FOLDER_ID}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[10px] font-mono text-amber-300 hover:underline inline-flex items-center gap-1"
+                  >
+                    <FolderOpen className="w-3 h-3" /> Abrir Carpeta Drive
+                  </a>
+                )}
+
+                <button
+                  type="button"
+                  onClick={fetchDriveGallery}
+                  disabled={loadingGallery}
+                  className="text-[10px] font-mono text-[#00f2fe] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${loadingGallery ? 'animate-spin' : ''}`} />
+                  <span>Actualizar</span>
+                </button>
+              </div>
             </div>
 
             {loadingGallery ? (
               <div className="py-6 text-center text-[11px] text-gray-400 flex items-center justify-center gap-2">
                 <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#00f2fe]" />
-                <span>Cargando fotos desde Google Drive...</span>
+                <span>Cargando fotos...</span>
               </div>
             ) : driveImages.length > 0 ? (
-              <div className="grid grid-cols-3 gap-2 max-h-48 overflow-y-auto custom-scrollbar pr-1">
+              <div className="grid grid-cols-3 gap-2 max-h-52 overflow-y-auto custom-scrollbar pr-1">
                 {driveImages.map((img) => (
                   <button
                     key={img.id}
@@ -484,15 +400,13 @@ export const UserProfileZoomModal: React.FC<{
               </div>
             ) : (
               <p className="text-[11px] text-gray-500 text-center py-3">
-                {resolvedDriveFolder
-                  ? 'Aún no hay imágenes en esta carpeta de Drive. Cada imagen que subas a esa carpeta aparecerá aquí.'
-                  : 'Vincula una carpeta de Google Drive arriba para mostrar aquí automáticamente todas las fotos que se agreguen.'}
+                Sin imágenes publicadas en la galería todavía.
               </p>
             )}
           </div>
         </div>
 
-        {/* Visor ampliado de imagen seleccionada de la galería Drive */}
+        {/* Visor ampliado de imagen seleccionada de la galería */}
         {selectedGalleryImg && (
           <div
             onClick={() => setSelectedGalleryImg(null)}
@@ -611,7 +525,7 @@ export const Header: React.FC<HeaderProps> = ({
   const [isThemeModalOpen, setIsThemeModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'neon' | 'corporate'>('neon');
 
-  // Estado del Avatar y Datos de Contacto Global del Usuario
+  // Estado del Avatar y Teléfono Opcional del Usuario
   const [isAvatarModalOpen, setIsAvatarModalOpen] = useState(false);
   const [savingAvatar, setSavingAvatar] = useState(false);
   const [userAvatar, setUserAvatar] = useState<string>(() => {
@@ -633,15 +547,7 @@ export const Header: React.FC<HeaderProps> = ({
   });
   const [userPhone, setUserPhone] = useState<string>(() => {
     const norm = normalizeProdUser(authenticatedUser);
-    return (getStoredUserProfile(norm) as any)?.phone || '';
-  });
-  const [userSlackUrl, setUserSlackUrl] = useState<string>(() => {
-    const norm = normalizeProdUser(authenticatedUser);
-    return (getStoredUserProfile(norm) as any)?.slackUrl || '';
-  });
-  const [userDriveFolder, setUserDriveFolder] = useState<string>(() => {
-    const norm = normalizeProdUser(authenticatedUser);
-    return (getStoredUserProfile(norm) as any)?.driveFolderId || '';
+    return getStoredUserProfile(norm).phone || '';
   });
   const [googleOriginalAvatar, setGoogleOriginalAvatar] = useState<string>(() => {
     return (
@@ -653,16 +559,32 @@ export const Header: React.FC<HeaderProps> = ({
     );
   });
 
-  // Cargar y sincronizar avatares y contactos desde Supabase al iniciar
+  // Cargar y sincronizar avatares y datos de sesión desde Supabase al iniciar
   useEffect(() => {
     const norm = normalizeProdUser(authenticatedUser);
     const syncAvatarsFromCloud = async () => {
       try {
         const { data: authData } = await supabase.auth.getSession();
+        const sessionUser = authData?.session?.user;
         const gPic =
-          authData?.session?.user?.user_metadata?.avatar_url ||
-          authData?.session?.user?.user_metadata?.picture ||
+          sessionUser?.user_metadata?.avatar_url ||
+          sessionUser?.user_metadata?.picture ||
           '';
+        const gEmail = sessionUser?.email || '';
+        const gPhone = sessionUser?.phone || sessionUser?.user_metadata?.phone || '';
+
+        if (gEmail) {
+          try {
+            sessionStorage.setItem('authenticated_email', gEmail);
+            localStorage.setItem('authenticated_email', gEmail);
+          } catch {}
+        }
+        if (gPhone) {
+          try {
+            sessionStorage.setItem('authenticated_phone', gPhone);
+            localStorage.setItem('authenticated_phone', gPhone);
+          } catch {}
+        }
         if (gPic) {
           setGoogleOriginalAvatar(gPic);
           try {
@@ -679,13 +601,7 @@ export const Header: React.FC<HeaderProps> = ({
         if (data?.message) {
           const cloudMap = JSON.parse(data.message) as Record<
             string,
-            {
-              picture?: string;
-              email?: string;
-              phone?: string;
-              slackUrl?: string;
-              driveFolderId?: string;
-            }
+            { picture?: string; email?: string; phone?: string }
           >;
           const rawProfiles = localStorage.getItem(USER_PROFILES_LOCAL_CACHE);
           const localProfiles = rawProfiles ? JSON.parse(rawProfiles) : {};
@@ -696,10 +612,9 @@ export const Header: React.FC<HeaderProps> = ({
                 ...(localProfiles[uid] || {}),
                 name: getProdUserFullName(uid),
                 email: info.email || localProfiles[uid]?.email || '',
-                picture: info.picture || localProfiles[uid]?.picture || '',
-                phone: info.phone || localProfiles[uid]?.phone || '',
-                slackUrl: info.slackUrl || localProfiles[uid]?.slackUrl || '',
-                driveFolderId: info.driveFolderId || localProfiles[uid]?.driveFolderId || '',
+                picture: info.picture !== undefined ? info.picture : localProfiles[uid]?.picture || '',
+                phone: info.phone !== undefined ? info.phone : localProfiles[uid]?.phone || '',
+                driveFolderId: SHARED_DRIVE_GALLERY_FOLDER_ID,
                 updatedAt: Date.now(),
               };
             }
@@ -712,9 +627,12 @@ export const Header: React.FC<HeaderProps> = ({
             sessionStorage.setItem('authenticated_picture', resolvedMyPic);
             localStorage.setItem('authenticated_picture', resolvedMyPic);
           }
-          if (cloudMap[norm]?.phone) setUserPhone(cloudMap[norm].phone!);
-          if (cloudMap[norm]?.slackUrl) setUserSlackUrl(cloudMap[norm].slackUrl!);
-          if (cloudMap[norm]?.driveFolderId) setUserDriveFolder(cloudMap[norm].driveFolderId!);
+          const resolvedMyPhone = cloudMap[norm]?.phone || gPhone;
+          if (resolvedMyPhone) {
+            setUserPhone(resolvedMyPhone);
+            sessionStorage.setItem('authenticated_phone', resolvedMyPhone);
+            localStorage.setItem('authenticated_phone', resolvedMyPhone);
+          }
           window.dispatchEvent(new CustomEvent('boombah_avatars_updated'));
         } else if (gPic && !userAvatar) {
           setUserAvatar(gPic);
@@ -725,31 +643,26 @@ export const Header: React.FC<HeaderProps> = ({
     syncAvatarsFromCloud();
   }, [authenticatedUser]);
 
-  const handleSaveUserProfile = async (
-    nextPicture: string,
-    overrideContact?: { phone?: string; slackUrl?: string; driveFolderId?: string }
-  ) => {
+  const handleSaveUserProfile = async (nextPicture: string, overridePhone?: string) => {
     const norm = normalizeProdUser(authenticatedUser);
     const fullName = getProdUserFullName(norm);
+    const stored = getStoredUserProfile(norm);
     const email =
       sessionStorage.getItem('authenticated_email') ||
       localStorage.getItem('authenticated_email') ||
+      stored.email ||
       '';
-    const nextPhone = overrideContact?.phone !== undefined ? overrideContact.phone : userPhone;
-    const nextSlack =
-      overrideContact?.slackUrl !== undefined ? overrideContact.slackUrl : userSlackUrl;
-    const nextDrive = extractDriveFolderId(
-      overrideContact?.driveFolderId !== undefined
-        ? overrideContact.driveFolderId
-        : userDriveFolder
-    );
+    const nextPhone = (overridePhone !== undefined ? overridePhone : userPhone).trim();
 
     setSavingAvatar(true);
     setUserAvatar(nextPicture);
+    setUserPhone(nextPhone);
 
     try {
       sessionStorage.setItem('authenticated_picture', nextPicture);
       localStorage.setItem('authenticated_picture', nextPicture);
+      sessionStorage.setItem('authenticated_phone', nextPhone);
+      localStorage.setItem('authenticated_phone', nextPhone);
 
       const rawProfiles = localStorage.getItem(USER_PROFILES_LOCAL_CACHE);
       const localProfiles = rawProfiles ? JSON.parse(rawProfiles) : {};
@@ -757,10 +670,9 @@ export const Header: React.FC<HeaderProps> = ({
         ...(localProfiles[norm] || {}),
         name: fullName,
         email,
-        picture: nextPicture,
         phone: nextPhone,
-        slackUrl: nextSlack,
-        driveFolderId: nextDrive,
+        picture: nextPicture,
+        driveFolderId: SHARED_DRIVE_GALLERY_FOLDER_ID,
         updatedAt: Date.now(),
       };
       localStorage.setItem(USER_PROFILES_LOCAL_CACHE, JSON.stringify(localProfiles));
@@ -776,10 +688,8 @@ export const Header: React.FC<HeaderProps> = ({
         ...(cloudMap[norm] || {}),
         picture: nextPicture,
         email,
-        fullName,
         phone: nextPhone,
-        slackUrl: nextSlack,
-        driveFolderId: nextDrive,
+        fullName,
         updatedAt: Date.now(),
       };
 
@@ -919,7 +829,6 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
 
-  // Filtrado de temas por categoría
   const corporateThemeIds = ['netsuite-erp', 'sap-fiori', 'salesforce-lightning', 'ms-dynamics', 'light-corporate'];
   
   const filteredThemes = THEME_OPTIONS.filter((theme) => {
@@ -928,6 +837,8 @@ export const Header: React.FC<HeaderProps> = ({
     }
     return !corporateThemeIds.includes(theme.id);
   });
+
+  const currentProfileInfo = getStoredUserProfile(authenticatedUser);
 
   return (
     <>
@@ -983,7 +894,6 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* METRICOS GLOBALES DINÁMICOS PERMANENTES */}
         <div className="flex items-center gap-3 bg-[#0d1017] border border-white/10 px-3 py-1 rounded-xl shadow-inner">
-          {/* 1. Órdenes del día */}
           <div className="flex items-center gap-1.5 border-r border-white/10 pr-3">
             <Package className="w-3.5 h-3.5 text-[#39ff14] shrink-0" />
             <div className="text-[10px] md:text-[11px] font-bold whitespace-nowrap">
@@ -998,7 +908,6 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
           </div>
 
-          {/* 2. Porcentaje Acumulado Total del Contenedor */}
           <div className="hidden md:flex items-center gap-2 border-r border-white/10 pr-3">
             <div className="space-y-0.5">
               <div className="flex justify-between items-center text-[9px] font-bold gap-2">
@@ -1016,7 +925,6 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
           </div>
 
-          {/* 3. Mochilas Abiertas */}
           <div className="hidden lg:flex items-center gap-1.5 border-r border-white/10 pr-3">
             <Box className="w-3.5 h-3.5 text-[#00f2fe] shrink-0" />
             <span className="text-[10px] font-bold uppercase text-gray-400">Mochilas:</span>
@@ -1025,7 +933,6 @@ export const Header: React.FC<HeaderProps> = ({
             </span>
           </div>
 
-          {/* 4. Apparel Abiertas */}
           <div className="hidden lg:flex items-center gap-1.5">
             <Shirt className="w-3.5 h-3.5 text-[#ff007f] shrink-0" />
             <span className="text-[10px] font-bold uppercase text-gray-400">Apparel:</span>
@@ -1171,7 +1078,7 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={() => setIsAvatarModalOpen(true)}
-              title="Haz clic para cambiar tu foto, datos de contacto o carpeta de galería"
+              title="Haz clic para cambiar tu foto o teléfono opcional"
               className="group flex items-center gap-2 pl-1 pr-2.5 py-0.5 rounded-full bg-white/5 hover:bg-[#00f2fe]/15 border border-white/15 hover:border-[#00f2fe]/50 text-xs text-white/95 transition-all cursor-pointer"
             >
               <div className="relative">
@@ -1196,7 +1103,7 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </header>
 
-      {/* MODAL SELECTOR DE FOTO / AVATAR + CONTACTO + CARPETA DRIVE */}
+      {/* MODAL SELECTOR DE FOTO / AVATAR GLOBAL + TELÉFONO OPCIONAL */}
       {isAvatarModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md no-print">
           <div className="bg-[#12161f] border border-[#00f2fe]/45 rounded-2xl w-full max-w-md max-h-[88vh] flex flex-col p-5 shadow-[0_0_40px_rgba(0,242,254,0.25)] space-y-4">
@@ -1204,7 +1111,7 @@ export const Header: React.FC<HeaderProps> = ({
               <div className="flex items-center gap-2">
                 <UserCheck className="w-4 h-4 text-[#00f2fe]" />
                 <span className="text-xs font-black uppercase text-[#00f2fe] tracking-wider">
-                  Perfil, Avatar & Contacto Global
+                  Foto & Perfil de Colaborador
                 </span>
               </div>
               <button
@@ -1217,16 +1124,21 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
 
             <div className="overflow-y-auto custom-scrollbar space-y-4 pr-1">
-              {/* Vista previa actual */}
+              {/* Vista previa actual con correo tomado del inicio de sesión */}
               <div className="flex items-center gap-3.5 p-3 rounded-xl bg-[#0d1017] border border-white/10">
                 {renderAvatarContent(userAvatar, authenticatedUser, 'w-14 h-14 text-lg')}
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-black text-white uppercase truncate">
                     {getProdUserFullName(authenticatedUser)}
                   </div>
+                  {currentProfileInfo.email && (
+                    <div className="text-[11px] font-mono text-[#00f2fe] truncate">
+                      {currentProfileInfo.email}
+                    </div>
+                  )}
                   <div className="text-[11px] text-gray-400 mt-0.5">
                     {savingAvatar
-                      ? 'Sincronizando en toda la app...'
+                      ? 'Sincronizando perfil en toda la app...'
                       : 'Se muestra en toda la app y al abrir tu ficha.'}
                   </div>
                 </div>
@@ -1267,47 +1179,18 @@ export const Header: React.FC<HeaderProps> = ({
                 )}
               </div>
 
-              {/* Datos de Contacto y Carpeta Drive */}
-              <div className="space-y-2.5 bg-[#0d1017] p-3 rounded-xl border border-white/10 text-xs">
-                <div className="text-[10px] font-black uppercase text-amber-300">
-                  Contacto Directo & Galería Drive
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold text-gray-400 mb-1">
-                    Teléfono / WhatsApp
-                  </label>
-                  <input
-                    type="text"
-                    value={userPhone}
-                    onChange={(e) => setUserPhone(e.target.value)}
-                    placeholder="Ej: +1 809-555-0123"
-                    className="w-full px-3 py-1.5 rounded-lg bg-[#12161f] border border-white/15 text-white font-mono outline-none focus:border-[#00f2fe]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold text-gray-400 mb-1">
-                    Enlace o ID de Usuario en Slack
-                  </label>
-                  <input
-                    type="text"
-                    value={userSlackUrl}
-                    onChange={(e) => setUserSlackUrl(e.target.value)}
-                    placeholder="Ej: https://boombah.slack.com/team/U12345"
-                    className="w-full px-3 py-1.5 rounded-lg bg-[#12161f] border border-white/15 text-white font-mono outline-none focus:border-[#00f2fe]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold text-gray-400 mb-1">
-                    Carpeta de Google Drive (Galería de Imágenes)
-                  </label>
-                  <input
-                    type="text"
-                    value={userDriveFolder}
-                    onChange={(e) => setUserDriveFolder(e.target.value)}
-                    placeholder="Pega el link de tu carpeta de Drive..."
-                    className="w-full px-3 py-1.5 rounded-lg bg-[#12161f] border border-white/15 text-white font-mono outline-none focus:border-[#00f2fe]"
-                  />
-                </div>
+              {/* Teléfono opcional manual */}
+              <div className="bg-[#0d1017] p-3 rounded-xl border border-white/10 text-xs space-y-1.5">
+                <label className="block text-[10px] font-black uppercase text-gray-400">
+                  Teléfono / WhatsApp (Opcional)
+                </label>
+                <input
+                  type="text"
+                  value={userPhone}
+                  onChange={(e) => setUserPhone(e.target.value)}
+                  placeholder="Ej: +1 809-555-0123"
+                  className="w-full px-3 py-1.5 rounded-lg bg-[#12161f] border border-white/15 text-white font-mono outline-none focus:border-[#00f2fe]"
+                />
               </div>
 
               {/* Galería de imágenes de muestra / predeterminadas */}
@@ -1315,7 +1198,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <div className="text-[10px] font-black uppercase tracking-wider text-gray-400">
                   O elige un avatar de muestra predeterminado:
                 </div>
-                <div className="grid grid-cols-4 gap-2 max-h-44 overflow-y-auto custom-scrollbar pr-1">
+                <div className="grid grid-cols-4 gap-2 max-h-48 overflow-y-auto custom-scrollbar pr-1">
                   {PRESET_AVATARS.map((preset) => {
                     const token = `preset:${preset.id}`;
                     const isSelected = userAvatar === token;
@@ -1345,15 +1228,11 @@ export const Header: React.FC<HeaderProps> = ({
               </div>
             </div>
 
-            <div className="pt-2 border-t border-white/10 flex justify-end gap-2 shrink-0">
+            <div className="pt-2 border-t border-white/10 text-right shrink-0">
               <button
                 type="button"
                 onClick={async () => {
-                  await handleSaveUserProfile(userAvatar, {
-                    phone: userPhone,
-                    slackUrl: userSlackUrl,
-                    driveFolderId: userDriveFolder,
-                  });
+                  await handleSaveUserProfile(userAvatar, userPhone);
                   setIsAvatarModalOpen(false);
                 }}
                 className="px-5 py-2 bg-[#00f2fe] text-[#0b0e14] font-black rounded-xl text-xs hover:bg-[#00f2fe]/85 transition-all cursor-pointer"
