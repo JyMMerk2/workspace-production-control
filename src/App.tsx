@@ -27,7 +27,10 @@ import { InventoryDesgloseView } from './components/InventoryDesgloseView';
 import { PaseInventarioView } from './views/PaseInventarioView';
 import { InventarioKpiUsuariosView } from './views/InventarioKpiUsuariosView';
 import { ProductionKpiView } from './views/ProductionKpiView';
-import { logProductionActivity } from './utils/productionActivityTracker';
+import {
+  logProductionActivity,
+  publishProductionPresence,
+} from './utils/productionActivityTracker';
 import ProductionControlToolbar from './components/ProductionControlToolbar';
 import { FeaturesTicker } from './components/FeaturesTicker';
 import { UpdatesHistoryView } from './components/UpdatesHistoryView';
@@ -191,6 +194,38 @@ export default function App() {
       document.title = `${currentTabTitle} - Boombah Workspace`;
     }
   }, [activeTab, activeSubTabGid, currentTabTitle]);
+
+  // Publicar presencia global en vivo para cualquier vista o Google Sheet embebido
+  useEffect(() => {
+    if (!authenticatedUser) return;
+    const tabStr = String(activeTab);
+    // Cuadre M y Cuadre F publican su propia ubicación granular (Inicio, Modo Digitación, Modo Cuadre, Supervisor, Match)
+    if (tabStr === 'cuadre-m' || tabStr === 'cuadre-f') return;
+
+    const isEmbeddedSheet = activeTab in SHEETS_CONFIG;
+    const sectionLabel = isEmbeddedSheet
+      ? `Sheet • ${currentTabTitle}`
+      : currentTabTitle || tabStr.toUpperCase();
+
+    publishProductionPresence(
+      authenticatedUser,
+      isEmbeddedSheet ? ('GOOGLE_SHEET' as any) : ('WORKSPACE' as any),
+      'EN_LINEA',
+      sectionLabel
+    );
+
+    const iv = setInterval(() => {
+      if (document.hidden) return;
+      publishProductionPresence(
+        authenticatedUser,
+        isEmbeddedSheet ? ('GOOGLE_SHEET' as any) : ('WORKSPACE' as any),
+        'EN_LINEA',
+        sectionLabel
+      );
+    }, 6000);
+
+    return () => clearInterval(iv);
+  }, [authenticatedUser, activeTab, activeSubTabGid, currentTabTitle]);
 
   // Selector de Temas / Apariencia
   const [currentTheme, setCurrentTheme] = useState<ThemeType>(() => {
