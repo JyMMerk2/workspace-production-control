@@ -26,9 +26,12 @@ import {
   RotateCcw,
   PauseCircle,
   Clock,
+  ExternalLink,
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
 import { PaseActiveSession } from './PaseInventarioView';
+import { renderAvatarContent, GLOBAL_USER_AVATARS_DOC_ID } from '../components/Header';
+import { getStoredUserProfile, USER_PROFILES_LOCAL_CACHE } from '../utils/productionActivityTracker';
 
 export interface Nave6ActivityEvent {
   id: string;
@@ -69,6 +72,7 @@ interface SheetSummaryStats {
 
 interface InventarioKpiUsuariosViewProps {
   authenticatedUser?: string | null;
+  onNavigateToOperatorLocation?: (target: 'PASE' | 'DESGLOSE', detail?: string) => void;
 }
 
 type DateRangeFilter = 'SEASON' | 'TODAY' | 'YESTERDAY' | 'WEEK' | 'CUSTOM_DAY';
@@ -249,8 +253,24 @@ function parseCSVExact(text: string): string[][] {
 
 export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps> = ({
   authenticatedUser,
+  onNavigateToOperatorLocation,
 }) => {
   const [activeTab, setActiveTab] = useState<KpiTabKey>('LIVE_RENDIMIENTO');
+  const [avatarVersion, setAvatarVersion] = useState<number>(0);
+
+  useEffect(() => {
+    const onAvatarsUpdated = () => setAvatarVersion((v) => v + 1);
+    window.addEventListener('boombah_avatars_updated', onAvatarsUpdated);
+    return () => window.removeEventListener('boombah_avatars_updated', onAvatarsUpdated);
+  }, []);
+
+  const getOperatorAvatar = useCallback(
+    (userId: string) => {
+      void avatarVersion;
+      return getStoredUserProfile(userId)?.picture;
+    },
+    [avatarVersion]
+  );
 
   const [events, setEvents] = useState<Nave6ActivityEvent[]>(() => {
     try {
@@ -553,6 +573,11 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                 .select('message')
                 .eq('id', 'global_nave6_hidden_operators')
                 .maybeSingle(),
+              supabase
+                .from('boombah_announcements')
+                .select('message')
+                .eq('id', GLOBAL_USER_AVATARS_DOC_ID)
+                .maybeSingle(),
             ]).catch(() => null)
           : Promise.resolve(null),
       ]);
@@ -587,7 +612,39 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       } catch {}
 
       if (supabaseRes) {
-        const [{ data }, { data: digData }, { data: opsData }, { data: paseData }, { data: hiddenData }] = supabaseRes;
+        const [
+          { data },
+          { data: digData },
+          { data: opsData },
+          { data: paseData },
+          { data: hiddenData },
+          { data: avatarsData },
+        ] = supabaseRes;
+
+        if (avatarsData?.message) {
+          try {
+            const cloudAvatars = JSON.parse(avatarsData.message);
+            const rawLocal = localStorage.getItem(USER_PROFILES_LOCAL_CACHE);
+            const localProfiles = rawLocal ? JSON.parse(rawLocal) : {};
+            let changed = false;
+            Object.entries(cloudAvatars).forEach(([uid, info]: [string, any]) => {
+              if (info?.picture && localProfiles[uid]?.picture !== info.picture) {
+                localProfiles[uid] = {
+                  ...(localProfiles[uid] || {}),
+                  name: getOperatorFullName(uid),
+                  email: info.email || localProfiles[uid]?.email || '',
+                  picture: info.picture,
+                  updatedAt: Date.now(),
+                };
+                changed = true;
+              }
+            });
+            if (changed) {
+              localStorage.setItem(USER_PROFILES_LOCAL_CACHE, JSON.stringify(localProfiles));
+              setAvatarVersion((v) => v + 1);
+            }
+          } catch {}
+        }
 
         if (hiddenData?.message) {
           try {
@@ -1049,6 +1106,23 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
 
     return { activeLiveOperators: liveList, pausedOperators: pausedList };
   }, [lotesActivos, paseSessions, events, hiddenOperatorsSet, lastGlobalActionByOperator, clockNow]);
+
+  const handleJumpToOperatorWork = useCallback(
+    (userId: string) => {
+      if (!onNavigateToOperatorLocation) {
+        handleOpenOperatorDetail(userId, 'ALL');
+        return;
+      }
+      const liveInfo = activeLiveOperators.find((op) => op.usuario === userId);
+      const pausedInfo = pausedOperators.find((op) => op.usuario === userId);
+      const detailText = liveInfo?.paseDetalle || (liveInfo?.lotes || pausedInfo?.lotes || []).join(', ');
+      const isPase = Boolean(
+        liveInfo?.paseDetalle && liveInfo.paseDetalle.toUpperCase().includes('PASE')
+      );
+      onNavigateToOperatorLocation(isPase ? 'PASE' : 'DESGLOSE', detailText);
+    },
+    [onNavigateToOperatorLocation, handleOpenOperatorDetail, activeLiveOperators, pausedOperators]
+  );
 
   const eventsByDateRange = useMemo(() => {
     const now = new Date();
@@ -1666,7 +1740,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                 )}
               </div>
               <span className="text-[10px] text-gray-400 font-mono">
-                Si un lote pasa más de 10 min sin movimientos, pasa automáticamente a En Pausa
+                Haz clic en el nombre del operador para ir directamente a donde está trabajando
               </span>
             </div>
 
@@ -1678,16 +1752,22 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                     <button
                       key={op.usuario}
                       type="button"
-                      onClick={() => handleOpenOperatorDetail(isSelected ? 'ALL' : op.usuario, 'ALL')}
-                      title="Clic para ver los artículos procesados por este operador"
+                      onClick={() => handleJumpToOperatorWork(op.usuario)}
+                      title="Clic para ir adonde está trabajando este operador"
                       className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs transition-colors cursor-pointer ${
                         isSelected
                           ? 'bg-[#00f2fe]/20 border-[#00f2fe] text-white'
-                          : 'bg-[#0d1017] border-emerald-500/35 hover:border-emerald-400 text-gray-200'
+                          : 'bg-[#0d1017] border-emerald-500/35 hover:border-[#00f2fe] text-gray-200'
                       }`}
                     >
-                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                      <span className="font-black text-white">{op.fullName}</span>
+                      <div className="relative">
+                        {renderAvatarContent(getOperatorAvatar(op.usuario), op.fullName, 'w-6 h-6 text-[10px]')}
+                        <span className="w-2 h-2 rounded-full bg-emerald-400 border border-[#0d1017] absolute -bottom-0.5 -right-0.5" />
+                      </div>
+                      <span className="font-black text-white hover:text-[#00f2fe] inline-flex items-center gap-1">
+                        <span>{op.fullName}</span>
+                        <ExternalLink className="w-3 h-3 text-[#00f2fe]" />
+                      </span>
                       <span className="text-[10px] font-mono text-gray-400">({op.usuario})</span>
                       {op.lotes.length > 0 && (
                         <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/30 text-[10px] font-mono font-bold text-emerald-300">
@@ -1710,18 +1790,22 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                   <button
                     key={`paused_${p.usuario}`}
                     type="button"
-                    onClick={() => handleOpenOperatorDetail(p.usuario, 'ALL')}
-                    title={`En pausa desde ${p.pausedSinceTime || '—'}`}
+                    onClick={() => handleJumpToOperatorWork(p.usuario)}
+                    title={`En pausa desde ${p.pausedSinceTime || '—'} • Clic para abrir su lote`}
                     className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/15 text-xs text-amber-200 transition-colors cursor-pointer"
                   >
+                    {renderAvatarContent(getOperatorAvatar(p.usuario), p.fullName, 'w-6 h-6 text-[10px]')}
                     <PauseCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    <span className="font-black text-white">{p.fullName}</span>
+                    <span className="font-black text-white inline-flex items-center gap-1">
+                      <span>{p.fullName}</span>
+                      <ExternalLink className="w-3 h-3 text-amber-300" />
+                    </span>
                     <span className="text-[10px] font-mono text-gray-400">({p.usuario})</span>
                     <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-[10px] font-mono font-bold text-amber-300">
                       Lote: {p.lotes.join(', ')}
                     </span>
                     <span className="text-[10px] font-mono text-amber-200/90">
-                      • En pausa desde <strong>{p.pausedSinceTime || '—'}</strong>{' '}
+                      - En pausa desde <strong>{p.pausedSinceTime || '—'}</strong>{' '}
                       {p.elapsedLabel ? `(${p.elapsedLabel})` : ''}
                     </span>
                   </button>
@@ -1744,7 +1828,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                 </h2>
               </div>
               <span className="text-[11px] text-gray-400">
-                Haz clic en una métrica de la tarjeta para filtrarla, o en el nombre para ver todo
+                Haz clic en una métrica de la tarjeta para filtrarla, o en el nombre para ir a su módulo
               </span>
             </div>
 
@@ -1905,7 +1989,14 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                           <span className="font-mono text-[10px] font-black text-amber-400">
                             #{idx + 1}
                           </span>
-                          <span className="font-black text-white uppercase">{u.fullName}</span>
+                          {renderAvatarContent(getOperatorAvatar(u.usuario), u.fullName, 'w-5 h-5 text-[9px]')}
+                          <button
+                            type="button"
+                            onClick={() => handleJumpToOperatorWork(u.usuario)}
+                            className="font-black text-white hover:text-[#00f2fe] uppercase cursor-pointer"
+                          >
+                            {u.fullName}
+                          </button>
                           <span className="text-[10px] font-mono text-gray-400">({u.usuario})</span>
                         </div>
                         <div className="flex items-center gap-3 font-mono text-[11px]">
@@ -1976,17 +2067,29 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="w-6 h-6 rounded-full border font-black text-xs flex items-center justify-center bg-amber-500/20 border-amber-400/40 text-amber-300">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-6 h-6 rounded-full border font-black text-xs flex items-center justify-center bg-amber-500/20 border-amber-400/40 text-amber-300 shrink-0">
                             {idx === 0 && u.totalAcciones > 0 ? (
                               <Award className="w-3.5 h-3.5" />
                             ) : (
                               idx + 1
                             )}
                           </span>
-                          <div>
+                          {renderAvatarContent(getOperatorAvatar(u.usuario), u.fullName, 'w-8 h-8 text-xs')}
+                          <div className="min-w-0">
                             <div className="text-xs font-black text-white uppercase flex flex-wrap items-center gap-1.5">
-                              <span>{u.fullName}</span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleJumpToOperatorWork(u.usuario);
+                                }}
+                                title="Clic para ir adonde está trabajando este operador"
+                                className="hover:text-[#00f2fe] underline decoration-white/20 hover:decoration-[#00f2fe] inline-flex items-center gap-1 cursor-pointer text-left truncate"
+                              >
+                                <span className="truncate">{u.fullName}</span>
+                                <ExternalLink className="w-3 h-3 text-[#00f2fe] shrink-0" />
+                              </button>
                               <span className="text-[10px] font-mono text-gray-400">
                                 ({u.usuario})
                               </span>
@@ -2006,7 +2109,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                                 </span>
                               )}
                             </div>
-                            <div className="text-[10px] text-gray-400">
+                            <div className="text-[10px] text-gray-400 truncate">
                               {isPaused && u.pausedInfo
                                 ? `En pausa desde ${u.pausedInfo.pausedSinceTime || '—'} (${u.pausedInfo.elapsedLabel})`
                                 : `Última actividad: ${u.ultimaActividad}`}
@@ -2014,7 +2117,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                           </div>
                         </div>
 
-                        <div className="text-right">
+                        <div className="text-right shrink-0">
                           <div className="text-base font-black text-[#00f2fe]">
                             {u.totalAcciones.toLocaleString()}
                           </div>
@@ -2333,6 +2436,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                           <span className="font-mono text-[10px] font-black text-amber-400">
                             #{idx + 1}
                           </span>
+                          {renderAvatarContent(getOperatorAvatar(u.usuario), u.fullName, 'w-5 h-5 text-[9px]')}
                           <span className="font-black text-white uppercase">{u.fullName}</span>
                           <span className="text-[10px] font-mono text-gray-400">({u.usuario})</span>
                         </div>
@@ -2447,8 +2551,13 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                     return (
                       <tr key={ev.id} className="hover:bg-white/5">
                         <td className="py-2 px-3 uppercase">
-                          <div className="font-black text-white">{fullName}</div>
-                          <div className="text-[10px] font-mono text-gray-400">{userId}</div>
+                          <div className="flex items-center gap-2">
+                            {renderAvatarContent(getOperatorAvatar(userId), fullName, 'w-6 h-6 text-[10px]')}
+                            <div>
+                              <div className="font-black text-white">{fullName}</div>
+                              <div className="text-[10px] font-mono text-gray-400">{userId}</div>
+                            </div>
+                          </div>
                         </td>
                         <td className="py-2 px-3">{getActionBadge(ev.accion)}</td>
                         <td className="py-2 px-3 font-mono font-bold text-amber-400">{ev.codigo}</td>
@@ -2622,26 +2731,29 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                           : 'bg-[#0d1017] border-white/10'
                       }`}
                     >
-                      <div className="space-y-0.5">
-                        <div className="font-black text-white uppercase flex items-center gap-2">
-                          <span>{op.fullName}</span>
-                          <span className="text-[10px] font-mono text-gray-400">({op.usuario})</span>
-                          {isHidden ? (
-                            <span className="px-2 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-[9px] font-mono text-rose-300">
-                              RETIRADO
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[9px] font-mono text-emerald-300">
-                              VISIBLE
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-gray-400">
-                          Acciones en período:{' '}
-                          <strong className="text-gray-200">
-                            {op.totalAcciones.toLocaleString()}
-                          </strong>{' '}
-                          • {op.ultimaActividad}
+                      <div className="flex items-center gap-2.5">
+                        {renderAvatarContent(getOperatorAvatar(op.usuario), op.fullName, 'w-8 h-8 text-xs')}
+                        <div className="space-y-0.5">
+                          <div className="font-black text-white uppercase flex items-center gap-2">
+                            <span>{op.fullName}</span>
+                            <span className="text-[10px] font-mono text-gray-400">({op.usuario})</span>
+                            {isHidden ? (
+                              <span className="px-2 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-[9px] font-mono text-rose-300">
+                                RETIRADO
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[9px] font-mono text-emerald-300">
+                                VISIBLE
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-gray-400">
+                            Acciones en período:{' '}
+                            <strong className="text-gray-200">
+                              {op.totalAcciones.toLocaleString()}
+                            </strong>{' '}
+                            - {op.ultimaActividad}
+                          </div>
                         </div>
                       </div>
 
