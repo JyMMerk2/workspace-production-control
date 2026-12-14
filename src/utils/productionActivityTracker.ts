@@ -13,6 +13,9 @@ export const PROD_BROADCAST_CHANNEL = 'boombah_prod_realtime_channel_v1';
 export const USER_PROFILES_LOCAL_CACHE = 'boombah_user_profiles_v1';
 export const GLOBAL_USER_AVATARS_DOC_ID = 'boombah_global_user_avatars_v1';
 
+// Carpeta compartida de Google Drive para la galería visual de perfiles (solo lectura para colaboradores)
+export const SHARED_DRIVE_GALLERY_FOLDER_ID = '1n5Kd0h5jAyoEsNRnoGp8GwENa_Bgi9K4';
+
 // Igual que en KPIs de Inventario: tras 10 minutos sin interacción real pasa de EN VIVO a EN PAUSA
 export const PROD_INACTIVITY_THRESHOLD_MS = 10 * 60 * 1000;
 
@@ -51,6 +54,7 @@ export interface ExtendedProductionPresence extends ProductionUserPresence {
   lastInteractionAt?: number;
   email?: string;
   picture?: string;
+  phone?: string;
 }
 
 export function getCurrentProdTabId(): string {
@@ -97,7 +101,6 @@ export function normalizeProdUser(raw?: string | null): string {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/\s+/g, ' ');
 
-  // 1. Diferenciar explícitamente Juan Rafael Mercado Rosa antes de evaluar "JUAN"
   if (
     clean.includes('RAFAEL') ||
     (clean.includes('JUAN') && clean.includes('ROSA')) ||
@@ -146,9 +149,32 @@ export function getProdUserFullName(userId: string): string {
   return FULL_NAME_MAP[norm] || norm;
 }
 
-export function getStoredUserProfile(userId: string): { email?: string; picture?: string } {
+export function getStoredUserProfile(userId: string): {
+  email?: string;
+  picture?: string;
+  phone?: string;
+  driveFolderId?: string;
+} {
   const norm = normalizeProdUser(userId);
   const fullName = getProdUserFullName(norm);
+  let sessionEmail = '';
+  let sessionPhone = '';
+  try {
+    const currentNorm = normalizeProdUser(
+      sessionStorage.getItem('authenticated_user') || localStorage.getItem('authenticated_user')
+    );
+    if (currentNorm === norm) {
+      sessionEmail =
+        sessionStorage.getItem('authenticated_email') ||
+        localStorage.getItem('authenticated_email') ||
+        '';
+      sessionPhone =
+        sessionStorage.getItem('authenticated_phone') ||
+        localStorage.getItem('authenticated_phone') ||
+        '';
+    }
+  } catch {}
+
   try {
     const rawMap = localStorage.getItem(USER_PROFILES_LOCAL_CACHE);
     if (rawMap) {
@@ -156,15 +182,19 @@ export function getStoredUserProfile(userId: string): { email?: string; picture?
       const entry = profiles[norm] || profiles[fullName];
       if (entry) {
         return {
-          email: entry.email || USER_EMAIL_MAP[norm],
+          email: sessionEmail || entry.email || USER_EMAIL_MAP[norm],
           picture: entry.picture || undefined,
+          phone: sessionPhone || entry.phone || '',
+          driveFolderId: SHARED_DRIVE_GALLERY_FOLDER_ID,
         };
       }
     }
   } catch {}
   return {
-    email: USER_EMAIL_MAP[norm],
+    email: sessionEmail || USER_EMAIL_MAP[norm],
     picture: undefined,
+    phone: sessionPhone || '',
+    driveFolderId: SHARED_DRIVE_GALLERY_FOLDER_ID,
   };
 }
 
@@ -184,7 +214,7 @@ export async function syncGlobalUserAvatars(force = false): Promise<void> {
     if (!data?.message) return;
     const cloudMap = JSON.parse(data.message) as Record<
       string,
-      { picture?: string; email?: string; fullName?: string }
+      { picture?: string; email?: string; fullName?: string; phone?: string }
     >;
 
     const rawLocal = localStorage.getItem(USER_PROFILES_LOCAL_CACHE);
@@ -193,13 +223,22 @@ export async function syncGlobalUserAvatars(force = false): Promise<void> {
 
     Object.entries(cloudMap).forEach(([uid, info]) => {
       const norm = normalizeProdUser(uid);
-      if (info && typeof info.picture === 'string') {
-        if (localProfiles[norm]?.picture !== info.picture) {
+      if (info) {
+        const nextPic = info.picture !== undefined ? info.picture : localProfiles[norm]?.picture || '';
+        const nextPhone = info.phone !== undefined ? info.phone : localProfiles[norm]?.phone || '';
+        const nextEmail = info.email || localProfiles[norm]?.email || USER_EMAIL_MAP[norm] || '';
+        if (
+          localProfiles[norm]?.picture !== nextPic ||
+          localProfiles[norm]?.phone !== nextPhone ||
+          localProfiles[norm]?.email !== nextEmail
+        ) {
           localProfiles[norm] = {
             ...(localProfiles[norm] || {}),
             name: info.fullName || getProdUserFullName(norm),
-            email: info.email || localProfiles[norm]?.email || USER_EMAIL_MAP[norm] || '',
-            picture: info.picture,
+            email: nextEmail,
+            picture: nextPic,
+            phone: nextPhone,
+            driveFolderId: SHARED_DRIVE_GALLERY_FOLDER_ID,
             updatedAt: Date.now(),
           };
           changed = true;
@@ -221,7 +260,7 @@ export async function publishProductionPresence(
   module: string,
   day: string,
   line: string,
-  rowNumberOrMeta?: number | { email?: string; picture?: string },
+  rowNumberOrMeta?: number | { email?: string; picture?: string; phone?: string },
   field?: string
 ): Promise<void> {
   if (!rawUser) return;
@@ -230,7 +269,6 @@ export async function publishProductionPresence(
   const isFocused = typeof document !== 'undefined' ? document.hasFocus() && !document.hidden : true;
   if (isFocused) markTabInteraction();
 
-  // Mantener sincronizados los avatares globales en segundo plano
   syncGlobalUserAvatars(false);
 
   const lastInteractionAt = getLastTabInteraction();
@@ -241,6 +279,7 @@ export async function publishProductionPresence(
 
   let sessionEmail = metaObj.email;
   let sessionPicture = metaObj.picture;
+  let sessionPhone = metaObj.phone;
   try {
     const currentNorm = normalizeProdUser(
       sessionStorage.getItem('authenticated_user') || localStorage.getItem('authenticated_user')
@@ -258,21 +297,31 @@ export async function publishProductionPresence(
           localStorage.getItem('authenticated_picture') ||
           undefined;
       }
+      if (!sessionPhone) {
+        sessionPhone =
+          sessionStorage.getItem('authenticated_phone') ||
+          localStorage.getItem('authenticated_phone') ||
+          undefined;
+      }
     }
   } catch {}
 
   const storedProfile = getStoredUserProfile(user);
   const resolvedEmail = sessionEmail || storedProfile.email;
   const resolvedPicture = storedProfile.picture || sessionPicture;
+  const resolvedPhone = sessionPhone || storedProfile.phone;
 
-  if (resolvedEmail || resolvedPicture) {
+  if (resolvedEmail || resolvedPicture || resolvedPhone) {
     try {
       const rawProfiles = localStorage.getItem(USER_PROFILES_LOCAL_CACHE);
       const profiles = rawProfiles ? JSON.parse(rawProfiles) : {};
       profiles[user] = {
+        ...(profiles[user] || {}),
         name: getProdUserFullName(user),
         email: resolvedEmail || profiles[user]?.email || '',
         picture: resolvedPicture || profiles[user]?.picture || '',
+        phone: resolvedPhone || profiles[user]?.phone || '',
+        driveFolderId: SHARED_DRIVE_GALLERY_FOLDER_ID,
         updatedAt: Date.now(),
       };
       localStorage.setItem(USER_PROFILES_LOCAL_CACHE, JSON.stringify(profiles));
@@ -291,6 +340,7 @@ export async function publishProductionPresence(
     lastInteractionAt,
     email: resolvedEmail,
     picture: resolvedPicture,
+    phone: resolvedPhone,
     updatedAt: Date.now(),
   };
 
@@ -432,7 +482,6 @@ export async function logProductionActivity(params: {
   } catch {}
 }
 
-// Importa automáticamente mejoras, correcciones y actualizaciones de la app para JMERCADO (JUAN MERCADO)
 export async function syncAppImprovementsForLead(force = false): Promise<number> {
   try {
     const lastSync = Number(localStorage.getItem(GITHUB_SYNC_CACHE_KEY) || '0');
