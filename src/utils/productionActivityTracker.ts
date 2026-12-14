@@ -11,6 +11,7 @@ export const PROD_ACTIVITY_LOCAL_CACHE = 'boombah_prod_kpi_activity_cache_v1';
 export const PROD_PRESENCE_LOCAL_CACHE = 'boombah_prod_kpi_presence_cache_v1';
 export const PROD_BROADCAST_CHANNEL = 'boombah_prod_realtime_channel_v1';
 export const USER_PROFILES_LOCAL_CACHE = 'boombah_user_profiles_v1';
+export const GLOBAL_USER_AVATARS_DOC_ID = 'boombah_global_user_avatars_v1';
 
 // Igual que en KPIs de Inventario: tras 10 minutos sin interacción real pasa de EN VIVO a EN PAUSA
 export const PROD_INACTIVITY_THRESHOLD_MS = 10 * 60 * 1000;
@@ -18,6 +19,7 @@ export const PROD_INACTIVITY_THRESHOLD_MS = 10 * 60 * 1000;
 const TAB_ID_SESSION_KEY = 'boombah_prod_tab_id_v1';
 const LAST_INTERACTION_KEY = 'boombah_prod_last_interaction_v1';
 const GITHUB_SYNC_CACHE_KEY = 'boombah_prod_github_sync_ts_v1';
+const AVATARS_SYNC_CACHE_KEY = 'boombah_avatars_last_sync_v1';
 const GITHUB_COMMITS_URL =
   'https://api.github.com/repos/JyMMerk2/workspace-production-control/commits?per_page=40';
 
@@ -34,13 +36,13 @@ const FULL_NAME_MAP: Record<string, string> = {
 };
 
 export const USER_EMAIL_MAP: Record<string, string> = {
-  JMERCADO: 'juan.mercado@boombah.com',
-  JRMERCADO: 'juan.rafael.mercado@boombah.com',
-  MCAPELLAN: 'mayelin.capellan@boombah.com',
-  NMARTINEZ: 'nicole.martinez@boombah.com',
-  JHILARIO: 'javier.hilario@boombah.com',
-  JMAYOR: 'josue.mayor@boombah.com',
-  NMERCADO: 'nathan.mercado@boombah.com',
+  JMERCADO: 'juan.mercado@dr.boombah.com',
+  JRMERCADO: 'juan.rafael.mercado@dr.boombah.com',
+  MCAPELLAN: 'mayelin.capellan@dr.boombah.com',
+  NMARTINEZ: 'nicole.martinez@dr.boombah.com',
+  JHILARIO: 'javier.hilario@dr.boombah.com',
+  JMAYOR: 'josue.mayor@dr.boombah.com',
+  NMERCADO: 'nathan.mercado@dr.boombah.com',
 };
 
 export interface ExtendedProductionPresence extends ProductionUserPresence {
@@ -166,6 +168,54 @@ export function getStoredUserProfile(userId: string): { email?: string; picture?
   };
 }
 
+export async function syncGlobalUserAvatars(force = false): Promise<void> {
+  try {
+    const lastSync = Number(localStorage.getItem(AVATARS_SYNC_CACHE_KEY) || '0');
+    if (!force && Date.now() - lastSync < 20000) return;
+    if (!supabase) return;
+
+    localStorage.setItem(AVATARS_SYNC_CACHE_KEY, String(Date.now()));
+    const { data } = await supabase
+      .from('boombah_announcements')
+      .select('message')
+      .eq('id', GLOBAL_USER_AVATARS_DOC_ID)
+      .maybeSingle();
+
+    if (!data?.message) return;
+    const cloudMap = JSON.parse(data.message) as Record<
+      string,
+      { picture?: string; email?: string; fullName?: string }
+    >;
+
+    const rawLocal = localStorage.getItem(USER_PROFILES_LOCAL_CACHE);
+    const localProfiles = rawLocal ? JSON.parse(rawLocal) : {};
+    let changed = false;
+
+    Object.entries(cloudMap).forEach(([uid, info]) => {
+      const norm = normalizeProdUser(uid);
+      if (info && typeof info.picture === 'string') {
+        if (localProfiles[norm]?.picture !== info.picture) {
+          localProfiles[norm] = {
+            ...(localProfiles[norm] || {}),
+            name: info.fullName || getProdUserFullName(norm),
+            email: info.email || localProfiles[norm]?.email || USER_EMAIL_MAP[norm] || '',
+            picture: info.picture,
+            updatedAt: Date.now(),
+          };
+          changed = true;
+        }
+      }
+    });
+
+    if (changed) {
+      localStorage.setItem(USER_PROFILES_LOCAL_CACHE, JSON.stringify(localProfiles));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('boombah_avatars_updated'));
+      }
+    }
+  } catch {}
+}
+
 export async function publishProductionPresence(
   rawUser: string | null | undefined,
   module: string,
@@ -179,6 +229,9 @@ export async function publishProductionPresence(
   const tabId = getCurrentProdTabId();
   const isFocused = typeof document !== 'undefined' ? document.hasFocus() && !document.hidden : true;
   if (isFocused) markTabInteraction();
+
+  // Mantener sincronizados los avatares globales en segundo plano
+  syncGlobalUserAvatars(false);
 
   const lastInteractionAt = getLastTabInteraction();
   const presenceKey = `${user}__${tabId}`;
@@ -210,7 +263,7 @@ export async function publishProductionPresence(
 
   const storedProfile = getStoredUserProfile(user);
   const resolvedEmail = sessionEmail || storedProfile.email;
-  const resolvedPicture = sessionPicture || storedProfile.picture;
+  const resolvedPicture = storedProfile.picture || sessionPicture;
 
   if (resolvedEmail || resolvedPicture) {
     try {
