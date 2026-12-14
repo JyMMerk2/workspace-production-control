@@ -3,7 +3,6 @@ import {
   Menu, 
   ChevronUp, 
   RefreshCw, 
-  Shield, 
   LogOut, 
   Sun, 
   Moon, 
@@ -19,12 +18,114 @@ import {
   Share2,
   Mail,
   Copy,
-  Database
+  Database,
+  Camera,
+  Upload,
+  UserCheck,
+  Sparkles,
 } from 'lucide-react';
 import { THEME_OPTIONS } from '../data/themesData';
 import { ThemeType } from '../types';
 import { useAppVersion } from '../hooks/useAppVersion';
 import { useUpdateChecker } from '../hooks/useUpdateChecker';
+import { supabase } from '../data/supabaseClient';
+import {
+  normalizeProdUser,
+  getProdUserFullName,
+  USER_PROFILES_LOCAL_CACHE,
+} from '../utils/productionActivityTracker';
+
+export const GLOBAL_USER_AVATARS_DOC_ID = 'boombah_global_user_avatars_v1';
+
+export const PRESET_AVATARS = [
+  { id: 'cap', label: 'Gorra Pro', bg: 'from-cyan-500 to-blue-700', emoji: '🧢' },
+  { id: 'backpack', label: 'Mochilas', bg: 'from-emerald-500 to-teal-700', emoji: '🎒' },
+  { id: 'jersey', label: 'Apparel / FD', bg: 'from-pink-500 to-rose-700', emoji: '👕' },
+  { id: 'helmet', label: 'Helmets', bg: 'from-amber-500 to-orange-700', emoji: '⛑️' },
+  { id: 'supervisor', label: 'Supervisor', bg: 'from-purple-500 to-indigo-700', emoji: '📋' },
+  { id: 'engineer', label: 'Ingeniería', bg: 'from-sky-500 to-cyan-700', emoji: '⚙️' },
+  { id: 'warehouse', label: 'Inventario', bg: 'from-lime-500 to-emerald-700', emoji: '📦' },
+  { id: 'quality', label: 'Calidad ✅', bg: 'from-teal-400 to-emerald-600', emoji: '🛡️' },
+  { id: 'lightning', label: 'Velocidad', bg: 'from-yellow-400 to-amber-600', emoji: '⚡' },
+  { id: 'target', label: 'Meta 100%', bg: 'from-red-500 to-rose-700', emoji: '🎯' },
+  { id: 'analytics', label: 'KPIs', bg: 'from-indigo-500 to-violet-700', emoji: '📊' },
+  { id: 'star', label: 'Líder', bg: 'from-amber-400 to-yellow-600', emoji: '⭐' },
+];
+
+export function renderAvatarContent(
+  picture: string | undefined,
+  fullName: string,
+  sizeClass = 'w-6 h-6 text-[10px]'
+) {
+  if (picture && picture.startsWith('preset:')) {
+    const presetId = picture.replace('preset:', '');
+    const preset = PRESET_AVATARS.find((p) => p.id === presetId) || PRESET_AVATARS[0];
+    return (
+      <span
+        className={`${sizeClass} rounded-full bg-gradient-to-br ${preset.bg} border border-white/30 flex items-center justify-center shrink-0 shadow-sm select-none`}
+      >
+        <span>{preset.emoji}</span>
+      </span>
+    );
+  }
+
+  if (picture) {
+    return (
+      <img
+        src={picture}
+        alt={fullName}
+        referrerPolicy="no-referrer"
+        className={`${sizeClass} rounded-full object-cover border border-[#00f2fe]/60 shrink-0 shadow-sm`}
+      />
+    );
+  }
+
+  const parts = String(fullName || 'OP')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const initials =
+    parts.length >= 2
+      ? `${parts[0][0]}${parts[1][0]}`.toUpperCase()
+      : parts[0]?.slice(0, 2).toUpperCase() || 'OP';
+
+  return (
+    <span
+      className={`${sizeClass} rounded-full bg-gradient-to-br from-[#00f2fe]/30 to-[#ff007f]/30 border border-[#00f2fe]/50 text-white font-black flex items-center justify-center shrink-0`}
+    >
+      {initials}
+    </span>
+  );
+}
+
+function compressImageToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onload = () => {
+        const size = 140;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(String(ev.target?.result || ''));
+          return;
+        }
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2;
+        const sy = (img.height - minSide) / 2;
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      };
+      img.onerror = reject;
+      img.src = String(ev.target?.result || '');
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
 
 export interface HeaderMetrics {
   totalOrdenesDia?: number;
@@ -79,6 +180,166 @@ export const Header: React.FC<HeaderProps> = ({
   const { updateAvailable, applyUpdate } = useUpdateChecker();
   const [isThemeModalOpen, setIsThemeModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'neon' | 'corporate'>('neon');
+
+  // Estado del Avatar Global del Usuario
+  const [isAvatarModalOpen, setIsAvatarModalOpen] = useState(false);
+  const [savingAvatar, setSavingAvatar] = useState(false);
+  const [userAvatar, setUserAvatar] = useState<string>(() => {
+    try {
+      const norm = normalizeProdUser(authenticatedUser);
+      const rawProfiles = localStorage.getItem(USER_PROFILES_LOCAL_CACHE);
+      if (rawProfiles) {
+        const parsed = JSON.parse(rawProfiles);
+        if (parsed?.[norm]?.picture) return parsed[norm].picture;
+      }
+      return (
+        sessionStorage.getItem('authenticated_picture') ||
+        localStorage.getItem('authenticated_picture') ||
+        ''
+      );
+    } catch {
+      return '';
+    }
+  });
+  const [googleOriginalAvatar, setGoogleOriginalAvatar] = useState<string>(() => {
+    return (
+      sessionStorage.getItem('authenticated_google_picture') ||
+      localStorage.getItem('authenticated_google_picture') ||
+      sessionStorage.getItem('authenticated_picture') ||
+      localStorage.getItem('authenticated_picture') ||
+      ''
+    );
+  });
+
+  // Cargar y sincronizar avatares desde Supabase al iniciar
+  useEffect(() => {
+    const norm = normalizeProdUser(authenticatedUser);
+    const syncAvatarsFromCloud = async () => {
+      try {
+        // 1. Verificar sesión Google en Supabase Auth si existe
+        const { data: authData } = await supabase.auth.getSession();
+        const gPic =
+          authData?.session?.user?.user_metadata?.avatar_url ||
+          authData?.session?.user?.user_metadata?.picture ||
+          '';
+        if (gPic) {
+          setGoogleOriginalAvatar(gPic);
+          try {
+            localStorage.setItem('authenticated_google_picture', gPic);
+          } catch {}
+        }
+
+        // 2. Leer mapa global de avatares de todos los colaboradores en Supabase
+        const { data } = await supabase
+          .from('boombah_announcements')
+          .select('message')
+          .eq('id', GLOBAL_USER_AVATARS_DOC_ID)
+          .maybeSingle();
+
+        if (data?.message) {
+          const cloudMap = JSON.parse(data.message) as Record<
+            string,
+            { picture?: string; email?: string }
+          >;
+          const rawProfiles = localStorage.getItem(USER_PROFILES_LOCAL_CACHE);
+          const localProfiles = rawProfiles ? JSON.parse(rawProfiles) : {};
+
+          Object.entries(cloudMap).forEach(([uid, info]) => {
+            if (info?.picture) {
+              localProfiles[uid] = {
+                ...(localProfiles[uid] || {}),
+                name: getProdUserFullName(uid),
+                email: info.email || localProfiles[uid]?.email || '',
+                picture: info.picture,
+                updatedAt: Date.now(),
+              };
+            }
+          });
+
+          localStorage.setItem(USER_PROFILES_LOCAL_CACHE, JSON.stringify(localProfiles));
+          const resolvedMyPic = cloudMap[norm]?.picture || gPic;
+          if (resolvedMyPic) {
+            setUserAvatar(resolvedMyPic);
+            sessionStorage.setItem('authenticated_picture', resolvedMyPic);
+            localStorage.setItem('authenticated_picture', resolvedMyPic);
+          }
+          window.dispatchEvent(new CustomEvent('boombah_avatars_updated'));
+        } else if (gPic && !userAvatar) {
+          setUserAvatar(gPic);
+        }
+      } catch {}
+    };
+
+    syncAvatarsFromCloud();
+  }, [authenticatedUser]);
+
+  const handleSaveUserAvatar = async (nextPicture: string) => {
+    const norm = normalizeProdUser(authenticatedUser);
+    const fullName = getProdUserFullName(norm);
+    const email =
+      sessionStorage.getItem('authenticated_email') ||
+      localStorage.getItem('authenticated_email') ||
+      '';
+
+    setSavingAvatar(true);
+    setUserAvatar(nextPicture);
+
+    try {
+      sessionStorage.setItem('authenticated_picture', nextPicture);
+      localStorage.setItem('authenticated_picture', nextPicture);
+
+      const rawProfiles = localStorage.getItem(USER_PROFILES_LOCAL_CACHE);
+      const localProfiles = rawProfiles ? JSON.parse(rawProfiles) : {};
+      localProfiles[norm] = {
+        ...(localProfiles[norm] || {}),
+        name: fullName,
+        email,
+        picture: nextPicture,
+        updatedAt: Date.now(),
+      };
+      localStorage.setItem(USER_PROFILES_LOCAL_CACHE, JSON.stringify(localProfiles));
+
+      // Guardar en Supabase para que todos los colaboradores y módulos lo vean al instante
+      const { data } = await supabase
+        .from('boombah_announcements')
+        .select('message')
+        .eq('id', GLOBAL_USER_AVATARS_DOC_ID)
+        .maybeSingle();
+
+      const cloudMap = data?.message ? JSON.parse(data.message) : {};
+      cloudMap[norm] = {
+        picture: nextPicture,
+        email,
+        fullName,
+        updatedAt: Date.now(),
+      };
+
+      await supabase.from('boombah_announcements').upsert({
+        id: GLOBAL_USER_AVATARS_DOC_ID,
+        message: JSON.stringify(cloudMap),
+        active: true,
+        priority: 'AVISO',
+        updated_by: norm,
+        updated_at: new Date().toISOString(),
+      });
+
+      window.dispatchEvent(new CustomEvent('boombah_avatars_updated'));
+    } catch {} finally {
+      setSavingAvatar(false);
+    }
+  };
+
+  const handleAvatarFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const compressed = await compressImageToDataUrl(file);
+      if (compressed) {
+        await handleSaveUserAvatar(compressed);
+      }
+    } catch {}
+    e.target.value = '';
+  };
 
   // Congelar la versión con la que cargó esta pestaña hasta que el usuario reinicie o pulse Ctrl+F5
   useEffect(() => {
@@ -305,7 +566,7 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
 
-        {/* Controles de la Derecha (Update, Cargar BD Discreto, Compartir, Temas, Sincronización, Usuario y Sesión) */}
+        {/* Controles de la Derecha (Update, Cargar BD Discreto, Compartir, Temas, Sincronización, Usuario con Avatar y Sesión) */}
         <div className="flex items-center gap-2">
           {/* BOTÓN ESTILO CHROME CUANDO HAY NUEVA ACTUALIZACIÓN LISTA */}
           {updateAvailable && (
@@ -440,11 +701,24 @@ export const Header: React.FC<HeaderProps> = ({
             <span>{isLiveConnection ? 'En Vivo' : 'Local Sync'}</span>
           </div>
 
+          {/* Usuario con Avatar Clicable para Cambiar Foto o Elegir Avatar de Muestra */}
           <div className="flex items-center gap-1.5 pl-1 border-l border-white/10">
-            <div className="flex items-center gap-1 px-2 py-0.5 rounded bg-white/5 border border-white/10 text-xs text-white/90">
-              <Shield className="w-3 h-3 text-[#39ff14]" />
-              <span className="font-semibold uppercase">{authenticatedUser}</span>
-            </div>
+            <button
+              type="button"
+              onClick={() => setIsAvatarModalOpen(true)}
+              title="Haz clic para cambiar tu foto o elegir un avatar (se actualiza en toda la app)"
+              className="group flex items-center gap-2 pl-1 pr-2.5 py-0.5 rounded-full bg-white/5 hover:bg-[#00f2fe]/15 border border-white/15 hover:border-[#00f2fe]/50 text-xs text-white/95 transition-all cursor-pointer"
+            >
+              <div className="relative">
+                {renderAvatarContent(userAvatar, authenticatedUser, 'w-6 h-6 text-[10px]')}
+                <span className="w-2 h-2 rounded-full bg-[#39ff14] border border-[#12161f] absolute -bottom-0.5 -right-0.5" />
+              </div>
+              <span className="font-bold uppercase tracking-wide group-hover:text-[#00f2fe] transition-colors">
+                {authenticatedUser}
+              </span>
+              <Camera className="w-3 h-3 text-gray-400 group-hover:text-[#00f2fe] transition-colors" />
+            </button>
+
             <button
               type="button"
               onClick={handleLogoutClick}
@@ -456,6 +730,123 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
       </header>
+
+      {/* MODAL SELECTOR DE FOTO / AVATAR GLOBAL */}
+      {isAvatarModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md no-print">
+          <div className="bg-[#12161f] border border-[#00f2fe]/45 rounded-2xl w-full max-w-md p-5 shadow-[0_0_40px_rgba(0,242,254,0.25)] space-y-4">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div className="flex items-center gap-2">
+                <UserCheck className="w-4 h-4 text-[#00f2fe]" />
+                <span className="text-xs font-black uppercase text-[#00f2fe] tracking-wider">
+                  Foto & Avatar de Colaborador
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAvatarModalOpen(false)}
+                className="p-1 rounded-lg text-gray-400 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Vista previa actual */}
+            <div className="flex items-center gap-3.5 p-3 rounded-xl bg-[#0d1017] border border-white/10">
+              {renderAvatarContent(userAvatar, authenticatedUser, 'w-14 h-14 text-lg')}
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-black text-white uppercase truncate">
+                  {getProdUserFullName(authenticatedUser)}
+                </div>
+                <div className="text-[11px] text-gray-400 mt-0.5">
+                  {savingAvatar
+                    ? 'Sincronizando avatar en toda la app...'
+                    : 'Se muestra en la barra superior, KPIs de Producción, KPIs de Inventario y En Vivo.'}
+                </div>
+              </div>
+            </div>
+
+            {/* Subir foto personalizada o usar foto de Google */}
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex-1 inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs cursor-pointer transition-all shadow-[0_0_15px_rgba(0,242,254,0.25)]">
+                <Upload className="w-3.5 h-3.5" />
+                <span>Subir mi Foto</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleAvatarFileSelected}
+                  className="hidden"
+                />
+              </label>
+
+              {googleOriginalAvatar && (
+                <button
+                  type="button"
+                  onClick={() => handleSaveUserAvatar(googleOriginalAvatar)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white font-bold text-xs cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Foto Google</span>
+                </button>
+              )}
+
+              {userAvatar && (
+                <button
+                  type="button"
+                  onClick={() => handleSaveUserAvatar('')}
+                  className="px-3 py-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/40 text-rose-300 font-bold text-xs cursor-pointer"
+                >
+                  Iniciales
+                </button>
+              )}
+            </div>
+
+            {/* Galería de imágenes de muestra / predeterminadas */}
+            <div className="space-y-2">
+              <div className="text-[10px] font-black uppercase tracking-wider text-gray-400">
+                O elige un avatar de muestra predeterminado:
+              </div>
+              <div className="grid grid-cols-4 gap-2 max-h-52 overflow-y-auto custom-scrollbar pr-1">
+                {PRESET_AVATARS.map((preset) => {
+                  const token = `preset:${preset.id}`;
+                  const isSelected = userAvatar === token;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => handleSaveUserAvatar(token)}
+                      className={`flex flex-col items-center gap-1 p-2 rounded-xl border transition-all cursor-pointer ${
+                        isSelected
+                          ? 'bg-[#00f2fe]/20 border-[#00f2fe] shadow-[0_0_12px_rgba(0,242,254,0.3)]'
+                          : 'bg-[#0d1017] border-white/10 hover:border-white/30'
+                      }`}
+                    >
+                      <span
+                        className={`w-9 h-9 rounded-full bg-gradient-to-br ${preset.bg} flex items-center justify-center text-base shadow-sm`}
+                      >
+                        {preset.emoji}
+                      </span>
+                      <span className="text-[10px] font-bold text-gray-200 truncate w-full text-center">
+                        {preset.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-white/10 text-right">
+              <button
+                type="button"
+                onClick={() => setIsAvatarModalOpen(false)}
+                className="px-5 py-2 bg-[#00f2fe] text-[#0b0e14] font-black rounded-xl text-xs hover:bg-[#00f2fe]/85 transition-all cursor-pointer"
+              >
+                Listo
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MODAL CORREGIDO CON SCROLL PROPIO Y CATEGORÍAS */}
       {isThemeModalOpen && (
