@@ -23,6 +23,7 @@ import {
   PlusCircle,
   X,
   CheckCircle2,
+  ExternalLink,
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
 import { ProductionActivityLog } from '../types';
@@ -36,12 +37,14 @@ import {
   ExtendedProductionPresence,
   normalizeProdUser,
   getProdUserFullName,
+  getStoredUserProfile,
   syncAppImprovementsForLead,
   logProductionActivity,
 } from '../utils/productionActivityTracker';
 
 interface ProductionKpiViewProps {
   authenticatedUser?: string | null;
+  onNavigateToUserLocation?: (moduleName: string, sectionText?: string) => void;
 }
 
 type DateFilter = 'TODAY' | 'YESTERDAY' | 'WEEK' | 'ALL' | 'CUSTOM';
@@ -65,6 +68,51 @@ function toLocalIsoDate(d: Date): string {
   ).padStart(2, '0')}`;
 }
 
+function getInitials(fullName: string): string {
+  const parts = String(fullName || 'OP')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return parts[0]?.slice(0, 2).toUpperCase() || 'OP';
+}
+
+const UserAvatarBadge: React.FC<{
+  userId: string;
+  fullName: string;
+  picture?: string;
+  email?: string;
+  sizeClass?: string;
+}> = ({ fullName, picture, email, sizeClass = 'w-8 h-8 text-xs' }) => {
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [picture]);
+
+  if (picture && !imgError) {
+    return (
+      <img
+        src={picture}
+        alt={fullName}
+        title={email ? `${fullName} (${email})` : fullName}
+        onError={() => setImgError(true)}
+        referrerPolicy="no-referrer"
+        className={`${sizeClass} rounded-full object-cover border border-amber-400/50 shrink-0 shadow-sm`}
+      />
+    );
+  }
+
+  return (
+    <span
+      title={email ? `${fullName} (${email})` : fullName}
+      className={`${sizeClass} rounded-full bg-gradient-to-br from-amber-500/25 to-cyan-500/25 border border-amber-400/40 text-amber-200 font-black flex items-center justify-center shrink-0`}
+    >
+      {getInitials(fullName)}
+    </span>
+  );
+};
+
 function formatModuleBadge(mod: string): { label: string; className: string } {
   const m = String(mod || '').toUpperCase().trim();
   if (m === 'CUADRE_M') {
@@ -77,6 +125,12 @@ function formatModuleBadge(mod: string): { label: string; className: string } {
     return {
       label: 'CUADRE F',
       className: 'bg-pink-500/20 text-pink-300 border border-pink-400/40',
+    };
+  }
+  if (m === 'WIP' || m === 'INCOMPLETOS' || m === 'REEMPLAZOS') {
+    return {
+      label: m,
+      className: 'bg-indigo-500/20 text-indigo-300 border border-indigo-400/40',
     };
   }
   if (m === 'MASTER_DB') {
@@ -135,6 +189,7 @@ function formatElapsedCompact(elapsedMs: number): string {
 
 export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
   authenticatedUser,
+  onNavigateToUserLocation,
 }) => {
   const [activeTab, setActiveTab] = useState<TabKey>('LIVE_KPI');
   const [dateFilter, setDateFilter] = useState<DateFilter>('TODAY');
@@ -310,6 +365,8 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
       {
         user: string;
         fullName: string;
+        email?: string;
+        picture?: string;
         primaryTab: ExtendedProductionPresence;
         allTabs: ExtendedProductionPresence[];
         isPaused: boolean;
@@ -330,10 +387,13 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
 
     for (const tab of aliveTabs) {
       const u = normalizeProdUser(tab.user);
+      const stored = getStoredUserProfile(u);
       if (!byUser.has(u)) {
         byUser.set(u, {
           user: u,
           fullName: getProdUserFullName(u),
+          email: tab.email || stored.email,
+          picture: tab.picture || stored.picture,
           primaryTab: tab,
           allTabs: [tab],
           isPaused: false,
@@ -342,6 +402,10 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
       } else {
         const entry = byUser.get(u)!;
         entry.allTabs.push(tab);
+        if (!entry.email && (tab.email || stored.email)) entry.email = tab.email || stored.email;
+        if (!entry.picture && (tab.picture || stored.picture)) {
+          entry.picture = tab.picture || stored.picture;
+        }
         const curScore =
           (entry.primaryTab.isFocused ? 10000000000000 : 0) +
           (entry.primaryTab.lastInteractionAt || entry.primaryTab.updatedAt);
@@ -359,7 +423,6 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
     }
 
     const result = Array.from(byUser.values()).map((entry) => {
-      // Ordenar las ventanas dejando primero la que tiene foco o interacción más reciente
       const sortedTabs = [...entry.allTabs].sort((a, b) => {
         const scoreA = (a.isFocused ? 10000000000000 : 0) + (a.lastInteractionAt || a.updatedAt);
         const scoreB = (b.isFocused ? 10000000000000 : 0) + (b.lastInteractionAt || b.updatedAt);
@@ -424,11 +487,12 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
     let totalActions = 0;
     let cuadreMCount = 0;
     let cuadreFCount = 0;
-    let csvUploads = 0;
-    let wipSent = 0;
-    let reportes = 0;
-    let correosSlack = 0;
-    let mejorasApp = 0;
+    let wipIncompCount = 0;
+    let reemplazosCount = 0;
+    let gmailCount = 0;
+    let slackCount = 0;
+    let mejorasAppCount = 0;
+    let supervisionCount = 0;
     let totalPieces = 0;
     const uniquePOs = new Set<string>();
 
@@ -441,14 +505,28 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
 
       if (mod === 'CUADRE_M') cuadreMCount++;
       else if (mod === 'CUADRE_F') cuadreFCount++;
-      if (act === 'CSV_UPLOAD') csvUploads++;
-      if (act === 'ENVIO_WIP') wipSent++;
-      if (act === 'REPORTE') reportes++;
-      if (mod === 'GMAIL' || mod === 'SLACK' || act.includes('CORREO') || act.includes('SLACK')) {
-        correosSlack++;
+
+      if (
+        mod === 'WIP' ||
+        mod === 'INCOMPLETOS' ||
+        act === 'ENVIO_WIP' ||
+        act === 'CSV_UPLOAD'
+      ) {
+        wipIncompCount++;
       }
-      if (mod === 'APP_MEJORA' || act === 'MEJORA_APP' || act === 'SUPERVISION') {
-        mejorasApp++;
+      if (mod === 'REEMPLAZOS' || act.includes('REEMPLAZO')) {
+        reemplazosCount++;
+      }
+      if (mod === 'GMAIL' || act.includes('CORREO')) {
+        gmailCount++;
+      }
+      if (mod === 'SLACK' || act.includes('SLACK')) {
+        slackCount++;
+      }
+      if (act === 'SUPERVISION') {
+        supervisionCount++;
+      } else if (mod === 'APP_MEJORA' || act === 'MEJORA_APP') {
+        mejorasAppCount++;
       }
     }
 
@@ -456,11 +534,12 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
       totalActions,
       cuadreMCount,
       cuadreFCount,
-      csvUploads,
-      wipSent,
-      reportes,
-      correosSlack,
-      mejorasApp,
+      wipIncompCount,
+      reemplazosCount,
+      gmailCount,
+      slackCount,
+      mejorasAppCount,
+      supervisionCount,
       totalPieces,
       uniquePOs: uniquePOs.size,
     };
@@ -472,19 +551,23 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
       {
         user: string;
         fullName: string;
+        email?: string;
+        picture?: string;
         total: number;
         cuadreM: number;
         cuadreF: number;
-        csvUploads: number;
-        wipSent: number;
-        reportes: number;
-        correosSlack: number;
-        mejorasSupervision: number;
+        wipIncomp: number;
+        reemplazos: number;
+        gmail: number;
+        slack: number;
+        mejorasApp: number;
+        supervision: number;
         pieces: number;
         uniquePOs: Set<string>;
         lastSeen: string;
         lastTs: number;
         sessionState?: 'LIVE' | 'PAUSED';
+        primaryTab?: ExtendedProductionPresence;
         activeTabs: ExtendedProductionPresence[];
       }
     >();
@@ -495,22 +578,27 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
       const u = normalizeProdUser(rawUser);
       if (!map.has(u)) {
         const sess = sessionMap.get(u);
+        const stored = getStoredUserProfile(u);
         map.set(u, {
           user: u,
           fullName: getProdUserFullName(u),
+          email: sess?.email || stored.email,
+          picture: sess?.picture || stored.picture,
           total: 0,
           cuadreM: 0,
           cuadreF: 0,
-          csvUploads: 0,
-          wipSent: 0,
-          reportes: 0,
-          correosSlack: 0,
-          mejorasSupervision: 0,
+          wipIncomp: 0,
+          reemplazos: 0,
+          gmail: 0,
+          slack: 0,
+          mejorasApp: 0,
+          supervision: 0,
           pieces: 0,
           uniquePOs: new Set<string>(),
           lastSeen: '—',
           lastTs: 0,
           sessionState: sess ? (sess.isPaused ? 'PAUSED' : 'LIVE') : undefined,
+          primaryTab: sess?.primaryTab,
           activeTabs: sess ? sess.allTabs : [],
         });
       }
@@ -531,14 +619,27 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
 
       if (mod === 'CUADRE_M') entry.cuadreM++;
       if (mod === 'CUADRE_F') entry.cuadreF++;
-      if (act === 'CSV_UPLOAD') entry.csvUploads++;
-      if (act === 'ENVIO_WIP') entry.wipSent++;
-      if (act === 'REPORTE') entry.reportes++;
-      if (mod === 'GMAIL' || mod === 'SLACK' || act.includes('CORREO') || act.includes('SLACK')) {
-        entry.correosSlack++;
+      if (
+        mod === 'WIP' ||
+        mod === 'INCOMPLETOS' ||
+        act === 'ENVIO_WIP' ||
+        act === 'CSV_UPLOAD'
+      ) {
+        entry.wipIncomp++;
       }
-      if (mod === 'APP_MEJORA' || act === 'MEJORA_APP' || act === 'SUPERVISION') {
-        entry.mejorasSupervision++;
+      if (mod === 'REEMPLAZOS' || act.includes('REEMPLAZO')) {
+        entry.reemplazos++;
+      }
+      if (mod === 'GMAIL' || act.includes('CORREO')) {
+        entry.gmail++;
+      }
+      if (mod === 'SLACK' || act.includes('SLACK')) {
+        entry.slack++;
+      }
+      if (act === 'SUPERVISION') {
+        entry.supervision++;
+      } else if (mod === 'APP_MEJORA' || act === 'MEJORA_APP') {
+        entry.mejorasApp++;
       }
 
       if ((ev.timestamp || 0) > entry.lastTs) {
@@ -591,6 +692,14 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
     return tableRows.slice((safe - 1) * PAGE_SIZE, safe * PAGE_SIZE);
   }, [tableRows, page, totalPages]);
 
+  const handleJumpToTab = useCallback(
+    (tab?: ExtendedProductionPresence) => {
+      if (!tab || !onNavigateToUserLocation) return;
+      onNavigateToUserLocation(String(tab.module || ''), formatLocationText(tab));
+    },
+    [onNavigateToUserLocation]
+  );
+
   const handleSaveSupervisionLog = async () => {
     if (!supDetail.trim()) return;
     setSavingSup(true);
@@ -634,7 +743,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
               </span>
             </h1>
             <p className="text-xs text-gray-400">
-              Seguimiento multi-ventana en Cuadre M, Cuadre F, Base Maestra, Gmail, Slack (✅), Mejoras App y Supervisión
+              Seguimiento multi-ventana en Cuadre M, Cuadre F, WIP, Incompletos, Reemplazos, Gmail, Slack (✅), Mejoras App y Supervisión
             </p>
           </div>
         </div>
@@ -739,7 +848,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
 
       {activeTab === 'LIVE_KPI' && (
         <div className="space-y-4">
-          {/* Colaboradores Activos y En Pausa (con todas sus ventanas desplegadas debajo dentro de cada tarjeta) */}
+          {/* Colaboradores Activos y En Pausa */}
           <div className="bg-[#12161f] border border-emerald-500/30 rounded-2xl p-4 shadow-lg space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -754,7 +863,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                 )}
               </div>
               <span className="text-[10px] font-mono text-gray-400">
-                Ventanas sin actividad por &gt;10 min pasan automáticamente a En Pausa
+                Haz clic en el nombre del operador para ir directamente a donde está trabajando
               </span>
             </div>
 
@@ -767,12 +876,33 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                       className="p-3.5 rounded-xl bg-[#0d1017] border border-emerald-400/45 text-xs space-y-2.5"
                     >
                       <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
-                        <div className="flex items-center gap-2">
-                          <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping shrink-0" />
-                          <span className="font-black text-white uppercase">{sess.fullName}</span>
-                          <span className="text-[10px] font-mono text-gray-400">({sess.user})</span>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div className="relative shrink-0">
+                            <UserAvatarBadge
+                              userId={sess.user}
+                              fullName={sess.fullName}
+                              picture={sess.picture}
+                              email={sess.email}
+                              sizeClass="w-8 h-8 text-[11px]"
+                            />
+                            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-[#0d1017] absolute -bottom-0.5 -right-0.5" />
+                          </div>
+                          <div className="min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => handleJumpToTab(sess.primaryTab)}
+                              title="Clic para ir a la sección donde trabaja este colaborador"
+                              className="font-black text-white hover:text-[#00f2fe] uppercase inline-flex items-center gap-1 transition-colors cursor-pointer text-left truncate"
+                            >
+                              <span className="truncate">{sess.fullName}</span>
+                              <ExternalLink className="w-3 h-3 text-[#00f2fe] shrink-0" />
+                            </button>
+                            <div className="text-[10px] font-mono text-gray-400 truncate">
+                              {sess.email || `(${sess.user})`}
+                            </div>
+                          </div>
                         </div>
-                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 font-mono text-[10px] font-black">
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 font-mono text-[10px] font-black shrink-0">
                           {sess.allTabs.length} {sess.allTabs.length === 1 ? 'ventana' : 'ventanas'}
                         </span>
                       </div>
@@ -784,9 +914,12 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                           const tabPaused = tabInactiveMs > PROD_INACTIVITY_THRESHOLD_MS;
 
                           return (
-                            <div
+                            <button
+                              type="button"
                               key={`${tab.tabId || tIdx}_${tIdx}`}
-                              className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#12161f] border border-white/10"
+                              onClick={() => handleJumpToTab(tab)}
+                              title="Ir a esta ventana"
+                              className="w-full text-left flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#12161f] hover:bg-white/5 border border-white/10 hover:border-[#00f2fe]/40 transition-colors cursor-pointer"
                             >
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span
@@ -810,7 +943,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                               ) : (
                                 <span className="text-[9px] font-mono text-gray-400">Abierta</span>
                               )}
-                            </div>
+                            </button>
                           );
                         })}
                       </div>
@@ -826,13 +959,30 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                       className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/40 text-xs text-amber-200 space-y-2.5"
                     >
                       <div className="flex items-center justify-between gap-2 border-b border-amber-500/20 pb-2">
-                        <div className="flex items-center gap-2">
-                          <PauseCircle className="w-4 h-4 text-amber-400 shrink-0" />
-                          <span className="font-black text-white uppercase">{sess.fullName}</span>
-                          <span className="text-[10px] font-mono text-amber-300">({sess.user})</span>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <UserAvatarBadge
+                            userId={sess.user}
+                            fullName={sess.fullName}
+                            picture={sess.picture}
+                            email={sess.email}
+                            sizeClass="w-8 h-8 text-[11px]"
+                          />
+                          <div className="min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => handleJumpToTab(sess.primaryTab)}
+                              className="font-black text-white hover:text-amber-300 uppercase inline-flex items-center gap-1 cursor-pointer truncate"
+                            >
+                              <span className="truncate">{sess.fullName}</span>
+                              <ExternalLink className="w-3 h-3 text-amber-300 shrink-0" />
+                            </button>
+                            <div className="text-[10px] font-mono text-amber-300/80 truncate">
+                              {sess.email || `(${sess.user})`}
+                            </div>
+                          </div>
                         </div>
-                        <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-200 font-mono text-[10px] font-black">
-                          EN PAUSA ({elapsed})
+                        <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-200 font-mono text-[10px] font-black shrink-0 inline-flex items-center gap-1">
+                          <PauseCircle className="w-3 h-3" /> EN PAUSA ({elapsed})
                         </span>
                       </div>
 
@@ -840,9 +990,11 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                         {sess.allTabs.map((tab, tIdx) => {
                           const badge = formatModuleBadge(tab.module);
                           return (
-                            <div
+                            <button
+                              type="button"
                               key={`p_${tab.tabId || tIdx}_${tIdx}`}
-                              className="flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-black/30 border border-amber-500/20"
+                              onClick={() => handleJumpToTab(tab)}
+                              className="w-full text-left flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-black/30 hover:bg-black/50 border border-amber-500/20 cursor-pointer"
                             >
                               <span
                                 className={`px-2 py-0.5 rounded font-mono text-[10px] font-black ${badge.className}`}
@@ -852,7 +1004,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                               <span className="text-[11px] font-mono text-amber-200 font-bold">
                                 {formatLocationText(tab)}
                               </span>
-                            </div>
+                            </button>
                           );
                         })}
                       </div>
@@ -867,67 +1019,73 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
             )}
           </div>
 
-          {/* Tarjetas Resumen del Departamento */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5">
-            <div className="p-3.5 rounded-2xl bg-[#12161f] border border-amber-400/35">
+          {/* Tarjetas Resumen del Departamento (Gmail, Slack, Mejoras y Supervisión separados) */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-9 gap-2.5">
+            <div className="p-3 rounded-2xl bg-[#12161f] border border-amber-400/35">
               <div className="text-[10px] font-black uppercase text-amber-300">Total Acciones</div>
               <div className="text-xl font-black text-white mt-1">
                 {summary.totalActions.toLocaleString()}
               </div>
             </div>
-            <div className="p-3.5 rounded-2xl bg-[#12161f] border border-cyan-400/30">
+            <div className="p-3 rounded-2xl bg-[#12161f] border border-cyan-400/30">
               <div className="text-[10px] font-black uppercase text-cyan-300">Cuadre M</div>
               <div className="text-xl font-black text-[#00f2fe] mt-1">
                 {summary.cuadreMCount.toLocaleString()}
               </div>
             </div>
-            <div className="p-3.5 rounded-2xl bg-[#12161f] border border-pink-400/30">
+            <div className="p-3 rounded-2xl bg-[#12161f] border border-pink-400/30">
               <div className="text-[10px] font-black uppercase text-pink-300">Cuadre F</div>
               <div className="text-xl font-black text-[#ff007f] mt-1">
                 {summary.cuadreFCount.toLocaleString()}
               </div>
             </div>
-            <div className="p-3.5 rounded-2xl bg-[#12161f] border border-emerald-400/30">
-              <div className="text-[10px] font-black uppercase text-emerald-300">Piezas Digitadas</div>
-              <div className="text-xl font-black text-emerald-400 mt-1">
-                {summary.totalPieces.toLocaleString()}
+            <div className="p-3 rounded-2xl bg-[#12161f] border border-indigo-400/30">
+              <div className="text-[10px] font-black uppercase text-indigo-300">WIP / Incomp.</div>
+              <div className="text-xl font-black text-indigo-300 mt-1">
+                {summary.wipIncompCount.toLocaleString()}
               </div>
             </div>
-            <div className="p-3.5 rounded-2xl bg-[#12161f] border border-white/10">
-              <div className="text-[10px] font-black uppercase text-gray-300">POs Únicos</div>
-              <div className="text-xl font-black text-white mt-1">
-                {summary.uniquePOs.toLocaleString()}
+            <div className="p-3 rounded-2xl bg-[#12161f] border border-rose-400/30">
+              <div className="text-[10px] font-black uppercase text-rose-300">Reemplazos</div>
+              <div className="text-xl font-black text-rose-300 mt-1">
+                {summary.reemplazosCount.toLocaleString()}
               </div>
             </div>
-            <div className="p-3.5 rounded-2xl bg-[#12161f] border border-emerald-400/20">
-              <div className="text-[10px] font-black uppercase text-emerald-300">Cargas CSV / WIP</div>
-              <div className="text-xl font-black text-emerald-300 mt-1">
-                {(summary.csvUploads + summary.wipSent + summary.reportes).toLocaleString()}
-              </div>
-            </div>
-            <div className="p-3.5 rounded-2xl bg-[#12161f] border border-blue-400/30">
-              <div className="text-[10px] font-black uppercase text-blue-300">Correos / Slack ✅</div>
+            <div className="p-3 rounded-2xl bg-[#12161f] border border-blue-400/30">
+              <div className="text-[10px] font-black uppercase text-blue-300">Gmail</div>
               <div className="text-xl font-black text-blue-300 mt-1">
-                {summary.correosSlack.toLocaleString()}
+                {summary.gmailCount.toLocaleString()}
               </div>
             </div>
-            <div className="p-3.5 rounded-2xl bg-[#12161f] border border-amber-400/30">
-              <div className="text-[10px] font-black uppercase text-amber-300">Mejoras & Sup.</div>
+            <div className="p-3 rounded-2xl bg-[#12161f] border border-fuchsia-400/30">
+              <div className="text-[10px] font-black uppercase text-fuchsia-300">Slack ✅</div>
+              <div className="text-xl font-black text-fuchsia-300 mt-1">
+                {summary.slackCount.toLocaleString()}
+              </div>
+            </div>
+            <div className="p-3 rounded-2xl bg-[#12161f] border border-amber-400/30">
+              <div className="text-[10px] font-black uppercase text-amber-300">Mejoras App</div>
               <div className="text-xl font-black text-amber-300 mt-1">
-                {summary.mejorasApp.toLocaleString()}
+                {summary.mejorasAppCount.toLocaleString()}
+              </div>
+            </div>
+            <div className="p-3 rounded-2xl bg-[#12161f] border border-emerald-400/30">
+              <div className="text-[10px] font-black uppercase text-emerald-300">Supervisión</div>
+              <div className="text-xl font-black text-emerald-400 mt-1">
+                {summary.supervisionCount.toLocaleString()}
               </div>
             </div>
           </div>
 
-          {/* Ritmo por hora + Ranking por colaborador */}
+          {/* Ritmo por hora + Ranking por colaborador (Tarjetas de 2 filas de 4 cuadros como Inventario) */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            <div className="lg:col-span-5 bg-[#12161f] border border-white/10 rounded-2xl p-4 space-y-3">
+            <div className="lg:col-span-4 bg-[#12161f] border border-white/10 rounded-2xl p-4 space-y-3">
               <div className="flex items-center justify-between border-b border-white/10 pb-2">
                 <span className="text-xs font-black uppercase text-white flex items-center gap-2">
                   <Clock className="w-4 h-4 text-[#00f2fe]" /> Ritmo por Hora (7 AM – 6 PM)
                 </span>
               </div>
-              <div className="grid grid-cols-12 gap-1 items-end h-48 pt-4 px-2 bg-[#0d1017] rounded-xl border border-white/5">
+              <div className="grid grid-cols-12 gap-1 items-end h-56 pt-4 px-2 bg-[#0d1017] rounded-xl border border-white/5">
                 {hourlyBars.map((h) => (
                   <div
                     key={h.hour}
@@ -936,7 +1094,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                     <span className="text-[9px] font-mono font-black text-[#00f2fe]">
                       {h.count > 0 ? h.count : ''}
                     </span>
-                    <div className="w-full max-w-[18px] h-28 bg-white/5 rounded-md flex items-end p-0.5">
+                    <div className="w-full max-w-[18px] h-36 bg-white/5 rounded-md flex items-end p-0.5">
                       <div
                         style={{ height: `${h.pct}%` }}
                         className="w-full rounded-sm bg-gradient-to-t from-amber-400 to-emerald-400"
@@ -948,12 +1106,16 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
               </div>
             </div>
 
-            <div className="lg:col-span-7 bg-[#12161f] border border-white/10 rounded-2xl p-4 space-y-3">
+            <div className="lg:col-span-8 bg-[#12161f] border border-white/10 rounded-2xl p-4 space-y-3">
               <div className="flex items-center justify-between border-b border-white/10 pb-2">
                 <span className="text-xs font-black uppercase text-white flex items-center gap-2">
                   <Users className="w-4 h-4 text-amber-400" /> Productividad por Colaborador
                 </span>
+                <span className="text-[10px] font-mono text-gray-400">
+                  Clic en el nombre = ir a su módulo • Clic en la tarjeta = ver bitácora
+                </span>
               </div>
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {userRankings.map((u, idx) => (
                   <div
@@ -965,39 +1127,80 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                     className={`p-3.5 rounded-xl bg-[#0d1017] border transition-all cursor-pointer space-y-2.5 ${
                       u.sessionState === 'PAUSED'
                         ? 'border-amber-500/40 hover:border-amber-400'
+                        : u.sessionState === 'LIVE'
+                        ? 'border-emerald-500/40 hover:border-[#00f2fe]'
                         : 'border-white/10 hover:border-amber-400/60'
                     }`}
                   >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
+                    {/* Encabezado de tarjeta con foto/avatar, nombre clicable y total de acciones */}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
                         <span className="w-6 h-6 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-300 font-black text-xs flex items-center justify-center shrink-0">
                           {idx === 0 && u.total > 0 ? <Award className="w-3.5 h-3.5" /> : idx + 1}
                         </span>
-                        <div>
+                        <UserAvatarBadge
+                          userId={u.user}
+                          fullName={u.fullName}
+                          picture={u.picture}
+                          email={u.email}
+                          sizeClass="w-8 h-8 text-xs"
+                        />
+                        <div className="min-w-0">
                           <div className="text-xs font-black text-white uppercase flex flex-wrap items-center gap-1.5">
-                            <span>{u.fullName}</span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (u.primaryTab) {
+                                  handleJumpToTab(u.primaryTab);
+                                } else {
+                                  setUserFilter(u.user);
+                                  setActiveTab('HISTORIAL');
+                                }
+                              }}
+                              title={
+                                u.primaryTab
+                                  ? `Ir directamente a donde está trabajando ${u.fullName}`
+                                  : `Ver historial de ${u.fullName}`
+                              }
+                              className="hover:text-[#00f2fe] underline decoration-white/20 hover:decoration-[#00f2fe] inline-flex items-center gap-1 cursor-pointer text-left truncate"
+                            >
+                              <span className="truncate">{u.fullName}</span>
+                              {u.primaryTab && (
+                                <ExternalLink className="w-3 h-3 text-[#00f2fe] shrink-0" />
+                              )}
+                            </button>
+
                             {u.sessionState === 'LIVE' ? (
                               <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-400/40 text-[9px] font-mono text-emerald-300">
-                                EN VIVO
+                                ● EN VIVO
                               </span>
                             ) : u.sessionState === 'PAUSED' ? (
                               <span className="px-1.5 py-0.2 rounded bg-amber-500/20 border border-amber-400/40 text-[9px] font-mono text-amber-300">
                                 EN PAUSA
                               </span>
-                            ) : null}
+                            ) : (
+                              <span className="px-1.5 py-0.2 rounded bg-white/5 border border-white/10 text-[9px] font-mono text-gray-400">
+                                HISTÓRICO
+                              </span>
+                            )}
                           </div>
-                          <div className="text-[10px] text-gray-400">Última: {u.lastSeen}</div>
+                          <div className="text-[10px] text-gray-400 truncate">
+                            Última actividad: {u.lastSeen}
+                          </div>
                         </div>
                       </div>
-                      <div className="text-right">
-                        <div className="text-base font-black text-amber-300">
+                      <div className="text-right shrink-0">
+                        <div className="text-lg font-black text-[#00f2fe]">
                           {u.total.toLocaleString()}
                         </div>
-                        <div className="text-[9px] text-gray-400 uppercase font-bold">Acciones</div>
+                        <div className="text-[9px] text-gray-400 uppercase font-bold">
+                          Acciones Totales
+                        </div>
                       </div>
                     </div>
 
-                    {/* Todas las ventanas activas del usuario desplegadas debajo */}
+                    {/* Ventanas abiertas actualmente */}
                     {u.activeTabs.length > 0 && (
                       <div className="space-y-1 pt-1 border-t border-white/10">
                         {u.activeTabs.map((tab, tIdx) => {
@@ -1005,7 +1208,12 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                           return (
                             <div
                               key={`card_tab_${tab.tabId || tIdx}_${tIdx}`}
-                              className="flex items-center justify-between gap-1.5 px-2 py-1 rounded bg-[#12161f] text-[10px] font-mono"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleJumpToTab(tab);
+                              }}
+                              title="Clic para abrir esta sección"
+                              className="flex items-center justify-between gap-1.5 px-2 py-1 rounded bg-[#12161f] hover:bg-white/5 border border-white/5 hover:border-[#00f2fe]/40 text-[10px] font-mono cursor-pointer"
                             >
                               <div className="flex items-center gap-1.5 truncate">
                                 <span className={`px-1.5 py-0.2 rounded font-black ${badge.className}`}>
@@ -1015,35 +1223,82 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                                   {formatLocationText(tab)}
                                 </span>
                               </div>
+                              <ExternalLink className="w-2.5 h-2.5 text-gray-400 shrink-0" />
                             </div>
                           );
                         })}
                       </div>
                     )}
 
-                    <div className="grid grid-cols-5 gap-1 text-center pt-2 border-t border-white/10 text-[10px]">
-                      <div className="p-1.5 rounded bg-[#12161f]">
-                        <div className="text-gray-400">Cuadre M</div>
-                        <div className="font-black text-[#00f2fe]">{u.cuadreM}</div>
-                      </div>
-                      <div className="p-1.5 rounded bg-[#12161f]">
-                        <div className="text-gray-400">Cuadre F</div>
-                        <div className="font-black text-[#ff007f]">{u.cuadreF}</div>
-                      </div>
-                      <div className="p-1.5 rounded bg-[#12161f]">
-                        <div className="text-gray-400">Mail/Slack</div>
-                        <div className="font-black text-blue-300">{u.correosSlack}</div>
-                      </div>
-                      <div className="p-1.5 rounded bg-[#12161f]">
-                        <div className="text-gray-400">Mej/Sup</div>
-                        <div className="font-black text-amber-300">{u.mejorasSupervision}</div>
-                      </div>
-                      <div className="p-1.5 rounded bg-[#12161f]">
-                        <div className="text-gray-400">Piezas</div>
-                        <div className="font-black text-emerald-400">
-                          {u.pieces.toLocaleString()}
+                    {/* Dos filas de 4 cuadros de detalle (mismo diseño que KPI de Inventario) */}
+                    <div className="space-y-1.5 pt-2 border-t border-white/10 text-[10px]">
+                      {/* Fila 1: Módulos Operativos */}
+                      <div className="grid grid-cols-4 gap-1.5 text-center">
+                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
+                          <div className="text-gray-400 font-semibold">Cuadre M</div>
+                          <div className="text-xs font-black text-[#00f2fe] mt-0.5">
+                            {u.cuadreM}
+                          </div>
+                        </div>
+                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
+                          <div className="text-gray-400 font-semibold">Cuadre F</div>
+                          <div className="text-xs font-black text-[#ff007f] mt-0.5">
+                            {u.cuadreF}
+                          </div>
+                        </div>
+                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
+                          <div className="text-gray-400 font-semibold">WIP / Inc.</div>
+                          <div className="text-xs font-black text-indigo-300 mt-0.5">
+                            {u.wipIncomp}
+                          </div>
+                        </div>
+                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
+                          <div className="text-gray-400 font-semibold">Reemplazos</div>
+                          <div className="text-xs font-black text-rose-300 mt-0.5">
+                            {u.reemplazos}
+                          </div>
                         </div>
                       </div>
+
+                      {/* Fila 2: Comunicación, Mejoras y Supervisión */}
+                      <div className="grid grid-cols-4 gap-1.5 text-center">
+                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
+                          <div className="text-gray-400 font-semibold">Gmail</div>
+                          <div className="text-xs font-black text-blue-300 mt-0.5">{u.gmail}</div>
+                        </div>
+                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
+                          <div className="text-gray-400 font-semibold">Slack ✅</div>
+                          <div className="text-xs font-black text-fuchsia-300 mt-0.5">
+                            {u.slack}
+                          </div>
+                        </div>
+                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
+                          <div className="text-gray-400 font-semibold">Mejoras App</div>
+                          <div className="text-xs font-black text-amber-300 mt-0.5">
+                            {u.mejorasApp}
+                          </div>
+                        </div>
+                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
+                          <div className="text-gray-400 font-semibold">Supervisión</div>
+                          <div className="text-xs font-black text-emerald-400 mt-0.5">
+                            {u.supervision}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Pie de tarjeta con POs distintos y Piezas digitadas */}
+                    <div className="flex items-center justify-between pt-2 border-t border-white/10 text-[10px] font-mono">
+                      <span className="text-gray-400">
+                        POs distintos:{' '}
+                        <strong className="text-white">{u.uniquePOs.size.toLocaleString()}</strong>
+                      </span>
+                      <span className="text-gray-400">
+                        Piezas digitadas:{' '}
+                        <strong className="text-emerald-400">
+                          {u.pieces.toLocaleString()}
+                        </strong>
+                      </span>
                     </div>
                   </div>
                 ))}
@@ -1083,12 +1338,13 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                 <option value="ALL">Todos los Módulos</option>
                 <option value="CUADRE_M">Cuadre M (7.0)</option>
                 <option value="CUADRE_F">Cuadre F (6.1)</option>
+                <option value="WIP">WIP</option>
+                <option value="INCOMPLETOS">Incompletos</option>
+                <option value="REEMPLAZOS">Reemplazos</option>
                 <option value="MASTER_DB">Base de Datos Maestra</option>
                 <option value="GMAIL">Correos Gmail</option>
                 <option value="SLACK">Slack / Cotejo ✅</option>
                 <option value="APP_MEJORA">Mejoras App & Supervisión</option>
-                <option value="WIP">Envíos al WIP</option>
-                <option value="REPORTE">Reportes Enviados</option>
               </select>
 
               <div className="relative">
