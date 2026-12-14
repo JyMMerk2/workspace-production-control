@@ -24,6 +24,10 @@ import {
   X,
   CheckCircle2,
   ExternalLink,
+  Settings,
+  KeyRound,
+  UserMinus,
+  UserCheck,
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
 import { ProductionActivityLog } from '../types';
@@ -34,6 +38,7 @@ import {
   PROD_PRESENCE_LOCAL_CACHE,
   PROD_BROADCAST_CHANNEL,
   PROD_INACTIVITY_THRESHOLD_MS,
+  USER_PROFILES_LOCAL_CACHE,
   ExtendedProductionPresence,
   normalizeProdUser,
   getProdUserFullName,
@@ -41,6 +46,7 @@ import {
   syncAppImprovementsForLead,
   logProductionActivity,
 } from '../utils/productionActivityTracker';
+import { renderAvatarContent, GLOBAL_USER_AVATARS_DOC_ID } from '../components/Header';
 
 interface ProductionKpiViewProps {
   authenticatedUser?: string | null;
@@ -51,6 +57,9 @@ type DateFilter = 'TODAY' | 'YESTERDAY' | 'WEEK' | 'ALL' | 'CUSTOM';
 type TabKey = 'LIVE_KPI' | 'HISTORIAL';
 
 const PAGE_SIZE = 50;
+const MASTER_PIN = '030621';
+const PROD_HIDDEN_USERS_DOC_ID = 'global_prod_hidden_operators';
+const PROD_HIDDEN_USERS_CACHE_KEY = 'boombah_prod_hidden_operators_v1';
 
 const TEAM_MEMBERS_LIST = [
   'JMERCADO',
@@ -67,51 +76,6 @@ function toLocalIsoDate(d: Date): string {
     d.getDate()
   ).padStart(2, '0')}`;
 }
-
-function getInitials(fullName: string): string {
-  const parts = String(fullName || 'OP')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-  return parts[0]?.slice(0, 2).toUpperCase() || 'OP';
-}
-
-const UserAvatarBadge: React.FC<{
-  userId: string;
-  fullName: string;
-  picture?: string;
-  email?: string;
-  sizeClass?: string;
-}> = ({ fullName, picture, email, sizeClass = 'w-8 h-8 text-xs' }) => {
-  const [imgError, setImgError] = useState(false);
-
-  useEffect(() => {
-    setImgError(false);
-  }, [picture]);
-
-  if (picture && !imgError) {
-    return (
-      <img
-        src={picture}
-        alt={fullName}
-        title={email ? `${fullName} (${email})` : fullName}
-        onError={() => setImgError(true)}
-        referrerPolicy="no-referrer"
-        className={`${sizeClass} rounded-full object-cover border border-amber-400/50 shrink-0 shadow-sm`}
-      />
-    );
-  }
-
-  return (
-    <span
-      title={email ? `${fullName} (${email})` : fullName}
-      className={`${sizeClass} rounded-full bg-gradient-to-br from-amber-500/25 to-cyan-500/25 border border-amber-400/40 text-amber-200 font-black flex items-center justify-center shrink-0`}
-    >
-      {getInitials(fullName)}
-    </span>
-  );
-};
 
 function formatModuleBadge(mod: string): { label: string; className: string } {
   const m = String(mod || '').toUpperCase().trim();
@@ -200,6 +164,26 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
   const [page, setPage] = useState<number>(1);
   const [loading, setLoading] = useState<boolean>(false);
   const [nowTs, setNowTs] = useState<number>(() => Date.now());
+  const [avatarVersion, setAvatarVersion] = useState<number>(0);
+
+  // Gestión de usuarios ocultos / retirados (igual que Inventario Nave 6)
+  const [hiddenUsers, setHiddenUsers] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem(PROD_HIDDEN_USERS_CACHE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return Array.from(new Set(parsed.map(normalizeProdUser).filter(Boolean)));
+        }
+      }
+    } catch {}
+    return [];
+  });
+  const [isConfigPinModalOpen, setIsConfigPinModalOpen] = useState<boolean>(false);
+  const [configPinInput, setConfigPinInput] = useState<string>('');
+  const [configPinError, setConfigPinError] = useState<boolean>(false);
+  const [isConfigModalOpen, setIsConfigModalOpen] = useState<boolean>(false);
+  const [savingHiddenUsers, setSavingHiddenUsers] = useState<boolean>(false);
 
   // Modal rápido para registrar acción de supervisión / correo / Slack / mejora
   const [isSupervisionModalOpen, setIsSupervisionModalOpen] = useState<boolean>(false);
@@ -240,8 +224,94 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
   }, []);
 
   useEffect(() => {
+    const onAvatarsUpdated = () => setAvatarVersion((v) => v + 1);
+    window.addEventListener('boombah_avatars_updated', onAvatarsUpdated);
+    return () => window.removeEventListener('boombah_avatars_updated', onAvatarsUpdated);
+  }, []);
+
+  const getUserAvatar = useCallback(
+    (userId: string, fallbackPicture?: string) => {
+      void avatarVersion;
+      return getStoredUserProfile(userId)?.picture || fallbackPicture;
+    },
+    [avatarVersion]
+  );
+
+  useEffect(() => {
     setPage(1);
   }, [dateFilter, customDate, userFilter, moduleFilter, searchTerm]);
+
+  const hiddenUsersSet = useMemo(
+    () => new Set(hiddenUsers.map(normalizeProdUser)),
+    [hiddenUsers]
+  );
+
+  const persistHiddenUsers = useCallback(
+    async (nextHiddenList: string[]) => {
+      const uniqueSorted = Array.from(
+        new Set(nextHiddenList.map(normalizeProdUser).filter(Boolean))
+      ).sort();
+
+      setHiddenUsers(uniqueSorted);
+      try {
+        localStorage.setItem(PROD_HIDDEN_USERS_CACHE_KEY, JSON.stringify(uniqueSorted));
+      } catch {}
+
+      try {
+        const bc = new BroadcastChannel(PROD_BROADCAST_CHANNEL);
+        bc.postMessage({ type: 'PROD_HIDDEN_USERS_UPDATED', hidden: uniqueSorted });
+        bc.close();
+      } catch {}
+
+      setSavingHiddenUsers(true);
+      try {
+        if (supabase) {
+          await supabase.from('boombah_announcements').upsert({
+            id: PROD_HIDDEN_USERS_DOC_ID,
+            message: JSON.stringify(uniqueSorted),
+            active: true,
+            priority: 'AVISO',
+            updated_by: normalizeProdUser(authenticatedUser || 'JMERCADO'),
+            updated_at: new Date().toISOString(),
+          });
+        }
+      } catch {} finally {
+        setSavingHiddenUsers(false);
+      }
+    },
+    [authenticatedUser]
+  );
+
+  const handleOpenConfigButton = () => {
+    setConfigPinInput('');
+    setConfigPinError(false);
+    setIsConfigPinModalOpen(true);
+  };
+
+  const handleVerifyConfigPin = () => {
+    if (configPinInput.trim() === MASTER_PIN) {
+      setIsConfigPinModalOpen(false);
+      setConfigPinInput('');
+      setConfigPinError(false);
+      setIsConfigModalOpen(true);
+    } else {
+      setConfigPinError(true);
+    }
+  };
+
+  const handleToggleHideUser = (rawUser: string) => {
+    const norm = normalizeProdUser(rawUser);
+    const isCurrentlyHidden = hiddenUsersSet.has(norm);
+    const nextList = isCurrentlyHidden
+      ? hiddenUsers.filter((u) => normalizeProdUser(u) !== norm)
+      : [...hiddenUsers, norm];
+
+    if (!isCurrentlyHidden && userFilter === norm) {
+      setUserFilter('ALL');
+    }
+
+    persistHiddenUsers(nextList);
+  };
 
   const syncFromCloud = useCallback(async (silent = true, forceGithub = false) => {
     if (syncingRef.current) return;
@@ -253,18 +323,67 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
 
       const now = Date.now();
       if (supabase) {
-        const [{ data: actRow }, { data: presRows }] = await Promise.all([
-          supabase
-            .from('boombah_announcements')
-            .select('message')
-            .eq('id', PROD_ACTIVITY_GLOBAL_ID)
-            .maybeSingle(),
-          supabase
-            .from('boombah_announcements')
-            .select('id, message, updated_at')
-            .like('id', `${PROD_PRESENCE_PREFIX}%`)
-            .eq('active', true),
-        ]);
+        const [{ data: actRow }, { data: presRows }, { data: hiddenRow }, { data: avatarsRow }] =
+          await Promise.all([
+            supabase
+              .from('boombah_announcements')
+              .select('message')
+              .eq('id', PROD_ACTIVITY_GLOBAL_ID)
+              .maybeSingle(),
+            supabase
+              .from('boombah_announcements')
+              .select('id, message, updated_at')
+              .like('id', `${PROD_PRESENCE_PREFIX}%`)
+              .eq('active', true),
+            supabase
+              .from('boombah_announcements')
+              .select('message')
+              .eq('id', PROD_HIDDEN_USERS_DOC_ID)
+              .maybeSingle(),
+            supabase
+              .from('boombah_announcements')
+              .select('message')
+              .eq('id', GLOBAL_USER_AVATARS_DOC_ID)
+              .maybeSingle(),
+          ]);
+
+        if (avatarsRow?.message) {
+          try {
+            const cloudAvatars = JSON.parse(avatarsRow.message);
+            const rawLocal = localStorage.getItem(USER_PROFILES_LOCAL_CACHE);
+            const localProfiles = rawLocal ? JSON.parse(rawLocal) : {};
+            let changed = false;
+            Object.entries(cloudAvatars).forEach(([uid, info]: [string, any]) => {
+              if (info?.picture && localProfiles[uid]?.picture !== info.picture) {
+                localProfiles[uid] = {
+                  ...(localProfiles[uid] || {}),
+                  name: getProdUserFullName(uid),
+                  email: info.email || localProfiles[uid]?.email || '',
+                  picture: info.picture,
+                  updatedAt: Date.now(),
+                };
+                changed = true;
+              }
+            });
+            if (changed) {
+              localStorage.setItem(USER_PROFILES_LOCAL_CACHE, JSON.stringify(localProfiles));
+              setAvatarVersion((v) => v + 1);
+            }
+          } catch {}
+        }
+
+        if (hiddenRow?.message) {
+          try {
+            const parsedHidden = JSON.parse(hiddenRow.message);
+            if (Array.isArray(parsedHidden)) {
+              const normHidden = Array.from(
+                new Set(parsedHidden.map(normalizeProdUser).filter(Boolean))
+              ).sort();
+              setHiddenUsers(normHidden);
+              localStorage.setItem(PROD_HIDDEN_USERS_CACHE_KEY, JSON.stringify(normHidden));
+            }
+          } catch {}
+        }
 
         if (actRow?.message) {
           try {
@@ -334,6 +453,9 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
             return [ev.data.event, ...prev];
           });
         }
+        if (ev?.data?.type === 'PROD_HIDDEN_USERS_UPDATED' && Array.isArray(ev.data.hidden)) {
+          setHiddenUsers(ev.data.hidden.map(normalizeProdUser));
+        }
         if (ev?.data?.type === 'PRESENCE_PING' && ev.data.presence) {
           const p = ev.data.presence as ExtendedProductionPresence;
           const normU = normalizeProdUser(p.user);
@@ -358,7 +480,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
     };
   }, [syncFromCloud]);
 
-  // Agrupar todas las pestañas abiertas por usuario y evaluar actividad vs pausa (>10 min)
+  // Agrupar todas las pestañas abiertas por usuario (filtrando los usuarios retirados en Config.)
   const groupedCollaboratorSessions = useMemo(() => {
     const byUser = new Map<
       string,
@@ -383,7 +505,11 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
       }
     }
 
-    const aliveTabs = activePresence.filter((p) => nowTs - p.updatedAt <= 35000);
+    const aliveTabs = activePresence.filter((p) => {
+      if (nowTs - p.updatedAt > 35000) return false;
+      const u = normalizeProdUser(p.user);
+      return !hiddenUsersSet.has(u);
+    });
 
     for (const tab of aliveTabs) {
       const u = normalizeProdUser(tab.user);
@@ -393,7 +519,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
           user: u,
           fullName: getProdUserFullName(u),
           email: tab.email || stored.email,
-          picture: tab.picture || stored.picture,
+          picture: stored.picture || tab.picture,
           primaryTab: tab,
           allTabs: [tab],
           isPaused: false,
@@ -403,8 +529,8 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
         const entry = byUser.get(u)!;
         entry.allTabs.push(tab);
         if (!entry.email && (tab.email || stored.email)) entry.email = tab.email || stored.email;
-        if (!entry.picture && (tab.picture || stored.picture)) {
-          entry.picture = tab.picture || stored.picture;
+        if (stored.picture || (!entry.picture && tab.picture)) {
+          entry.picture = stored.picture || tab.picture;
         }
         const curScore =
           (entry.primaryTab.isFocused ? 10000000000000 : 0) +
@@ -445,7 +571,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
     });
 
     return result.sort((a, b) => a.fullName.localeCompare(b.fullName));
-  }, [activePresence, logs, nowTs]);
+  }, [activePresence, logs, nowTs, hiddenUsersSet]);
 
   const activeDigitandoList = useMemo(
     () => groupedCollaboratorSessions.filter((s) => !s.isPaused),
@@ -497,6 +623,9 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
     const uniquePOs = new Set<string>();
 
     for (const ev of filteredByDate) {
+      const uNorm = normalizeProdUser(ev.user);
+      if (hiddenUsersSet.has(uNorm)) continue;
+
       totalActions++;
       totalPieces += Number(ev.pieces) || 0;
       if (ev.po) uniquePOs.add(ev.po);
@@ -543,9 +672,10 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
       totalPieces,
       uniquePOs: uniquePOs.size,
     };
-  }, [filteredByDate]);
+  }, [filteredByDate, hiddenUsersSet]);
 
-  const userRankings = useMemo(() => {
+  // Lista completa de colaboradores (incluyendo los retirados, para administrarlos en Config.)
+  const allUserRankings = useMemo(() => {
     const map = new Map<
       string,
       {
@@ -583,7 +713,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
           user: u,
           fullName: getProdUserFullName(u),
           email: sess?.email || stored.email,
-          picture: sess?.picture || stored.picture,
+          picture: stored.picture || sess?.picture,
           total: 0,
           cuadreM: 0,
           cuadreF: 0,
@@ -606,7 +736,11 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
     };
 
     if (authenticatedUser) ensure(authenticatedUser);
+    TEAM_MEMBERS_LIST.forEach((uid) => ensure(uid));
     sessionMap.forEach((_, u) => ensure(u));
+    activePresence.forEach((p) => {
+      if (p?.user) ensure(p.user);
+    });
 
     for (const ev of filteredByDate) {
       const entry = ensure(ev.user);
@@ -648,14 +782,23 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
       }
     }
 
-    return Array.from(map.values()).sort((a, b) => b.total - a.total);
-  }, [filteredByDate, groupedCollaboratorSessions, authenticatedUser]);
+    return Array.from(map.values()).sort((a, b) => {
+      if (b.total !== a.total) return b.total - a.total;
+      return a.fullName.localeCompare(b.fullName);
+    });
+  }, [filteredByDate, groupedCollaboratorSessions, authenticatedUser, activePresence]);
+
+  const userRankings = useMemo(
+    () => allUserRankings.filter((u) => !hiddenUsersSet.has(u.user)),
+    [allUserRankings, hiddenUsersSet]
+  );
 
   const hourlyBars = useMemo(() => {
     const slots = [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
     const counts = new Map<number, number>();
     slots.forEach((h) => counts.set(h, 0));
     for (const ev of filteredByDate) {
+      if (hiddenUsersSet.has(normalizeProdUser(ev.user))) continue;
       if (counts.has(ev.hour)) {
         counts.set(ev.hour, (counts.get(ev.hour) || 0) + 1);
       }
@@ -667,12 +810,14 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
       count: counts.get(h) || 0,
       pct: Math.max(6, Math.round(((counts.get(h) || 0) / max) * 100)),
     }));
-  }, [filteredByDate]);
+  }, [filteredByDate, hiddenUsersSet]);
 
   const tableRows = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return filteredByDate.filter((ev) => {
-      if (userFilter !== 'ALL' && normalizeProdUser(ev.user) !== userFilter) return false;
+      const uNorm = normalizeProdUser(ev.user);
+      if (hiddenUsersSet.has(uNorm)) return false;
+      if (userFilter !== 'ALL' && uNorm !== userFilter) return false;
       if (moduleFilter !== 'ALL' && String(ev.module) !== moduleFilter) return false;
       if (q) {
         return (
@@ -684,7 +829,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
       }
       return true;
     });
-  }, [filteredByDate, userFilter, moduleFilter, searchTerm]);
+  }, [filteredByDate, hiddenUsersSet, userFilter, moduleFilter, searchTerm]);
 
   const totalPages = Math.max(1, Math.ceil(tableRows.length / PAGE_SIZE));
   const paginatedRows = useMemo(() => {
@@ -811,6 +956,21 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-amber-400' : ''}`} />
             <span>Actualizar</span>
           </button>
+
+          <button
+            type="button"
+            onClick={handleOpenConfigButton}
+            title="Configurar y ocultar/mostrar usuarios (requiere clave maestra)"
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-black font-black text-xs border border-amber-500/40 transition-all cursor-pointer"
+          >
+            <Settings className="w-3.5 h-3.5" />
+            <span>Config.</span>
+            {hiddenUsers.length > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-rose-500/30 text-rose-100 font-mono text-[10px]">
+                -{hiddenUsers.length}
+              </span>
+            )}
+          </button>
         </div>
       </div>
 
@@ -842,7 +1002,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
           }`}
         >
           <Layers className="w-4 h-4" />
-          <span>2. Bitácora Detallada ({filteredByDate.length.toLocaleString()})</span>
+          <span>2. Bitácora Detallada ({tableRows.length.toLocaleString()})</span>
         </button>
       </div>
 
@@ -870,21 +1030,16 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
             {activeDigitandoList.length > 0 || pausedSessionsList.length > 0 ? (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                 {activeDigitandoList.map((sess) => {
+                  const avatarSrc = getUserAvatar(sess.user, sess.picture);
                   return (
                     <div
                       key={sess.user}
                       className="p-3.5 rounded-xl bg-[#0d1017] border border-emerald-400/45 text-xs space-y-2.5"
                     >
                       <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
-                        <div className="flex items-center gap-2 min-w-0">
+                        <div className="flex items-center gap-2.5 min-w-0">
                           <div className="relative shrink-0">
-                            <UserAvatarBadge
-                              userId={sess.user}
-                              fullName={sess.fullName}
-                              picture={sess.picture}
-                              email={sess.email}
-                              sizeClass="w-8 h-8 text-[11px]"
-                            />
+                            {renderAvatarContent(avatarSrc, sess.fullName, 'w-8 h-8 text-[11px]')}
                             <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-[#0d1017] absolute -bottom-0.5 -right-0.5" />
                           </div>
                           <div className="min-w-0">
@@ -953,20 +1108,15 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
 
                 {pausedSessionsList.map((sess) => {
                   const elapsed = formatElapsedCompact(nowTs - sess.lastActivityTs);
+                  const avatarSrc = getUserAvatar(sess.user, sess.picture);
                   return (
                     <div
                       key={`paused_${sess.user}`}
                       className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/40 text-xs text-amber-200 space-y-2.5"
                     >
                       <div className="flex items-center justify-between gap-2 border-b border-amber-500/20 pb-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <UserAvatarBadge
-                            userId={sess.user}
-                            fullName={sess.fullName}
-                            picture={sess.picture}
-                            email={sess.email}
-                            sizeClass="w-8 h-8 text-[11px]"
-                          />
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {renderAvatarContent(avatarSrc, sess.fullName, 'w-8 h-8 text-[11px]')}
                           <div className="min-w-0">
                             <button
                               type="button"
@@ -1117,191 +1267,188 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {userRankings.map((u, idx) => (
-                  <div
-                    key={u.user}
-                    onClick={() => {
-                      setUserFilter(u.user);
-                      setActiveTab('HISTORIAL');
-                    }}
-                    className={`p-3.5 rounded-xl bg-[#0d1017] border transition-all cursor-pointer space-y-2.5 ${
-                      u.sessionState === 'PAUSED'
-                        ? 'border-amber-500/40 hover:border-amber-400'
-                        : u.sessionState === 'LIVE'
-                        ? 'border-emerald-500/40 hover:border-[#00f2fe]'
-                        : 'border-white/10 hover:border-amber-400/60'
-                    }`}
-                  >
-                    {/* Encabezado de tarjeta con foto/avatar, nombre clicable y total de acciones */}
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="w-6 h-6 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-300 font-black text-xs flex items-center justify-center shrink-0">
-                          {idx === 0 && u.total > 0 ? <Award className="w-3.5 h-3.5" /> : idx + 1}
-                        </span>
-                        <UserAvatarBadge
-                          userId={u.user}
-                          fullName={u.fullName}
-                          picture={u.picture}
-                          email={u.email}
-                          sizeClass="w-8 h-8 text-xs"
-                        />
-                        <div className="min-w-0">
-                          <div className="text-xs font-black text-white uppercase flex flex-wrap items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (u.primaryTab) {
-                                  handleJumpToTab(u.primaryTab);
-                                } else {
-                                  setUserFilter(u.user);
-                                  setActiveTab('HISTORIAL');
+                {userRankings.map((u, idx) => {
+                  const avatarSrc = getUserAvatar(u.user, u.picture);
+                  return (
+                    <div
+                      key={u.user}
+                      onClick={() => {
+                        setUserFilter(u.user);
+                        setActiveTab('HISTORIAL');
+                      }}
+                      className={`p-3.5 rounded-xl bg-[#0d1017] border transition-all cursor-pointer space-y-2.5 ${
+                        u.sessionState === 'PAUSED'
+                          ? 'border-amber-500/40 hover:border-amber-400'
+                          : u.sessionState === 'LIVE'
+                          ? 'border-emerald-500/40 hover:border-[#00f2fe]'
+                          : 'border-white/10 hover:border-amber-400/60'
+                      }`}
+                    >
+                      {/* Encabezado de tarjeta con foto/avatar, nombre clicable y total de acciones */}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-6 h-6 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-300 font-black text-xs flex items-center justify-center shrink-0">
+                            {idx === 0 && u.total > 0 ? <Award className="w-3.5 h-3.5" /> : idx + 1}
+                          </span>
+                          {renderAvatarContent(avatarSrc, u.fullName, 'w-8 h-8 text-xs')}
+                          <div className="min-w-0">
+                            <div className="text-xs font-black text-white uppercase flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (u.primaryTab) {
+                                    handleJumpToTab(u.primaryTab);
+                                  } else {
+                                    setUserFilter(u.user);
+                                    setActiveTab('HISTORIAL');
+                                  }
+                                }}
+                                title={
+                                  u.primaryTab
+                                    ? `Ir directamente a donde está trabajando ${u.fullName}`
+                                    : `Ver historial de ${u.fullName}`
                                 }
-                              }}
-                              title={
-                                u.primaryTab
-                                  ? `Ir directamente a donde está trabajando ${u.fullName}`
-                                  : `Ver historial de ${u.fullName}`
-                              }
-                              className="hover:text-[#00f2fe] underline decoration-white/20 hover:decoration-[#00f2fe] inline-flex items-center gap-1 cursor-pointer text-left truncate"
-                            >
-                              <span className="truncate">{u.fullName}</span>
-                              {u.primaryTab && (
-                                <ExternalLink className="w-3 h-3 text-[#00f2fe] shrink-0" />
+                                className="hover:text-[#00f2fe] underline decoration-white/20 hover:decoration-[#00f2fe] inline-flex items-center gap-1 cursor-pointer text-left truncate"
+                              >
+                                <span className="truncate">{u.fullName}</span>
+                                {u.primaryTab && (
+                                  <ExternalLink className="w-3 h-3 text-[#00f2fe] shrink-0" />
+                                )}
+                              </button>
+
+                              {u.sessionState === 'LIVE' ? (
+                                <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-400/40 text-[9px] font-mono text-emerald-300">
+                                  ● EN VIVO
+                                </span>
+                              ) : u.sessionState === 'PAUSED' ? (
+                                <span className="px-1.5 py-0.2 rounded bg-amber-500/20 border border-amber-400/40 text-[9px] font-mono text-amber-300">
+                                  EN PAUSA
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.2 rounded bg-white/5 border border-white/10 text-[9px] font-mono text-gray-400">
+                                  HISTÓRICO
+                                </span>
                               )}
-                            </button>
-
-                            {u.sessionState === 'LIVE' ? (
-                              <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-400/40 text-[9px] font-mono text-emerald-300">
-                                ● EN VIVO
-                              </span>
-                            ) : u.sessionState === 'PAUSED' ? (
-                              <span className="px-1.5 py-0.2 rounded bg-amber-500/20 border border-amber-400/40 text-[9px] font-mono text-amber-300">
-                                EN PAUSA
-                              </span>
-                            ) : (
-                              <span className="px-1.5 py-0.2 rounded bg-white/5 border border-white/10 text-[9px] font-mono text-gray-400">
-                                HISTÓRICO
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[10px] text-gray-400 truncate">
-                            Última actividad: {u.lastSeen}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="text-right shrink-0">
-                        <div className="text-lg font-black text-[#00f2fe]">
-                          {u.total.toLocaleString()}
-                        </div>
-                        <div className="text-[9px] text-gray-400 uppercase font-bold">
-                          Acciones Totales
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Ventanas abiertas actualmente */}
-                    {u.activeTabs.length > 0 && (
-                      <div className="space-y-1 pt-1 border-t border-white/10">
-                        {u.activeTabs.map((tab, tIdx) => {
-                          const badge = formatModuleBadge(tab.module);
-                          return (
-                            <div
-                              key={`card_tab_${tab.tabId || tIdx}_${tIdx}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleJumpToTab(tab);
-                              }}
-                              title="Clic para abrir esta sección"
-                              className="flex items-center justify-between gap-1.5 px-2 py-1 rounded bg-[#12161f] hover:bg-white/5 border border-white/5 hover:border-[#00f2fe]/40 text-[10px] font-mono cursor-pointer"
-                            >
-                              <div className="flex items-center gap-1.5 truncate">
-                                <span className={`px-1.5 py-0.2 rounded font-black ${badge.className}`}>
-                                  {badge.label}
-                                </span>
-                                <span className="text-amber-300 truncate">
-                                  {formatLocationText(tab)}
-                                </span>
-                              </div>
-                              <ExternalLink className="w-2.5 h-2.5 text-gray-400 shrink-0" />
                             </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {/* Dos filas de 4 cuadros de detalle (mismo diseño que KPI de Inventario) */}
-                    <div className="space-y-1.5 pt-2 border-t border-white/10 text-[10px]">
-                      {/* Fila 1: Módulos Operativos */}
-                      <div className="grid grid-cols-4 gap-1.5 text-center">
-                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
-                          <div className="text-gray-400 font-semibold">Cuadre M</div>
-                          <div className="text-xs font-black text-[#00f2fe] mt-0.5">
-                            {u.cuadreM}
+                            <div className="text-[10px] text-gray-400 truncate">
+                              Última actividad: {u.lastSeen}
+                            </div>
                           </div>
                         </div>
-                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
-                          <div className="text-gray-400 font-semibold">Cuadre F</div>
-                          <div className="text-xs font-black text-[#ff007f] mt-0.5">
-                            {u.cuadreF}
+                        <div className="text-right shrink-0">
+                          <div className="text-lg font-black text-[#00f2fe]">
+                            {u.total.toLocaleString()}
                           </div>
-                        </div>
-                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
-                          <div className="text-gray-400 font-semibold">WIP / Inc.</div>
-                          <div className="text-xs font-black text-indigo-300 mt-0.5">
-                            {u.wipIncomp}
-                          </div>
-                        </div>
-                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
-                          <div className="text-gray-400 font-semibold">Reemplazos</div>
-                          <div className="text-xs font-black text-rose-300 mt-0.5">
-                            {u.reemplazos}
+                          <div className="text-[9px] text-gray-400 uppercase font-bold">
+                            Acciones Totales
                           </div>
                         </div>
                       </div>
 
-                      {/* Fila 2: Comunicación, Mejoras y Supervisión */}
-                      <div className="grid grid-cols-4 gap-1.5 text-center">
-                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
-                          <div className="text-gray-400 font-semibold">Gmail</div>
-                          <div className="text-xs font-black text-blue-300 mt-0.5">{u.gmail}</div>
+                      {/* Ventanas abiertas actualmente */}
+                      {u.activeTabs.length > 0 && (
+                        <div className="space-y-1 pt-1 border-t border-white/10">
+                          {u.activeTabs.map((tab, tIdx) => {
+                            const badge = formatModuleBadge(tab.module);
+                            return (
+                              <div
+                                key={`card_tab_${tab.tabId || tIdx}_${tIdx}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleJumpToTab(tab);
+                                }}
+                                title="Clic para abrir esta sección"
+                                className="flex items-center justify-between gap-1.5 px-2 py-1 rounded bg-[#12161f] hover:bg-white/5 border border-white/5 hover:border-[#00f2fe]/40 text-[10px] font-mono cursor-pointer"
+                              >
+                                <div className="flex items-center gap-1.5 truncate">
+                                  <span className={`px-1.5 py-0.2 rounded font-black ${badge.className}`}>
+                                    {badge.label}
+                                  </span>
+                                  <span className="text-amber-300 truncate">
+                                    {formatLocationText(tab)}
+                                  </span>
+                                </div>
+                                <ExternalLink className="w-2.5 h-2.5 text-gray-400 shrink-0" />
+                              </div>
+                            );
+                          })}
                         </div>
-                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
-                          <div className="text-gray-400 font-semibold">Slack ✅</div>
-                          <div className="text-xs font-black text-fuchsia-300 mt-0.5">
-                            {u.slack}
+                      )}
+
+                      {/* Dos filas de 4 cuadros de detalle (mismo diseño que KPI de Inventario) */}
+                      <div className="space-y-1.5 pt-2 border-t border-white/10 text-[10px]">
+                        {/* Fila 1: Módulos Operativos */}
+                        <div className="grid grid-cols-4 gap-1.5 text-center">
+                          <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
+                            <div className="text-gray-400 font-semibold">Cuadre M</div>
+                            <div className="text-xs font-black text-[#00f2fe] mt-0.5">
+                              {u.cuadreM}
+                            </div>
+                          </div>
+                          <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
+                            <div className="text-gray-400 font-semibold">Cuadre F</div>
+                            <div className="text-xs font-black text-[#ff007f] mt-0.5">
+                              {u.cuadreF}
+                            </div>
+                          </div>
+                          <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
+                            <div className="text-gray-400 font-semibold">WIP / Inc.</div>
+                            <div className="text-xs font-black text-indigo-300 mt-0.5">
+                              {u.wipIncomp}
+                            </div>
+                          </div>
+                          <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
+                            <div className="text-gray-400 font-semibold">Reemplazos</div>
+                            <div className="text-xs font-black text-rose-300 mt-0.5">
+                              {u.reemplazos}
+                            </div>
                           </div>
                         </div>
-                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
-                          <div className="text-gray-400 font-semibold">Mejoras App</div>
-                          <div className="text-xs font-black text-amber-300 mt-0.5">
-                            {u.mejorasApp}
+
+                        {/* Fila 2: Comunicación, Mejoras y Supervisión */}
+                        <div className="grid grid-cols-4 gap-1.5 text-center">
+                          <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
+                            <div className="text-gray-400 font-semibold">Gmail</div>
+                            <div className="text-xs font-black text-blue-300 mt-0.5">{u.gmail}</div>
+                          </div>
+                          <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
+                            <div className="text-gray-400 font-semibold">Slack ✅</div>
+                            <div className="text-xs font-black text-fuchsia-300 mt-0.5">
+                              {u.slack}
+                            </div>
+                          </div>
+                          <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
+                            <div className="text-gray-400 font-semibold">Mejoras App</div>
+                            <div className="text-xs font-black text-amber-300 mt-0.5">
+                              {u.mejorasApp}
+                            </div>
+                          </div>
+                          <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
+                            <div className="text-gray-400 font-semibold">Supervisión</div>
+                            <div className="text-xs font-black text-emerald-400 mt-0.5">
+                              {u.supervision}
+                            </div>
                           </div>
                         </div>
-                        <div className="p-1.5 rounded-lg bg-[#12161f] border border-white/5">
-                          <div className="text-gray-400 font-semibold">Supervisión</div>
-                          <div className="text-xs font-black text-emerald-400 mt-0.5">
-                            {u.supervision}
-                          </div>
-                        </div>
+                      </div>
+
+                      {/* Pie de tarjeta con POs distintos y Piezas digitadas */}
+                      <div className="flex items-center justify-between pt-2 border-t border-white/10 text-[10px] font-mono">
+                        <span className="text-gray-400">
+                          POs distintos:{' '}
+                          <strong className="text-white">{u.uniquePOs.size.toLocaleString()}</strong>
+                        </span>
+                        <span className="text-gray-400">
+                          Piezas digitadas:{' '}
+                          <strong className="text-emerald-400">
+                            {u.pieces.toLocaleString()}
+                          </strong>
+                        </span>
                       </div>
                     </div>
-
-                    {/* Pie de tarjeta con POs distintos y Piezas digitadas */}
-                    <div className="flex items-center justify-between pt-2 border-t border-white/10 text-[10px] font-mono">
-                      <span className="text-gray-400">
-                        POs distintos:{' '}
-                        <strong className="text-white">{u.uniquePOs.size.toLocaleString()}</strong>
-                      </span>
-                      <span className="text-gray-400">
-                        Piezas digitadas:{' '}
-                        <strong className="text-emerald-400">
-                          {u.pieces.toLocaleString()}
-                        </strong>
-                      </span>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -1384,10 +1531,14 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                 ) : (
                   paginatedRows.map((ev) => {
                     const modUpper = String(ev.module || '').toUpperCase();
+                    const fullName = getProdUserFullName(ev.user);
                     return (
                       <tr key={ev.id} className="hover:bg-white/5">
                         <td className="py-2 px-3 font-black text-white uppercase">
-                          {getProdUserFullName(ev.user)}
+                          <div className="flex items-center gap-2">
+                            {renderAvatarContent(getUserAvatar(ev.user), fullName, 'w-6 h-6 text-[10px]')}
+                            <span>{fullName}</span>
+                          </div>
                         </td>
                         <td className="py-2 px-3 font-mono text-[11px] font-bold text-[#00f2fe]">
                           {ev.module}
@@ -1460,6 +1611,191 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Modal PIN Maestro para entrar a Config. */}
+      {isConfigPinModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+          <div className="bg-[#12161f] border border-amber-500/50 rounded-2xl w-full max-w-sm p-6 shadow-[0_0_35px_rgba(245,158,11,0.25)] space-y-4">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <span className="text-xs font-black uppercase text-amber-400 flex items-center gap-2">
+                <KeyRound className="w-4 h-4" /> Acceso a Config. de Colaboradores
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsConfigPinModalOpen(false);
+                  setConfigPinInput('');
+                  setConfigPinError(false);
+                }}
+                className="text-gray-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-gray-300 text-center">
+              Ingresa la clave maestra para administrar y ocultar/mostrar usuarios en KPIs de Producción:
+            </p>
+
+            <input
+              type="password"
+              maxLength={6}
+              value={configPinInput}
+              onChange={(e) => {
+                setConfigPinInput(e.target.value);
+                setConfigPinError(false);
+              }}
+              placeholder="••••••"
+              className="w-full text-center text-xl tracking-[0.4em] py-2.5 rounded-xl bg-[#0d1017] border border-amber-500/40 text-white focus:border-amber-400 outline-none font-mono"
+              onKeyDown={(e) => e.key === 'Enter' && handleVerifyConfigPin()}
+              autoFocus
+            />
+
+            {configPinError && (
+              <p className="text-xs text-rose-400 font-bold text-center">
+                Clave incorrecta. Inténtalo de nuevo.
+              </p>
+            )}
+
+            <div className="flex gap-2 justify-end pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsConfigPinModalOpen(false);
+                  setConfigPinInput('');
+                  setConfigPinError(false);
+                }}
+                className="px-4 py-2 rounded-xl border border-white/10 text-xs font-bold text-gray-300 hover:bg-white/5 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleVerifyConfigPin}
+                className="px-5 py-2 bg-amber-500 hover:bg-amber-400 text-black font-black rounded-xl text-xs cursor-pointer"
+              >
+                Entrar a Config.
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Config.: Ocultar / Mostrar Colaboradores en KPI Producción */}
+      {isConfigModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+          <div className="bg-[#12161f] border border-[#00f2fe]/40 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col p-5 shadow-[0_0_40px_rgba(0,242,254,0.25)] space-y-4">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-400">
+                  <Settings className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black uppercase text-white tracking-wide flex items-center gap-2">
+                    <span>Config. • Gestión de Colaboradores KPI Producción</span>
+                    {savingHiddenUsers && (
+                      <span className="text-[10px] font-mono text-[#00f2fe]">Guardando...</span>
+                    )}
+                  </h3>
+                  <p className="text-[11px] text-gray-400">
+                    Oculta usuarios que pertenecen a otra área (ej. Inventario) o vuelve a mostrarlos cuando quieras
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsConfigModalOpen(false)}
+                className="p-1.5 rounded-xl text-gray-400 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto flex-1 custom-scrollbar space-y-2 pr-1">
+              {allUserRankings.length > 0 ? (
+                allUserRankings.map((op) => {
+                  const isHidden = hiddenUsersSet.has(op.user);
+                  return (
+                    <div
+                      key={op.user}
+                      className={`flex items-center justify-between gap-3 p-3 rounded-xl border text-xs transition-colors ${
+                        isHidden
+                          ? 'bg-rose-500/10 border-rose-500/30 opacity-80'
+                          : 'bg-[#0d1017] border-white/10'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        {renderAvatarContent(
+                          getUserAvatar(op.user, op.picture),
+                          op.fullName,
+                          'w-8 h-8 text-xs'
+                        )}
+                        <div className="space-y-0.5">
+                          <div className="font-black text-white uppercase flex items-center gap-2">
+                            <span>{op.fullName}</span>
+                            <span className="text-[10px] font-mono text-gray-400">({op.user})</span>
+                            {isHidden ? (
+                              <span className="px-2 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-[9px] font-mono text-rose-300">
+                                OCULTO
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[9px] font-mono text-emerald-300">
+                                VISIBLE
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-gray-400">
+                            Acciones en período:{' '}
+                            <strong className="text-gray-200">{op.total.toLocaleString()}</strong> •{' '}
+                            Última: {op.lastSeen}
+                          </div>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => handleToggleHideUser(op.user)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-black text-xs border transition-all cursor-pointer ${
+                          isHidden
+                            ? 'bg-emerald-500/20 hover:bg-emerald-500 text-emerald-300 hover:text-black border-emerald-500/40'
+                            : 'bg-rose-500/20 hover:bg-rose-500 text-rose-300 hover:text-white border-rose-500/40'
+                        }`}
+                      >
+                        {isHidden ? (
+                          <>
+                            <UserCheck className="w-3.5 h-3.5" />
+                            <span>Mostrar</span>
+                          </>
+                        ) : (
+                          <>
+                            <UserMinus className="w-3.5 h-3.5" />
+                            <span>Ocultar</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  );
+                })
+              ) : (
+                <div className="py-10 text-center text-xs text-gray-400">
+                  No hay colaboradores registrados todavía.
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end pt-2 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => setIsConfigModalOpen(false)}
+                className="px-5 py-2 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-black font-black text-xs cursor-pointer"
+              >
+                Listo
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
