@@ -25,6 +25,7 @@ import {
   ClipboardList,
   Eye,
   Edit3,
+  Radio,
 } from 'lucide-react';
 import {
   MASTER_CUADRE_F_SHEET_URL,
@@ -74,7 +75,18 @@ import { CuadreFModoDigitacionView } from './cuadreF/CuadreFModoDigitacionView';
 import { CuadreFMatchView } from './cuadreF/CuadreFMatchView';
 import { CuadreFSupervisorPanel } from './cuadreF/CuadreFSupervisorPanel';
 import { MasterDbCsvDropdown, MasterDbCsvModal } from './MasterDbCsvModal';
-import { logProductionActivity } from '../utils/productionActivityTracker';
+import { supabase } from '../data/supabaseClient';
+import {
+  PROD_PRESENCE_PREFIX,
+  PROD_PRESENCE_LOCAL_CACHE,
+  PROD_BROADCAST_CHANNEL,
+  PROD_INACTIVITY_THRESHOLD_MS,
+  ExtendedProductionPresence,
+  normalizeProdUser,
+  getProdUserFullName,
+  publishProductionPresence,
+  logProductionActivity,
+} from '../utils/productionActivityTracker';
 
 const WEEK_DATA_CACHE_PREFIX_F = 'boombah_cuadref_week_cache_v1_';
 const SUPERVISOR_CACHE_PREFIX_F = 'boombah_cuadref_sup_cache_v1_';
@@ -183,6 +195,25 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   const [readyOrderKeys, setReadyOrderKeys] = useState<Record<string, boolean>>({});
   const [excludedOrderKeys, setExcludedOrderKeys] = useState<Record<string, boolean>>({});
 
+  // Presencia en vivo filtrada exclusivamente para usuarios dentro de CUADRE_F
+  const [cuadreFLiveUsers, setCuadreFLiveUsers] = useState<ExtendedProductionPresence[]>(() => {
+    try {
+      const saved = localStorage.getItem(PROD_PRESENCE_LOCAL_CACHE);
+      if (saved) {
+        const parsed = JSON.parse(saved) as Record<string, ExtendedProductionPresence>;
+        const now = Date.now();
+        return Object.values(parsed).filter(
+          (p) =>
+            p &&
+            String(p.module || '').toUpperCase() === 'CUADRE_F' &&
+            now - p.updatedAt <= 35000 &&
+            now - (p.lastInteractionAt || p.updatedAt) <= PROD_INACTIVITY_THRESHOLD_MS
+        );
+      }
+    } catch {}
+    return [];
+  });
+
   const [searchTerm, setSearchTerm] = useState<string>('');
 
   const [selectedFileId, setSelectedFileId] = useState<string>('');
@@ -286,6 +317,108 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  // Publicar presencia granular en CUADRE_F y escuchar SOLO a los operadores que están en CUADRE_F
+  useEffect(() => {
+    if (!authenticatedUser) return;
+    const sectionLabel = isModoDigitacionOpen
+      ? `Modo Digitación • ${selectedLine}`
+      : activeView === 'MODO_CUADRE'
+      ? 'Modo Cuadre'
+      : activeView === 'DIAS_LINEAS'
+      ? `Inicio / Avisos (${selectedDay})`
+      : String(activeView);
+
+    publishProductionPresence(authenticatedUser, 'CUADRE_F', selectedDay, sectionLabel);
+
+    const pulseIv = setInterval(() => {
+      if (document.hidden) return;
+      publishProductionPresence(authenticatedUser, 'CUADRE_F', selectedDay, sectionLabel);
+    }, 6000);
+
+    return () => clearInterval(pulseIv);
+  }, [authenticatedUser, activeView, isModoDigitacionOpen, selectedDay, selectedLine]);
+
+  useEffect(() => {
+    const syncOnlyCuadreFUsers = async () => {
+      const now = Date.now();
+      const mapByUser = new Map<string, ExtendedProductionPresence>();
+
+      try {
+        const saved = localStorage.getItem(PROD_PRESENCE_LOCAL_CACHE);
+        if (saved) {
+          const parsed = JSON.parse(saved) as Record<string, ExtendedProductionPresence>;
+          Object.values(parsed).forEach((p) => {
+            if (
+              p &&
+              String(p.module || '').toUpperCase() === 'CUADRE_F' &&
+              now - p.updatedAt <= 35000 &&
+              now - (p.lastInteractionAt || p.updatedAt) <= PROD_INACTIVITY_THRESHOLD_MS
+            ) {
+              const u = normalizeProdUser(p.user);
+              mapByUser.set(u, { ...p, user: u });
+            }
+          });
+        }
+      } catch {}
+
+      try {
+        if (supabase) {
+          const { data: presRows } = await supabase
+            .from('boombah_announcements')
+            .select('id, message, updated_at')
+            .like('id', `${PROD_PRESENCE_PREFIX}%`)
+            .eq('active', true);
+
+          if (Array.isArray(presRows)) {
+            for (const row of presRows) {
+              try {
+                const parsed = JSON.parse(row.message) as ExtendedProductionPresence;
+                const updatedMs = row.updated_at
+                  ? new Date(row.updated_at).getTime()
+                  : parsed.updatedAt;
+                if (
+                  parsed &&
+                  String(parsed.module || '').toUpperCase() === 'CUADRE_F' &&
+                  now - updatedMs <= 35000 &&
+                  now - (parsed.lastInteractionAt || updatedMs) <= PROD_INACTIVITY_THRESHOLD_MS
+                ) {
+                  const u = normalizeProdUser(parsed.user);
+                  mapByUser.set(u, { ...parsed, user: u, updatedAt: updatedMs });
+                }
+              } catch {}
+            }
+          }
+        }
+      } catch {}
+
+      setCuadreFLiveUsers(
+        Array.from(mapByUser.values()).sort((a, b) =>
+          getProdUserFullName(a.user).localeCompare(getProdUserFullName(b.user))
+        )
+      );
+    };
+
+    syncOnlyCuadreFUsers();
+    let bc: BroadcastChannel | null = null;
+    try {
+      bc = new BroadcastChannel(PROD_BROADCAST_CHANNEL);
+      bc.onmessage = (ev) => {
+        if (ev?.data?.type === 'PRESENCE_PING') {
+          syncOnlyCuadreFUsers();
+        }
+      };
+    } catch {}
+
+    const iv = setInterval(() => {
+      if (!document.hidden) syncOnlyCuadreFUsers();
+    }, 6000);
+
+    return () => {
+      clearInterval(iv);
+      if (bc) bc.close();
+    };
+  }, []);
 
   const persistWeekCache = useCallback(
     (fileId: string, data: Partial<Record<DiaSemana, Record<string, CuadreFLineBlock>>>) => {
@@ -1293,7 +1426,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           ? Math.max(2, anchorRowNumber + 1)
           : Math.max(2, anchorRowNumber);
 
-      // 1. Actualizar estado local inmediatamente (0 ms) para evitar esperas y clics perdidos
       setWeekData((prev) => {
         const dayBlocks = prev[selectedDay] || {};
         const currentBlock = dayBlocks[selectedLine];
@@ -1366,7 +1498,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       inFlightRowOpsCountRef.current += 1;
       setIsRowActionLoading(true);
 
-      // 2. Sincronizar con Google Sheets en segundo plano
       try {
         const res = await callCuadreFGAS({
           action: 'INSERT_ROWS',
@@ -1417,7 +1548,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       const removeSet = new Set(rowsToRemove);
       const sortedRemoved = Array.from(removeSet).sort((a, b) => a - b);
 
-      // 1. Eliminar inmediatamente en memoria (0 ms) y renumerar filas siguientes
       setWeekData((prev) => {
         const dayBlocks = prev[selectedDay] || {};
         const currentBlock = dayBlocks[selectedLine];
@@ -1510,7 +1640,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       inFlightRowOpsCountRef.current += 1;
       setIsRowActionLoading(true);
 
-      // 2. Sincronizar borrado con Google Sheets en segundo plano
       try {
         const res = await callCuadreFGAS({
           action: 'DELETE_ROWS',
@@ -2813,9 +2942,21 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                 ) : (
                   <span className="inline-flex items-center gap-1.5 text-[10px] font-mono font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-                    En Vivo
+                    En Vivo ({cuadreFLiveUsers.length} en Cuadre F)
                   </span>
                 )}
+
+                {/* Solo mostrar usuarios que están trabajando en vivo dentro de CUADRE F */}
+                {cuadreFLiveUsers.map((uPres) => (
+                  <span
+                    key={uPres.user}
+                    className="inline-flex items-center gap-1.5 text-[10px] font-mono font-bold text-pink-200 bg-pink-500/15 px-2.5 py-0.5 rounded-full border border-pink-400/40"
+                  >
+                    <Radio className="w-3 h-3 text-pink-400 animate-pulse" />
+                    <span>{getProdUserFullName(uPres.user)}</span>
+                    <span className="text-pink-300/80">• {uPres.line}</span>
+                  </span>
+                ))}
               </h2>
               <span className="text-xs text-gray-400">
                 Archivo: <strong className="text-white">{activeFileName}</strong>
