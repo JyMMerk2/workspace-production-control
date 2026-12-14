@@ -76,10 +76,12 @@ import { CuadreMMatchView } from './cuadreM/CuadreMMatchView';
 import { CuadreMSupervisorPanel } from './cuadreM/CuadreMSupervisorPanel';
 import { MasterDbCsvDropdown, MasterDbCsvModal } from './MasterDbCsvModal';
 import { supabase } from '../data/supabaseClient';
-import { ProductionUserPresence } from '../types';
 import {
   PROD_PRESENCE_PREFIX,
+  PROD_PRESENCE_LOCAL_CACHE,
   PROD_BROADCAST_CHANNEL,
+  PROD_INACTIVITY_THRESHOLD_MS,
+  ExtendedProductionPresence,
   logProductionActivity,
   publishProductionPresence,
   normalizeProdUser,
@@ -180,7 +182,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [selectedDay, setSelectedDay] = useState<DiaSemana>('LUNES');
   const [selectedLine, setSelectedLine] = useState<LineaProduccion>('CUSTOM');
   const [lineSubMode, setLineSubMode] = useState<SubModoLineaM>('CAPTURA');
-  const [collaborators, setCollaborators] = useState<ProductionUserPresence[]>([]);
+  const [collaborators, setCollaborators] = useState<ExtendedProductionPresence[]>([]);
 
   // PO seleccionado desde los avisos semanales para edición rápida en paralelo
   const [parallelEditingPo, setParallelEditingPo] = useState<string | null>(null);
@@ -197,11 +199,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
   const supervisorTabName = SUPERVISOR_TAB_BY_LINE[selectedLine];
 
-  // Publicar presencia en tiempo real en cualquier sub-ventana de Cuadre M
+  // Publicar presencia en tiempo real en Cuadre M y filtrar SOLO usuarios conectados en CUADRE_M
   useEffect(() => {
-    if (isModoDigitacionOpen || activeView === 'MODO_CUADRE') return;
-
-    const locationLabel = isSupervisorModalOpen
+    const locationLabel = isModoDigitacionOpen
+      ? `Modo Digitación • ${selectedLine}`
+      : activeView === 'MODO_CUADRE'
+      ? 'Modo Cuadre'
+      : isSupervisorModalOpen
       ? `Hoja Supervisor (${supervisorTabName})`
       : activeView === 'DIAS_LINEAS' && lineSubMode === 'MATCH'
       ? `Auditoría / Match (${supervisorTabName})`
@@ -209,57 +213,78 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       ? `Inicio / Avisos (${selectedDay})`
       : `Vista ${activeView}`;
 
-    publishProductionPresence(currentUserNorm, 'CUADRE_M', 'INICIO', locationLabel);
+    publishProductionPresence(currentUserNorm, 'CUADRE_M', selectedDay, locationLabel);
 
-    const fetchPeers = async () => {
+    const fetchOnlyCuadreMPeers = async () => {
+      const now = Date.now();
+      const mapByUser = new Map<string, ExtendedProductionPresence>();
+
       try {
-        if (!supabase) return;
-        const { data } = await supabase
-          .from('boombah_announcements')
-          .select('message, updated_at')
-          .like('id', `${PROD_PRESENCE_PREFIX}%`)
-          .eq('active', true);
-
-        if (Array.isArray(data)) {
-          const now = Date.now();
-          const peers: ProductionUserPresence[] = [];
-          for (const r of data) {
-            try {
-              const parsed = JSON.parse(r.message) as ProductionUserPresence;
-              const ts = r.updated_at ? new Date(r.updated_at).getTime() : parsed.updatedAt;
-              if (
-                parsed &&
-                normalizeProdUser(parsed.user) !== currentUserNorm &&
-                now - ts <= 30000
-              ) {
-                peers.push({ ...parsed, updatedAt: ts });
-              }
-            } catch {}
-          }
-          setCollaborators(peers);
+        const saved = localStorage.getItem(PROD_PRESENCE_LOCAL_CACHE);
+        if (saved) {
+          const parsed = JSON.parse(saved) as Record<string, ExtendedProductionPresence>;
+          Object.values(parsed).forEach((p) => {
+            if (
+              p &&
+              String(p.module || '').toUpperCase() === 'CUADRE_M' &&
+              now - p.updatedAt <= 35000 &&
+              now - (p.lastInteractionAt || p.updatedAt) <= PROD_INACTIVITY_THRESHOLD_MS
+            ) {
+              const u = normalizeProdUser(p.user);
+              mapByUser.set(u, { ...p, user: u });
+            }
+          });
         }
       } catch {}
+
+      try {
+        if (supabase) {
+          const { data } = await supabase
+            .from('boombah_announcements')
+            .select('message, updated_at')
+            .like('id', `${PROD_PRESENCE_PREFIX}%`)
+            .eq('active', true);
+
+          if (Array.isArray(data)) {
+            for (const r of data) {
+              try {
+                const parsed = JSON.parse(r.message) as ExtendedProductionPresence;
+                const ts = r.updated_at ? new Date(r.updated_at).getTime() : parsed.updatedAt;
+                if (
+                  parsed &&
+                  String(parsed.module || '').toUpperCase() === 'CUADRE_M' &&
+                  now - ts <= 35000 &&
+                  now - (parsed.lastInteractionAt || ts) <= PROD_INACTIVITY_THRESHOLD_MS
+                ) {
+                  const u = normalizeProdUser(parsed.user);
+                  mapByUser.set(u, { ...parsed, user: u, updatedAt: ts });
+                }
+              } catch {}
+            }
+          }
+        }
+      } catch {}
+
+      setCollaborators(
+        Array.from(mapByUser.values()).sort((a, b) =>
+          getProdUserFullName(a.user).localeCompare(getProdUserFullName(b.user))
+        )
+      );
     };
 
-    fetchPeers();
+    fetchOnlyCuadreMPeers();
     const iv = setInterval(() => {
       if (document.hidden) return;
-      publishProductionPresence(currentUserNorm, 'CUADRE_M', 'INICIO', locationLabel);
-      fetchPeers();
+      publishProductionPresence(currentUserNorm, 'CUADRE_M', selectedDay, locationLabel);
+      fetchOnlyCuadreMPeers();
     }, 5000);
 
     let bc: BroadcastChannel | null = null;
     try {
       bc = new BroadcastChannel(PROD_BROADCAST_CHANNEL);
       bc.onmessage = (ev) => {
-        if (ev?.data?.type === 'PRESENCE_PING' && ev.data.presence) {
-          const p: ProductionUserPresence = ev.data.presence;
-          if (normalizeProdUser(p.user) !== currentUserNorm) {
-            setCollaborators((prev) => {
-              const others = prev.filter((x) => x.user !== p.user);
-              return [...others, p];
-            });
-          }
+        if (ev?.data?.type === 'PRESENCE_PING') {
+          fetchOnlyCuadreMPeers();
         }
       };
     } catch {}
@@ -272,11 +297,17 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     currentUserNorm,
     activeView,
     selectedDay,
+    selectedLine,
     lineSubMode,
     isSupervisorModalOpen,
     supervisorTabName,
     isModoDigitacionOpen,
   ]);
+
+  const peersOnlyInCuadreM = useMemo(
+    () => collaborators.filter((p) => normalizeProdUser(p.user) !== currentUserNorm),
+    [collaborators, currentUserNorm]
+  );
 
   const [loadingAllSupervisors, setLoadingAllSupervisors] = useState<boolean>(false);
   const [supervisorCacheVersion, setSupervisorCacheVersion] = useState<number>(0);
@@ -2571,30 +2602,24 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 ) : (
                   <span className="inline-flex items-center gap-1.5 text-[10px] font-mono font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-                    En Vivo
+                    En Vivo ({collaborators.length} en Cuadre M)
                   </span>
                 )}
 
-                {collaborators.map((peer) => (
+                {/* Solo mostrar compañeros que están conectados dentro de CUADRE M */}
+                {peersOnlyInCuadreM.map((peer) => (
                   <span
                     key={peer.user}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-purple-500/20 border border-purple-400/50 text-purple-200 text-[10px] font-mono font-bold"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-400/45 text-cyan-200 text-[10px] font-mono font-bold"
                   >
                     <Radio className="w-3 h-3 text-emerald-400 animate-pulse" />
                     <span>
                       {getProdUserFullName(peer.user)} •{' '}
-                      {peer.module === 'CUADRE_M'
-                        ? 'Cuadre M'
-                        : peer.module === 'CUADRE_F'
-                        ? 'Cuadre F'
-                        : 'Workspace'}{' '}
-                      (
                       {peer.day === 'INICIO' || peer.day === 'EN_LINEA'
                         ? peer.line
                         : `${peer.day.slice(0, 3)} ${peer.line}${
                             peer.rowNumber ? ` #${peer.rowNumber}` : ''
                           }`}
-                      )
                     </span>
                   </span>
                 ))}
