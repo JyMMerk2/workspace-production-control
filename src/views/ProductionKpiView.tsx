@@ -1,0 +1,821 @@
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import {
+  BarChart3,
+  Users,
+  Radio,
+  RefreshCw,
+  Calendar,
+  Award,
+  Layers,
+  Search,
+  Activity,
+  Clock,
+  ChevronLeft,
+  ChevronRight,
+  Upload,
+  Send,
+  Keyboard,
+  ArrowUpRight,
+} from 'lucide-react';
+import { supabase } from '../data/supabaseClient';
+import {
+  ProductionActivityLog,
+  ProductionUserPresence,
+} from '../types';
+import {
+  PROD_ACTIVITY_GLOBAL_ID,
+  PROD_PRESENCE_PREFIX,
+  PROD_ACTIVITY_LOCAL_CACHE,
+  PROD_PRESENCE_LOCAL_CACHE,
+  PROD_BROADCAST_CHANNEL,
+  normalizeProdUser,
+  getProdUserFullName,
+} from '../utils/productionActivityTracker';
+
+interface ProductionKpiViewProps {
+  authenticatedUser?: string | null;
+}
+
+type DateFilter = 'TODAY' | 'YESTERDAY' | 'WEEK' | 'ALL' | 'CUSTOM';
+type TabKey = 'LIVE_KPI' | 'HISTORIAL';
+
+const PAGE_SIZE = 50;
+
+function toLocalIsoDate(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+}
+
+export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
+  authenticatedUser,
+}) => {
+  const [activeTab, setActiveTab] = useState<TabKey>('LIVE_KPI');
+  const [dateFilter, setDateFilter] = useState<DateFilter>('TODAY');
+  const [customDate, setCustomDate] = useState<string>(() => toLocalIsoDate(new Date()));
+  const [userFilter, setUserFilter] = useState<string>('ALL');
+  const [moduleFilter, setModuleFilter] = useState<string>('ALL');
+  const [searchTerm, setSearchTerm] = useState<string>('');
+  const [page, setPage] = useState<number>(1);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [nowTs, setNowTs] = useState<number>(() => Date.now());
+
+  const [logs, setLogs] = useState<ProductionActivityLog[]>(() => {
+    try {
+      const saved = localStorage.getItem(PROD_ACTIVITY_LOCAL_CACHE);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+
+  const [activePresence, setActivePresence] = useState<ProductionUserPresence[]>(() => {
+    try {
+      const saved = localStorage.getItem(PROD_PRESENCE_LOCAL_CACHE);
+      if (saved) {
+        const parsed = JSON.parse(saved) as Record<string, ProductionUserPresence>;
+        const now = Date.now();
+        return Object.values(parsed).filter((p) => p && now - p.updatedAt <= 35000);
+      }
+    } catch {}
+    return [];
+  });
+
+  const syncingRef = useRef(false);
+
+  useEffect(() => {
+    const t = setInterval(() => setNowTs(Date.now()), 5000);
+    return () => clearInterval(t);
+  }, []);
+
+  useEffect(() => {
+    setPage(1);
+  }, [dateFilter, customDate, userFilter, moduleFilter, searchTerm]);
+
+  const syncFromCloud = useCallback(async (silent = true) => {
+    if (syncingRef.current) return;
+    syncingRef.current = true;
+    if (!silent) setLoading(true);
+
+    try {
+      const now = Date.now();
+      if (supabase) {
+        const [{ data: actRow }, { data: presRows }] = await Promise.all([
+          supabase
+            .from('boombah_announcements')
+            .select('message')
+            .eq('id', PROD_ACTIVITY_GLOBAL_ID)
+            .maybeSingle(),
+          supabase
+            .from('boombah_announcements')
+            .select('id, message, updated_at')
+            .like('id', `${PROD_PRESENCE_PREFIX}%`)
+            .eq('active', true),
+        ]);
+
+        if (actRow?.message) {
+          try {
+            const remote = JSON.parse(actRow.message);
+            if (Array.isArray(remote)) {
+              setLogs((prev) => {
+                const map = new Map<string, ProductionActivityLog>();
+                for (const item of [...remote, ...prev]) {
+                  if (item?.id) map.set(item.id, item);
+                }
+                const sorted = Array.from(map.values()).sort(
+                  (a, b) => (b.timestamp || 0) - (a.timestamp || 0)
+                );
+                try {
+                  localStorage.setItem(PROD_ACTIVITY_LOCAL_CACHE, JSON.stringify(sorted));
+                } catch {}
+                return sorted;
+              });
+            }
+          } catch {}
+        }
+
+        if (Array.isArray(presRows)) {
+          const liveList: ProductionUserPresence[] = [];
+          const cacheObj: Record<string, ProductionUserPresence> = {};
+          for (const row of presRows) {
+            try {
+              const parsed = JSON.parse(row.message) as ProductionUserPresence;
+              const updatedMs = row.updated_at
+                ? new Date(row.updated_at).getTime()
+                : parsed.updatedAt;
+              if (parsed && now - updatedMs <= 35000) {
+                const item = { ...parsed, updatedAt: updatedMs };
+                liveList.push(item);
+                cacheObj[normalizeProdUser(parsed.user)] = item;
+              }
+            } catch {}
+          }
+          liveList.sort((a, b) => a.user.localeCompare(b.user));
+          setActivePresence(liveList);
+          try {
+            localStorage.setItem(PROD_PRESENCE_LOCAL_CACHE, JSON.stringify(cacheObj));
+          } catch {}
+        }
+      }
+    } finally {
+      syncingRef.current = false;
+      if (!silent) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    syncFromCloud(false);
+
+    let bc: BroadcastChannel | null = null;
+    try {
+      bc = new BroadcastChannel(PROD_BROADCAST_CHANNEL);
+      bc.onmessage = (ev) => {
+        if (ev?.data?.type === 'PROD_ACTIVITY_ADDED' && ev.data.event) {
+          setLogs((prev) => {
+            if (prev.some((x) => x.id === ev.data.event.id)) return prev;
+            return [ev.data.event, ...prev];
+          });
+        }
+        if (ev?.data?.type === 'PRESENCE_PING' && ev.data.presence) {
+          const p: ProductionUserPresence = ev.data.presence;
+          setActivePresence((prev) => {
+            const others = prev.filter((x) => x.user !== p.user);
+            return [...others, p].sort((a, b) => a.user.localeCompare(b.user));
+          });
+        }
+      };
+    } catch {}
+
+    const iv = setInterval(() => {
+      if (!document.hidden) syncFromCloud(true);
+    }, 4500);
+
+    return () => {
+      clearInterval(iv);
+      if (bc) bc.close();
+    };
+  }, [syncFromCloud]);
+
+  const filteredByDate = useMemo(() => {
+    const now = new Date();
+    const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const startYesterday = startToday - 86400000;
+    const dow = now.getDay();
+    const diffMon = dow === 0 ? 6 : dow - 1;
+    const startWeek = startToday - diffMon * 86400000;
+
+    let cStart = 0;
+    let cEnd = 0;
+    if (dateFilter === 'CUSTOM' && /^\d{4}-\d{2}-\d{2}$/.test(customDate)) {
+      const [y, m, d] = customDate.split('-').map(Number);
+      cStart = new Date(y, m - 1, d).getTime();
+      cEnd = cStart + 86400000;
+    }
+
+    return logs.filter((ev) => {
+      const ts = ev.timestamp || 0;
+      if (dateFilter === 'TODAY') return ts >= startToday;
+      if (dateFilter === 'YESTERDAY') return ts >= startYesterday && ts < startToday;
+      if (dateFilter === 'WEEK') return ts >= startWeek;
+      if (dateFilter === 'CUSTOM' && cStart > 0) return ts >= cStart && ts < cEnd;
+      return true;
+    });
+  }, [logs, dateFilter, customDate]);
+
+  const summary = useMemo(() => {
+    let totalActions = 0;
+    let cuadreMCount = 0;
+    let cuadreFCount = 0;
+    let csvUploads = 0;
+    let wipSent = 0;
+    let reportes = 0;
+    let totalPieces = 0;
+    const uniquePOs = new Set<string>();
+
+    for (const ev of filteredByDate) {
+      totalActions++;
+      totalPieces += Number(ev.pieces) || 0;
+      if (ev.po) uniquePOs.add(ev.po);
+      if (ev.module === 'CUADRE_M') cuadreMCount++;
+      else if (ev.module === 'CUADRE_F') cuadreFCount++;
+      if (ev.action === 'CSV_UPLOAD') csvUploads++;
+      if (ev.action === 'ENVIO_WIP') wipSent++;
+      if (ev.action === 'REPORTE') reportes++;
+    }
+
+    return {
+      totalActions,
+      cuadreMCount,
+      cuadreFCount,
+      csvUploads,
+      wipSent,
+      reportes,
+      totalPieces,
+      uniquePOs: uniquePOs.size,
+    };
+  }, [filteredByDate]);
+
+  const userRankings = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        user: string;
+        fullName: string;
+        total: number;
+        cuadreM: number;
+        cuadreF: number;
+        csvUploads: number;
+        wipSent: number;
+        reportes: number;
+        pieces: number;
+        uniquePOs: Set<string>;
+        lastSeen: string;
+        lastTs: number;
+        livePresence?: ProductionUserPresence;
+      }
+    >();
+
+    const liveMap = new Map<string, ProductionUserPresence>();
+    for (const p of activePresence) {
+      if (nowTs - p.updatedAt <= 35000) {
+        liveMap.set(normalizeProdUser(p.user), p);
+      }
+    }
+
+    const ensure = (rawUser: string) => {
+      const u = normalizeProdUser(rawUser);
+      if (!map.has(u)) {
+        map.set(u, {
+          user: u,
+          fullName: getProdUserFullName(u),
+          total: 0,
+          cuadreM: 0,
+          cuadreF: 0,
+          csvUploads: 0,
+          wipSent: 0,
+          reportes: 0,
+          pieces: 0,
+          uniquePOs: new Set<string>(),
+          lastSeen: '—',
+          lastTs: 0,
+          livePresence: liveMap.get(u),
+        });
+      }
+      return map.get(u)!;
+    };
+
+    if (authenticatedUser) ensure(authenticatedUser);
+    liveMap.forEach((_, u) => ensure(u));
+
+    for (const ev of filteredByDate) {
+      const entry = ensure(ev.user);
+      entry.total++;
+      entry.pieces += Number(ev.pieces) || 0;
+      if (ev.po) entry.uniquePOs.add(ev.po);
+      if (ev.module === 'CUADRE_M') entry.cuadreM++;
+      if (ev.module === 'CUADRE_F') entry.cuadreF++;
+      if (ev.action === 'CSV_UPLOAD') entry.csvUploads++;
+      if (ev.action === 'ENVIO_WIP') entry.wipSent++;
+      if (ev.action === 'REPORTE') entry.reportes++;
+      if ((ev.timestamp || 0) > entry.lastTs) {
+        entry.lastTs = ev.timestamp || 0;
+        entry.lastSeen = ev.dateStr;
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) => b.total - a.total);
+  }, [filteredByDate, activePresence, nowTs, authenticatedUser]);
+
+  const hourlyBars = useMemo(() => {
+    const slots = [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
+    const counts = new Map<number, number>();
+    slots.forEach((h) => counts.set(h, 0));
+    for (const ev of filteredByDate) {
+      if (counts.has(ev.hour)) {
+        counts.set(ev.hour, (counts.get(ev.hour) || 0) + 1);
+      }
+    }
+    const max = Math.max(1, ...Array.from(counts.values()));
+    return slots.map((h) => ({
+      hour: h,
+      label: h === 12 ? '12p' : h > 12 ? `${h - 12}p` : `${h}a`,
+      count: counts.get(h) || 0,
+      pct: Math.max(6, Math.round(((counts.get(h) || 0) / max) * 100)),
+    }));
+  }, [filteredByDate]);
+
+  const tableRows = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return filteredByDate.filter((ev) => {
+      if (userFilter !== 'ALL' && normalizeProdUser(ev.user) !== userFilter) return false;
+      if (moduleFilter !== 'ALL' && ev.module !== moduleFilter) return false;
+      if (q) {
+        return (
+          (ev.po || '').toLowerCase().includes(q) ||
+          (ev.line || '').toLowerCase().includes(q) ||
+          (ev.details || '').toLowerCase().includes(q) ||
+          getProdUserFullName(ev.user).toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [filteredByDate, userFilter, moduleFilter, searchTerm]);
+
+  const totalPages = Math.max(1, Math.ceil(tableRows.length / PAGE_SIZE));
+  const paginatedRows = useMemo(() => {
+    const safe = Math.min(page, totalPages);
+    return tableRows.slice((safe - 1) * PAGE_SIZE, safe * PAGE_SIZE);
+  }, [tableRows, page, totalPages]);
+
+  const liveOnlineList = useMemo(
+    () => activePresence.filter((p) => nowTs - p.updatedAt <= 35000),
+    [activePresence, nowTs]
+  );
+
+  return (
+    <div className="space-y-4 pb-12 max-w-[1700px] mx-auto">
+      {/* Cabecera */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-[#12161f] p-4 rounded-2xl border border-amber-400/25 shadow-lg">
+        <div className="flex items-center gap-3">
+          <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300">
+            <BarChart3 className="w-5 h-5" />
+          </div>
+          <div>
+            <h1 className="text-base font-black uppercase text-white tracking-wide flex flex-wrap items-center gap-2">
+              <span>KPIs • Departamento de Control de Producción</span>
+              <span className="inline-flex items-center gap-1.5 text-[10px] font-mono font-bold text-emerald-300 bg-emerald-500/10 px-2.5 py-0.5 rounded-full border border-emerald-400/30">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
+                Presencia & Productividad en Vivo
+              </span>
+            </h1>
+            <p className="text-xs text-gray-400">
+              Seguimiento en tiempo real de digitación en Cuadre M, Cuadre F, Base Maestra, WIP y Reportes
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center bg-[#0d1017] rounded-xl border border-white/10 p-1 text-xs gap-1">
+            {(['TODAY', 'YESTERDAY', 'WEEK', 'ALL'] as DateFilter[]).map((key) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setDateFilter(key)}
+                className={`px-3 py-1.5 rounded-lg font-bold transition-colors cursor-pointer ${
+                  dateFilter === key
+                    ? 'bg-amber-400 text-black'
+                    : 'text-gray-400 hover:text-white'
+                }`}
+              >
+                {key === 'TODAY'
+                  ? 'Hoy'
+                  : key === 'YESTERDAY'
+                  ? 'Ayer'
+                  : key === 'WEEK'
+                  ? 'Esta Semana'
+                  : 'Todo'}
+              </button>
+            ))}
+
+            <label
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold cursor-pointer ${
+                dateFilter === 'CUSTOM'
+                  ? 'bg-[#00f2fe] text-black'
+                  : 'bg-white/5 text-gray-300 hover:text-white'
+              }`}
+            >
+              <Calendar className="w-3.5 h-3.5" />
+              <input
+                type="date"
+                value={customDate}
+                onChange={(e) => {
+                  if (e.target.value) {
+                    setCustomDate(e.target.value);
+                    setDateFilter('CUSTOM');
+                  }
+                }}
+                className="bg-transparent text-xs font-mono font-black outline-none cursor-pointer [color-scheme:dark]"
+              />
+            </label>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => syncFromCloud(false)}
+            disabled={loading}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-200 font-bold text-xs border border-white/10 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-amber-400' : ''}`} />
+            <span>Actualizar</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Pestañas */}
+      <div className="flex flex-wrap items-center gap-2 bg-[#12161f] p-2 rounded-2xl border border-white/10">
+        <button
+          type="button"
+          onClick={() => setActiveTab('LIVE_KPI')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black uppercase cursor-pointer ${
+            activeTab === 'LIVE_KPI'
+              ? 'bg-emerald-500 text-black'
+              : 'bg-white/5 text-gray-300 hover:text-white'
+          }`}
+        >
+          <Radio className="w-4 h-4" />
+          <span>1. En Vivo y KPI por Colaborador</span>
+          <span className="px-2 py-0.5 rounded-full bg-black/25 font-mono text-[10px]">
+            {liveOnlineList.length} digitando
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('HISTORIAL')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black uppercase cursor-pointer ${
+            activeTab === 'HISTORIAL'
+              ? 'bg-amber-400 text-black'
+              : 'bg-white/5 text-gray-300 hover:text-white'
+          }`}
+        >
+          <Layers className="w-4 h-4" />
+          <span>2. Bitácora Detallada ({filteredByDate.length.toLocaleString()})</span>
+        </button>
+      </div>
+
+      {activeTab === 'LIVE_KPI' && (
+        <div className="space-y-4">
+          {/* Colaboradores Digitando en Este Instante */}
+          <div className="bg-[#12161f] border border-emerald-500/30 rounded-2xl p-4 shadow-lg space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-black uppercase text-white flex items-center gap-2">
+                <Radio className="w-4 h-4 text-emerald-400 animate-pulse" />
+                Colaboradores Digitando Ahora ({liveOnlineList.length})
+              </span>
+              <span className="text-[10px] font-mono text-gray-400">
+                Sincronizado en tiempo real cada 4.5s
+              </span>
+            </div>
+
+            {liveOnlineList.length > 0 ? (
+              <div className="flex flex-wrap gap-2.5">
+                {liveOnlineList.map((p) => (
+                  <div
+                    key={p.user}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#0d1017] border border-emerald-400/45 text-xs"
+                  >
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                    <span className="font-black text-white">{getProdUserFullName(p.user)}</span>
+                    <span
+                      className={`px-2 py-0.5 rounded font-mono text-[10px] font-black ${
+                        p.module === 'CUADRE_M'
+                          ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/40'
+                          : 'bg-pink-500/20 text-pink-300 border border-pink-400/40'
+                      }`}
+                    >
+                      {p.module === 'CUADRE_M' ? 'CUADRE M' : 'CUADRE F'}
+                    </span>
+                    <span className="text-[11px] font-mono text-amber-300 font-bold">
+                      {p.day} • {p.line}
+                      {p.rowNumber ? ` (Fila #${p.rowNumber})` : ''}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-gray-500">
+                Ningún colaborador tiene abierto Modo Digitación en este momento.
+              </p>
+            )}
+          </div>
+
+          {/* Tarjetas Resumen del Departamento */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+            <div className="p-3.5 rounded-2xl bg-[#12161f] border border-amber-400/35">
+              <div className="text-[10px] font-black uppercase text-amber-300">Total Acciones</div>
+              <div className="text-xl font-black text-white mt-1">
+                {summary.totalActions.toLocaleString()}
+              </div>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-[#12161f] border border-cyan-400/30">
+              <div className="text-[10px] font-black uppercase text-cyan-300">Cuadre M</div>
+              <div className="text-xl font-black text-[#00f2fe] mt-1">
+                {summary.cuadreMCount.toLocaleString()}
+              </div>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-[#12161f] border border-pink-400/30">
+              <div className="text-[10px] font-black uppercase text-pink-300">Cuadre F</div>
+              <div className="text-xl font-black text-[#ff007f] mt-1">
+                {summary.cuadreFCount.toLocaleString()}
+              </div>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-[#12161f] border border-emerald-400/30">
+              <div className="text-[10px] font-black uppercase text-emerald-300">Piezas Digitadas</div>
+              <div className="text-xl font-black text-emerald-400 mt-1">
+                {summary.totalPieces.toLocaleString()}
+              </div>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-[#12161f] border border-white/10">
+              <div className="text-[10px] font-black uppercase text-gray-300">POs Únicos</div>
+              <div className="text-xl font-black text-white mt-1">
+                {summary.uniquePOs.toLocaleString()}
+              </div>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-[#12161f] border border-emerald-400/20">
+              <div className="text-[10px] font-black uppercase text-emerald-300">Cargas CSV BD</div>
+              <div className="text-xl font-black text-emerald-300 mt-1">
+                {summary.csvUploads.toLocaleString()}
+              </div>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-[#12161f] border border-purple-400/25">
+              <div className="text-[10px] font-black uppercase text-purple-300">WIP / Reportes</div>
+              <div className="text-xl font-black text-purple-300 mt-1">
+                {(summary.wipSent + summary.reportes).toLocaleString()}
+              </div>
+            </div>
+          </div>
+
+          {/* Ritmo por hora + Ranking por colaborador */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div className="lg:col-span-5 bg-[#12161f] border border-white/10 rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                <span className="text-xs font-black uppercase text-white flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-[#00f2fe]" /> Ritmo por Hora (7 AM – 6 PM)
+                </span>
+              </div>
+              <div className="grid grid-cols-12 gap-1 items-end h-48 pt-4 px-2 bg-[#0d1017] rounded-xl border border-white/5">
+                {hourlyBars.map((h) => (
+                  <div
+                    key={h.hour}
+                    className="flex flex-col items-center gap-1 h-full justify-end pb-2"
+                  >
+                    <span className="text-[9px] font-mono font-black text-[#00f2fe]">
+                      {h.count > 0 ? h.count : ''}
+                    </span>
+                    <div className="w-full max-w-[18px] h-28 bg-white/5 rounded-md flex items-end p-0.5">
+                      <div
+                        style={{ height: `${h.pct}%` }}
+                        className="w-full rounded-sm bg-gradient-to-t from-amber-400 to-emerald-400"
+                      />
+                    </div>
+                    <span className="text-[9px] font-black text-gray-400">{h.label}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="lg:col-span-7 bg-[#12161f] border border-white/10 rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                <span className="text-xs font-black uppercase text-white flex items-center gap-2">
+                  <Users className="w-4 h-4 text-amber-400" /> Productividad por Colaborador
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {userRankings.map((u, idx) => (
+                  <div
+                    key={u.user}
+                    onClick={() => {
+                      setUserFilter(u.user);
+                      setActiveTab('HISTORIAL');
+                    }}
+                    className="p-3.5 rounded-xl bg-[#0d1017] border border-white/10 hover:border-amber-400/60 transition-all cursor-pointer space-y-2"
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <span className="w-6 h-6 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-300 font-black text-xs flex items-center justify-center">
+                          {idx === 0 && u.total > 0 ? <Award className="w-3.5 h-3.5" /> : idx + 1}
+                        </span>
+                        <div>
+                          <div className="text-xs font-black text-white uppercase flex items-center gap-1.5">
+                            <span>{u.fullName}</span>
+                            {u.livePresence && (
+                              <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-400/40 text-[9px] font-mono text-emerald-300">
+                                EN VIVO
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-gray-400">Última: {u.lastSeen}</div>
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-base font-black text-amber-300">
+                          {u.total.toLocaleString()}
+                        </div>
+                        <div className="text-[9px] text-gray-400 uppercase font-bold">Acciones</div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-1 text-center pt-2 border-t border-white/10 text-[10px]">
+                      <div className="p-1.5 rounded bg-[#12161f]">
+                        <div className="text-gray-400">Cuadre M</div>
+                        <div className="font-black text-[#00f2fe]">{u.cuadreM}</div>
+                      </div>
+                      <div className="p-1.5 rounded bg-[#12161f]">
+                        <div className="text-gray-400">Cuadre F</div>
+                        <div className="font-black text-[#ff007f]">{u.cuadreF}</div>
+                      </div>
+                      <div className="p-1.5 rounded bg-[#12161f]">
+                        <div className="text-gray-400">POs</div>
+                        <div className="font-black text-white">{u.uniquePOs.size}</div>
+                      </div>
+                      <div className="p-1.5 rounded bg-[#12161f]">
+                        <div className="text-gray-400">Piezas</div>
+                        <div className="font-black text-emerald-400">
+                          {u.pieces.toLocaleString()}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'HISTORIAL' && (
+        <div className="bg-[#12161f] border border-white/10 rounded-2xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-black uppercase text-white flex items-center gap-2">
+              <Activity className="w-4 h-4 text-amber-400" />
+              Movimientos Registrados ({tableRows.length.toLocaleString()})
+            </span>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={userFilter}
+                onChange={(e) => setUserFilter(e.target.value)}
+                className="bg-[#0d1017] border border-white/15 text-xs text-white rounded-xl px-3 py-1.5 font-bold outline-none"
+              >
+                <option value="ALL">Todos los Colaboradores</option>
+                {userRankings.map((u) => (
+                  <option key={u.user} value={u.user}>
+                    {u.fullName} ({u.total})
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={moduleFilter}
+                onChange={(e) => setModuleFilter(e.target.value)}
+                className="bg-[#0d1017] border border-white/15 text-xs text-white rounded-xl px-3 py-1.5 font-bold outline-none"
+              >
+                <option value="ALL">Todos los Módulos</option>
+                <option value="CUADRE_M">Cuadre M (7.0)</option>
+                <option value="CUADRE_F">Cuadre F (6.1)</option>
+                <option value="MASTER_DB">Base de Datos Maestra</option>
+                <option value="WIP">Envíos al WIP</option>
+                <option value="REPORTE">Reportes Enviados</option>
+              </select>
+
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="Buscar PO, módulo o detalle..."
+                  className="pl-8 pr-3 py-1.5 rounded-xl bg-[#0d1017] border border-white/15 text-xs text-white outline-none w-52"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto max-h-[58vh] custom-scrollbar border border-white/10 rounded-xl">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead className="sticky top-0 bg-[#0d1017] text-gray-400 uppercase text-[10px] font-black border-b border-white/10">
+                <tr>
+                  <th className="py-2.5 px-3">Colaborador</th>
+                  <th className="py-2.5 px-3">Módulo</th>
+                  <th className="py-2.5 px-3">Acción</th>
+                  <th className="py-2.5 px-3">Día / Línea</th>
+                  <th className="py-2.5 px-3">PO / Contrato</th>
+                  <th className="py-2.5 px-3 text-right">Piezas</th>
+                  <th className="py-2.5 px-3">Detalle</th>
+                  <th className="py-2.5 px-3 text-right">Fecha y Hora</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5">
+                {paginatedRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-10 text-center text-gray-500">
+                      Sin registros para el filtro seleccionado.
+                    </td>
+                  </tr>
+                ) : (
+                  paginatedRows.map((ev) => (
+                    <tr key={ev.id} className="hover:bg-white/5">
+                      <td className="py-2 px-3 font-black text-white uppercase">
+                        {getProdUserFullName(ev.user)}
+                      </td>
+                      <td className="py-2 px-3 font-mono text-[11px] font-bold text-[#00f2fe]">
+                        {ev.module}
+                      </td>
+                      <td className="py-2 px-3">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/10 text-amber-300 text-[10px] font-black">
+                          {ev.action === 'CSV_UPLOAD' ? (
+                            <Upload className="w-3 h-3" />
+                          ) : ev.action === 'ENVIO_WIP' ? (
+                            <ArrowUpRight className="w-3 h-3" />
+                          ) : ev.action === 'REPORTE' ? (
+                            <Send className="w-3 h-3" />
+                          ) : (
+                            <Keyboard className="w-3 h-3" />
+                          )}
+                          {ev.action}
+                        </span>
+                      </td>
+                      <td className="py-2 px-3 font-mono text-gray-300">
+                        {ev.day ? `${ev.day} • ${ev.line || ''}` : '—'}
+                      </td>
+                      <td className="py-2 px-3 font-mono font-bold text-amber-300">
+                        {ev.po || '—'}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono font-bold text-emerald-400">
+                        {(Number(ev.pieces) || 0).toLocaleString()}
+                      </td>
+                      <td className="py-2 px-3 text-gray-300 max-w-[260px] truncate">
+                        {ev.details || '—'}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono text-[11px] text-gray-400">
+                        {ev.dateStr}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {tableRows.length > PAGE_SIZE && (
+            <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+              <span className="text-gray-400 font-mono">
+                Página {page} / {totalPages}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="px-3 py-1 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-40 cursor-pointer flex items-center gap-1"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" /> Anterior
+                </button>
+                <button
+                  type="button"
+                  disabled={page >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="px-3 py-1 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-40 cursor-pointer flex items-center gap-1"
+                >
+                  Siguiente <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
