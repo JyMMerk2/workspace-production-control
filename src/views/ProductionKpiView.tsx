@@ -16,18 +16,18 @@ import {
   Send,
   Keyboard,
   ArrowUpRight,
+  PauseCircle,
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
-import {
-  ProductionActivityLog,
-  ProductionUserPresence,
-} from '../types';
+import { ProductionActivityLog } from '../types';
 import {
   PROD_ACTIVITY_GLOBAL_ID,
   PROD_PRESENCE_PREFIX,
   PROD_ACTIVITY_LOCAL_CACHE,
   PROD_PRESENCE_LOCAL_CACHE,
   PROD_BROADCAST_CHANNEL,
+  PROD_INACTIVITY_THRESHOLD_MS,
+  ExtendedProductionPresence,
   normalizeProdUser,
   getProdUserFullName,
 } from '../utils/productionActivityTracker';
@@ -45,6 +45,56 @@ function toLocalIsoDate(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
     d.getDate()
   ).padStart(2, '0')}`;
+}
+
+function formatModuleBadge(mod: string): { label: string; className: string } {
+  const m = String(mod || '').toUpperCase().trim();
+  if (m === 'CUADRE_M') {
+    return {
+      label: 'CUADRE M',
+      className: 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/40',
+    };
+  }
+  if (m === 'CUADRE_F') {
+    return {
+      label: 'CUADRE F',
+      className: 'bg-pink-500/20 text-pink-300 border border-pink-400/40',
+    };
+  }
+  if (m === 'MASTER_DB') {
+    return {
+      label: 'BASE MAESTRA',
+      className: 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40',
+    };
+  }
+  if (m === 'GOOGLE_SHEET') {
+    return {
+      label: 'GOOGLE SHEET',
+      className: 'bg-amber-500/20 text-amber-300 border border-amber-400/40',
+    };
+  }
+  return {
+    label: 'WORKSPACE',
+    className: 'bg-purple-500/20 text-purple-300 border border-purple-400/40',
+  };
+}
+
+function formatLocationText(p: ExtendedProductionPresence): string {
+  const dayClean = String(p.day || '').trim();
+  const lineClean = String(p.line || '').trim();
+  if (dayClean === 'INICIO' || dayClean === 'EN_LINEA') {
+    return lineClean || 'En línea';
+  }
+  const rowPart = p.rowNumber ? ` (Fila #${p.rowNumber})` : '';
+  return `${dayClean} • ${lineClean}${rowPart}`;
+}
+
+function formatElapsedCompact(elapsedMs: number): string {
+  const totalMin = Math.max(1, Math.floor(elapsedMs / 60000));
+  if (totalMin < 60) return `hace ${totalMin}m`;
+  const hrs = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  return mins > 0 ? `hace ${hrs}h ${mins}m` : `hace ${hrs}h`;
 }
 
 export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
@@ -71,11 +121,11 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
     return [];
   });
 
-  const [activePresence, setActivePresence] = useState<ProductionUserPresence[]>(() => {
+  const [activePresence, setActivePresence] = useState<ExtendedProductionPresence[]>(() => {
     try {
       const saved = localStorage.getItem(PROD_PRESENCE_LOCAL_CACHE);
       if (saved) {
-        const parsed = JSON.parse(saved) as Record<string, ProductionUserPresence>;
+        const parsed = JSON.parse(saved) as Record<string, ExtendedProductionPresence>;
         const now = Date.now();
         return Object.values(parsed).filter((p) => p && now - p.updatedAt <= 35000);
       }
@@ -137,22 +187,27 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
         }
 
         if (Array.isArray(presRows)) {
-          const liveList: ProductionUserPresence[] = [];
-          const cacheObj: Record<string, ProductionUserPresence> = {};
+          const liveList: ExtendedProductionPresence[] = [];
+          const cacheObj: Record<string, ExtendedProductionPresence> = {};
           for (const row of presRows) {
             try {
-              const parsed = JSON.parse(row.message) as ProductionUserPresence;
+              const parsed = JSON.parse(row.message) as ExtendedProductionPresence;
               const updatedMs = row.updated_at
                 ? new Date(row.updated_at).getTime()
                 : parsed.updatedAt;
               if (parsed && now - updatedMs <= 35000) {
-                const item = { ...parsed, updatedAt: updatedMs };
+                const normU = normalizeProdUser(parsed.user);
+                const key = `${normU}__${parsed.tabId || 'default'}`;
+                const item: ExtendedProductionPresence = {
+                  ...parsed,
+                  user: normU,
+                  updatedAt: updatedMs,
+                };
                 liveList.push(item);
-                cacheObj[normalizeProdUser(parsed.user)] = item;
+                cacheObj[key] = item;
               }
             } catch {}
           }
-          liveList.sort((a, b) => a.user.localeCompare(b.user));
           setActivePresence(liveList);
           try {
             localStorage.setItem(PROD_PRESENCE_LOCAL_CACHE, JSON.stringify(cacheObj));
@@ -179,10 +234,14 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
           });
         }
         if (ev?.data?.type === 'PRESENCE_PING' && ev.data.presence) {
-          const p: ProductionUserPresence = ev.data.presence;
+          const p = ev.data.presence as ExtendedProductionPresence;
+          const normU = normalizeProdUser(p.user);
+          const pKey = `${normU}__${p.tabId || 'default'}`;
           setActivePresence((prev) => {
-            const others = prev.filter((x) => x.user !== p.user);
-            return [...others, p].sort((a, b) => a.user.localeCompare(b.user));
+            const others = prev.filter(
+              (x) => `${normalizeProdUser(x.user)}__${x.tabId || 'default'}` !== pKey
+            );
+            return [...others, { ...p, user: normU }];
           });
         }
       };
@@ -197,6 +256,90 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
       if (bc) bc.close();
     };
   }, [syncFromCloud]);
+
+  // Agrupar todas las pestañas abiertas por usuario y determinar si está EN VIVO o EN PAUSA (>10 min sin interacción)
+  const groupedCollaboratorSessions = useMemo(() => {
+    const byUser = new Map<
+      string,
+      {
+        user: string;
+        fullName: string;
+        primaryTab: ExtendedProductionPresence;
+        allTabs: ExtendedProductionPresence[];
+        isPaused: boolean;
+        lastActivityTs: number;
+      }
+    >();
+
+    // Última acción registrada en bitácora por usuario
+    const lastLogTsByUser = new Map<string, number>();
+    for (const ev of logs) {
+      const u = normalizeProdUser(ev.user);
+      const ts = ev.timestamp || 0;
+      if (ts > (lastLogTsByUser.get(u) || 0)) {
+        lastLogTsByUser.set(u, ts);
+      }
+    }
+
+    const aliveTabs = activePresence.filter((p) => nowTs - p.updatedAt <= 35000);
+
+    for (const tab of aliveTabs) {
+      const u = normalizeProdUser(tab.user);
+      if (!byUser.has(u)) {
+        byUser.set(u, {
+          user: u,
+          fullName: getProdUserFullName(u),
+          primaryTab: tab,
+          allTabs: [tab],
+          isPaused: false,
+          lastActivityTs: tab.lastInteractionAt || tab.updatedAt,
+        });
+      } else {
+        const entry = byUser.get(u)!;
+        entry.allTabs.push(tab);
+        const curScore =
+          (entry.primaryTab.isFocused ? 10000000000000 : 0) +
+          (entry.primaryTab.lastInteractionAt || entry.primaryTab.updatedAt);
+        const newScore =
+          (tab.isFocused ? 10000000000000 : 0) + (tab.lastInteractionAt || tab.updatedAt);
+        if (newScore > curScore) {
+          entry.primaryTab = tab;
+        }
+        const maxInteraction = Math.max(
+          entry.lastActivityTs,
+          tab.lastInteractionAt || 0,
+          lastLogTsByUser.get(u) || 0
+        );
+        entry.lastActivityTs = maxInteraction;
+      }
+    }
+
+    const result = Array.from(byUser.values()).map((entry) => {
+      const latestRealAction = Math.max(
+        entry.lastActivityTs,
+        lastLogTsByUser.get(entry.user) || 0
+      );
+      const isPaused =
+        latestRealAction > 0 && nowTs - latestRealAction > PROD_INACTIVITY_THRESHOLD_MS;
+      return {
+        ...entry,
+        isPaused,
+        lastActivityTs: latestRealAction,
+      };
+    });
+
+    return result.sort((a, b) => a.fullName.localeCompare(b.fullName));
+  }, [activePresence, logs, nowTs]);
+
+  const activeDigitandoList = useMemo(
+    () => groupedCollaboratorSessions.filter((s) => !s.isPaused),
+    [groupedCollaboratorSessions]
+  );
+
+  const pausedSessionsList = useMemo(
+    () => groupedCollaboratorSessions.filter((s) => s.isPaused),
+    [groupedCollaboratorSessions]
+  );
 
   const filteredByDate = useMemo(() => {
     const now = new Date();
@@ -273,20 +416,18 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
         uniquePOs: Set<string>;
         lastSeen: string;
         lastTs: number;
-        livePresence?: ProductionUserPresence;
+        sessionState?: 'LIVE' | 'PAUSED';
+        activeLocation?: string;
+        tabCount: number;
       }
     >();
 
-    const liveMap = new Map<string, ProductionUserPresence>();
-    for (const p of activePresence) {
-      if (nowTs - p.updatedAt <= 35000) {
-        liveMap.set(normalizeProdUser(p.user), p);
-      }
-    }
+    const sessionMap = new Map(groupedCollaboratorSessions.map((s) => [s.user, s]));
 
     const ensure = (rawUser: string) => {
       const u = normalizeProdUser(rawUser);
       if (!map.has(u)) {
+        const sess = sessionMap.get(u);
         map.set(u, {
           user: u,
           fullName: getProdUserFullName(u),
@@ -300,14 +441,16 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
           uniquePOs: new Set<string>(),
           lastSeen: '—',
           lastTs: 0,
-          livePresence: liveMap.get(u),
+          sessionState: sess ? (sess.isPaused ? 'PAUSED' : 'LIVE') : undefined,
+          activeLocation: sess ? formatLocationText(sess.primaryTab) : undefined,
+          tabCount: sess ? sess.allTabs.length : 0,
         });
       }
       return map.get(u)!;
     };
 
     if (authenticatedUser) ensure(authenticatedUser);
-    liveMap.forEach((_, u) => ensure(u));
+    sessionMap.forEach((_, u) => ensure(u));
 
     for (const ev of filteredByDate) {
       const entry = ensure(ev.user);
@@ -326,7 +469,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
     }
 
     return Array.from(map.values()).sort((a, b) => b.total - a.total);
-  }, [filteredByDate, activePresence, nowTs, authenticatedUser]);
+  }, [filteredByDate, groupedCollaboratorSessions, authenticatedUser]);
 
   const hourlyBars = useMemo(() => {
     const slots = [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
@@ -369,11 +512,6 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
     return tableRows.slice((safe - 1) * PAGE_SIZE, safe * PAGE_SIZE);
   }, [tableRows, page, totalPages]);
 
-  const liveOnlineList = useMemo(
-    () => activePresence.filter((p) => nowTs - p.updatedAt <= 35000),
-    [activePresence, nowTs]
-  );
-
   return (
     <div className="space-y-4 pb-12 max-w-[1700px] mx-auto">
       {/* Cabecera */}
@@ -391,7 +529,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
               </span>
             </h1>
             <p className="text-xs text-gray-400">
-              Seguimiento en tiempo real de digitación en Cuadre M, Cuadre F, Base Maestra, WIP y Reportes
+              Seguimiento en tiempo real de digitación en Cuadre M, Cuadre F, Base Maestra, WIP y detección automática de pausa (&gt;10 min)
             </p>
           </div>
         </div>
@@ -467,7 +605,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
           <Radio className="w-4 h-4" />
           <span>1. En Vivo y KPI por Colaborador</span>
           <span className="px-2 py-0.5 rounded-full bg-black/25 font-mono text-[10px]">
-            {liveOnlineList.length} digitando
+            {activeDigitandoList.length} activos
           </span>
         </button>
 
@@ -487,46 +625,78 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
 
       {activeTab === 'LIVE_KPI' && (
         <div className="space-y-4">
-          {/* Colaboradores Digitando en Este Instante */}
+          {/* Colaboradores Activos y En Pausa */}
           <div className="bg-[#12161f] border border-emerald-500/30 rounded-2xl p-4 shadow-lg space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-black uppercase text-white flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
                 <Radio className="w-4 h-4 text-emerald-400 animate-pulse" />
-                Colaboradores Digitando Ahora ({liveOnlineList.length})
-              </span>
+                <span className="text-xs font-black uppercase text-white">
+                  Colaboradores Conectados ({activeDigitandoList.length} en vivo)
+                </span>
+                {pausedSessionsList.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-300 font-mono text-[10px] font-bold">
+                    {pausedSessionsList.length} en pausa
+                  </span>
+                )}
+              </div>
               <span className="text-[10px] font-mono text-gray-400">
-                Sincronizado en tiempo real cada 4.5s
+                Ventanas sin actividad por &gt;10 min pasan automáticamente a En Pausa
               </span>
             </div>
 
-            {liveOnlineList.length > 0 ? (
+            {activeDigitandoList.length > 0 || pausedSessionsList.length > 0 ? (
               <div className="flex flex-wrap gap-2.5">
-                {liveOnlineList.map((p) => (
-                  <div
-                    key={p.user}
-                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#0d1017] border border-emerald-400/45 text-xs"
-                  >
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                    <span className="font-black text-white">{getProdUserFullName(p.user)}</span>
-                    <span
-                      className={`px-2 py-0.5 rounded font-mono text-[10px] font-black ${
-                        p.module === 'CUADRE_M'
-                          ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/40'
-                          : 'bg-pink-500/20 text-pink-300 border border-pink-400/40'
-                      }`}
+                {activeDigitandoList.map((sess) => {
+                  const badge = formatModuleBadge(sess.primaryTab.module);
+                  const otherTabs = sess.allTabs.filter((t) => t !== sess.primaryTab);
+                  return (
+                    <div
+                      key={sess.user}
+                      className="inline-flex flex-wrap items-center gap-2 px-3.5 py-2 rounded-xl bg-[#0d1017] border border-emerald-400/45 text-xs"
                     >
-                      {p.module === 'CUADRE_M' ? 'CUADRE M' : 'CUADRE F'}
-                    </span>
-                    <span className="text-[11px] font-mono text-amber-300 font-bold">
-                      {p.day} • {p.line}
-                      {p.rowNumber ? ` (Fila #${p.rowNumber})` : ''}
-                    </span>
-                  </div>
-                ))}
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                      <span className="font-black text-white">{sess.fullName}</span>
+                      <span className={`px-2 py-0.5 rounded font-mono text-[10px] font-black ${badge.className}`}>
+                        {badge.label}
+                      </span>
+                      <span className="text-[11px] font-mono text-amber-300 font-bold">
+                        {formatLocationText(sess.primaryTab)}
+                      </span>
+                      {otherTabs.length > 0 && (
+                        <span
+                          title={otherTabs.map((t) => formatLocationText(t)).join(' | ')}
+                          className="px-2 py-0.5 rounded bg-white/10 text-gray-300 font-mono text-[10px]"
+                        >
+                          +{otherTabs.length} ventana(s)
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {pausedSessionsList.map((sess) => {
+                  const badge = formatModuleBadge(sess.primaryTab.module);
+                  const elapsed = formatElapsedCompact(nowTs - sess.lastActivityTs);
+                  return (
+                    <div
+                      key={`paused_${sess.user}`}
+                      className="inline-flex flex-wrap items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/40 text-xs text-amber-200"
+                    >
+                      <PauseCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span className="font-black text-white">{sess.fullName}</span>
+                      <span className={`px-2 py-0.5 rounded font-mono text-[10px] font-black ${badge.className}`}>
+                        {badge.label}
+                      </span>
+                      <span className="text-[11px] font-mono text-amber-200">
+                        En pausa ({elapsed}) • {formatLocationText(sess.primaryTab)}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             ) : (
               <p className="text-xs text-gray-500">
-                Ningún colaborador tiene abierto Modo Digitación en este momento.
+                Ningún colaborador conectado en este momento.
               </p>
             )}
           </div>
@@ -620,7 +790,11 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                       setUserFilter(u.user);
                       setActiveTab('HISTORIAL');
                     }}
-                    className="p-3.5 rounded-xl bg-[#0d1017] border border-white/10 hover:border-amber-400/60 transition-all cursor-pointer space-y-2"
+                    className={`p-3.5 rounded-xl bg-[#0d1017] border transition-all cursor-pointer space-y-2 ${
+                      u.sessionState === 'PAUSED'
+                        ? 'border-amber-500/40 hover:border-amber-400'
+                        : 'border-white/10 hover:border-amber-400/60'
+                    }`}
                   >
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
@@ -628,15 +802,21 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                           {idx === 0 && u.total > 0 ? <Award className="w-3.5 h-3.5" /> : idx + 1}
                         </span>
                         <div>
-                          <div className="text-xs font-black text-white uppercase flex items-center gap-1.5">
+                          <div className="text-xs font-black text-white uppercase flex flex-wrap items-center gap-1.5">
                             <span>{u.fullName}</span>
-                            {u.livePresence && (
+                            {u.sessionState === 'LIVE' ? (
                               <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-400/40 text-[9px] font-mono text-emerald-300">
                                 EN VIVO
                               </span>
-                            )}
+                            ) : u.sessionState === 'PAUSED' ? (
+                              <span className="px-1.5 py-0.2 rounded bg-amber-500/20 border border-amber-400/40 text-[9px] font-mono text-amber-300">
+                                EN PAUSA
+                              </span>
+                            ) : null}
                           </div>
-                          <div className="text-[10px] text-gray-400">Última: {u.lastSeen}</div>
+                          <div className="text-[10px] text-gray-400">
+                            {u.activeLocation ? `Ubicación: ${u.activeLocation}` : `Última: ${u.lastSeen}`}
+                          </div>
                         </div>
                       </div>
                       <div className="text-right">
