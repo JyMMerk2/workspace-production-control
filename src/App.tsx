@@ -203,6 +203,7 @@ export default function App() {
       const profiles = rawMap ? JSON.parse(rawMap) : {};
       const key = authenticatedUser.toUpperCase().trim();
       profiles[key] = {
+        ...(profiles[key] || {}),
         name: authenticatedUser,
         email: userEmail || profiles[key]?.email || '',
         picture: userPicture || profiles[key]?.picture || '',
@@ -243,7 +244,6 @@ export default function App() {
   useEffect(() => {
     if (!authenticatedUser) return;
     const tabStr = String(activeTab);
-    // Cuadre M y Cuadre F publican su propia ubicación granular (Inicio, Modo Digitación, Modo Cuadre, Supervisor, Match)
     if (tabStr === 'cuadre-m' || tabStr === 'cuadre-f') return;
 
     const isEmbeddedSheet = activeTab in SHEETS_CONFIG;
@@ -299,7 +299,6 @@ export default function App() {
     localStorage.setItem('boombah_app_theme', currentTheme);
     root.setAttribute('data-theme', currentTheme);
 
-    // Si el usuario elige "Modo Claro Corporativo", cambiar a Modo Claro universal
     if (currentTheme === 'light-corporate') {
       setDarkMode(false);
       localStorage.setItem('theme_mode', 'light');
@@ -308,7 +307,6 @@ export default function App() {
       body.classList.add('light');
       body.classList.remove('dark');
     } else {
-      // Para Neón Cyberpunk, Oscuro Clásico y Azul Táctico, activar Modo Oscuro
       setDarkMode(true);
       localStorage.setItem('theme_mode', 'dark');
       root.classList.add('dark');
@@ -336,6 +334,7 @@ export default function App() {
         
         if (session?.user && isMounted) {
           const email = session.user.email || '';
+          const phone = session.user.phone || session.user.user_metadata?.phone || '';
           const rawName = session.user.user_metadata?.full_name || session.user.user_metadata?.name || email.split('@')[0];
           const name = rawName.toUpperCase();
           const picture = session.user.user_metadata?.avatar_url || session.user.user_metadata?.picture || '';
@@ -345,6 +344,10 @@ export default function App() {
           sessionStorage.setItem('authenticated_picture', picture);
           localStorage.setItem('authenticated_user', name);
           localStorage.setItem('authenticated_email', email);
+          if (phone) {
+            sessionStorage.setItem('authenticated_phone', phone);
+            localStorage.setItem('authenticated_phone', phone);
+          }
           if (picture) localStorage.setItem('authenticated_picture', picture);
 
           setAuthenticatedUser(name);
@@ -372,6 +375,7 @@ export default function App() {
 
       if ((event === 'SIGNED_IN' || event === 'INITIAL_SESSION') && session?.user) {
         const email = session.user.email || '';
+        const phone = session.user.phone || session.user.user_metadata?.phone || '';
         const rawName = session.user.user_metadata?.full_name || session.user.user_metadata?.name || email.split('@')[0];
         const name = rawName.toUpperCase();
         const picture = session.user.user_metadata?.avatar_url || session.user.user_metadata?.picture || '';
@@ -381,6 +385,10 @@ export default function App() {
         sessionStorage.setItem('authenticated_picture', picture);
         localStorage.setItem('authenticated_user', name);
         localStorage.setItem('authenticated_email', email);
+        if (phone) {
+          sessionStorage.setItem('authenticated_phone', phone);
+          localStorage.setItem('authenticated_phone', phone);
+        }
         if (picture) localStorage.setItem('authenticated_picture', picture);
 
         setAuthenticatedUser(name);
@@ -515,7 +523,7 @@ export default function App() {
     }
   }, []);
 
-  // Navegar directamente al módulo o sheet donde está trabajando un colaborador al hacer clic en su nombre
+  // Navegar directamente al módulo o sheet donde está trabajando un colaborador al hacer clic en su nombre o área activa
   const handleNavigateToUserLocation = useCallback(
     (moduleName: string, sectionText?: string) => {
       const mod = String(moduleName || '').toUpperCase().trim();
@@ -566,7 +574,6 @@ export default function App() {
         return;
       }
 
-      // Buscar coincidencia con alguna Google Sheet configurada en SHEETS_CONFIG
       const sheetEntries = Object.entries(SHEETS_CONFIG);
       for (const [tabKey, cfg] of sheetEntries) {
         const cfgTitle = String(cfg.title || '').toUpperCase();
@@ -893,12 +900,18 @@ export default function App() {
 
             {/* 3.1. Módulo Cuadre M (7.0) Nativo */}
             {(activeTab as string) === 'cuadre-m' && (
-              <CuadreMView authenticatedUser={authenticatedUser} />
+              <CuadreMView
+                authenticatedUser={authenticatedUser}
+                onNavigateToUserLocation={handleNavigateToUserLocation}
+              />
             )}
 
             {/* 3.2. Módulo Cuadre F (6.1) Nativo */}
             {(activeTab as string) === 'cuadre-f' && (
-              <CuadreFView authenticatedUser={authenticatedUser} />
+              <CuadreFView
+                authenticatedUser={authenticatedUser}
+                onNavigateToUserLocation={handleNavigateToUserLocation}
+              />
             )}
 
             {/* 3.3. Base de Datos Maestra Nativa */}
@@ -945,6 +958,7 @@ export default function App() {
               <InventarioKpiUsuariosView
                 authenticatedUser={authenticatedUser}
                 onNavigateToOperatorLocation={handleNavigateInventoryOperator}
+                onNavigateToUserLocation={handleNavigateToUserLocation}
               />
             )}
 
