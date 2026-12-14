@@ -195,7 +195,51 @@ export default function App() {
     }
   }, [activeTab, activeSubTabGid, currentTabTitle]);
 
-  // Publicar presencia global en vivo para cualquier vista o Google Sheet embebido
+  // Guardar correo y foto del usuario actual en mapa local para avatars en KPIs
+  useEffect(() => {
+    if (!authenticatedUser) return;
+    try {
+      const rawMap = localStorage.getItem('boombah_user_profiles_v1');
+      const profiles = rawMap ? JSON.parse(rawMap) : {};
+      const key = authenticatedUser.toUpperCase().trim();
+      profiles[key] = {
+        name: authenticatedUser,
+        email: userEmail || profiles[key]?.email || '',
+        picture: userPicture || profiles[key]?.picture || '',
+        updatedAt: Date.now(),
+      };
+      localStorage.setItem('boombah_user_profiles_v1', JSON.stringify(profiles));
+      localStorage.setItem('boombah_last_known_user', authenticatedUser);
+    } catch {}
+  }, [authenticatedUser, userEmail, userPicture]);
+
+  // Publicar presencia también cuando el usuario está en la pantalla de Inicio de Sesión / Acceso
+  useEffect(() => {
+    if (isAuthChecking || authenticatedUser) return;
+    const knownUser = localStorage.getItem('boombah_last_known_user');
+    if (!knownUser) return;
+
+    publishProductionPresence(
+      knownUser,
+      'WORKSPACE' as any,
+      'EN_LINEA',
+      'Pantalla de Inicio / Acceso (Login)'
+    );
+
+    const iv = setInterval(() => {
+      if (document.hidden) return;
+      publishProductionPresence(
+        knownUser,
+        'WORKSPACE' as any,
+        'EN_LINEA',
+        'Pantalla de Inicio / Acceso (Login)'
+      );
+    }, 8000);
+
+    return () => clearInterval(iv);
+  }, [isAuthChecking, authenticatedUser]);
+
+  // Publicar presencia global en vivo para cualquier vista (incluyendo DASHBOARD EN VIVO) o Google Sheet embebido
   useEffect(() => {
     if (!authenticatedUser) return;
     const tabStr = String(activeTab);
@@ -203,15 +247,22 @@ export default function App() {
     if (tabStr === 'cuadre-m' || tabStr === 'cuadre-f') return;
 
     const isEmbeddedSheet = activeTab in SHEETS_CONFIG;
-    const sectionLabel = isEmbeddedSheet
-      ? `Sheet • ${currentTabTitle}`
-      : currentTabTitle || tabStr.toUpperCase();
+    const sectionLabel =
+      tabStr === 'dashboard-live'
+        ? 'DASHBOARD EN VIVO (Pantalla de Inicio)'
+        : isEmbeddedSheet
+          ? `Sheet • ${currentTabTitle}`
+          : currentTabTitle || tabStr.toUpperCase();
 
     publishProductionPresence(
       authenticatedUser,
       isEmbeddedSheet ? ('GOOGLE_SHEET' as any) : ('WORKSPACE' as any),
       'EN_LINEA',
-      sectionLabel
+      sectionLabel,
+      {
+        email: userEmail || undefined,
+        picture: userPicture || undefined,
+      } as any
     );
 
     const iv = setInterval(() => {
@@ -220,12 +271,16 @@ export default function App() {
         authenticatedUser,
         isEmbeddedSheet ? ('GOOGLE_SHEET' as any) : ('WORKSPACE' as any),
         'EN_LINEA',
-        sectionLabel
+        sectionLabel,
+        {
+          email: userEmail || undefined,
+          picture: userPicture || undefined,
+        } as any
       );
     }, 6000);
 
     return () => clearInterval(iv);
-  }, [authenticatedUser, activeTab, activeSubTabGid, currentTabTitle]);
+  }, [authenticatedUser, userEmail, userPicture, activeTab, activeSubTabGid, currentTabTitle]);
 
   // Selector de Temas / Apariencia
   const [currentTheme, setCurrentTheme] = useState<ThemeType>(() => {
@@ -290,6 +345,7 @@ export default function App() {
           sessionStorage.setItem('authenticated_picture', picture);
           localStorage.setItem('authenticated_user', name);
           localStorage.setItem('authenticated_email', email);
+          if (picture) localStorage.setItem('authenticated_picture', picture);
 
           setAuthenticatedUser(name);
           setUserEmail(email);
@@ -325,6 +381,7 @@ export default function App() {
         sessionStorage.setItem('authenticated_picture', picture);
         localStorage.setItem('authenticated_user', name);
         localStorage.setItem('authenticated_email', email);
+        if (picture) localStorage.setItem('authenticated_picture', picture);
 
         setAuthenticatedUser(name);
         setUserEmail(email);
@@ -457,6 +514,72 @@ export default function App() {
       setSidebarOpen(false);
     }
   }, []);
+
+  // Navegar directamente al módulo o sheet donde está trabajando un colaborador al hacer clic en su nombre
+  const handleNavigateToUserLocation = useCallback(
+    (moduleName: string, sectionText?: string) => {
+      const mod = String(moduleName || '').toUpperCase().trim();
+      const sec = String(sectionText || '').toUpperCase().trim();
+
+      if (mod === 'CUADRE_M' || sec.includes('CUADRE M')) {
+        handleSelectTab('cuadre-m' as TabType, undefined, 'CUADRE M (7.0)');
+        return;
+      }
+      if (mod === 'CUADRE_F' || sec.includes('CUADRE F')) {
+        handleSelectTab('cuadre-f' as TabType, undefined, 'CUADRE F (6.1)');
+        return;
+      }
+      if (mod === 'MASTER_DB' || sec.includes('BASE DE DATOS MAESTRA')) {
+        handleSelectTab('master-db' as TabType, undefined, 'BASE DE DATOS MAESTRA');
+        return;
+      }
+      if (mod === 'INVENTORY' || sec.includes('INVENTARIO')) {
+        if (sec.includes('PASE')) {
+          handleSelectTab('inventario-pase' as TabType, undefined, 'INVENTARIO - PASE DE INVENTARIO');
+        } else if (sec.includes('KPI')) {
+          handleSelectTab('inventario-kpi' as TabType, undefined, 'INVENTARIO - KPI POR USUARIO');
+        } else if (sec.includes('DESGLOSE')) {
+          handleSelectTab('inventario-desglose' as TabType, undefined, 'INVENTARIO - DESGLOSE OPERATIVO');
+        } else {
+          handleSelectTab('inventario-nave-6' as TabType, undefined, 'INVENTARIO NAVE 6');
+        }
+        return;
+      }
+      if (mod === 'WIP' || sec.includes('WIP STOCKS')) {
+        handleSelectTab('wip-stocks-vendidas' as TabType, undefined, 'WIP STOCKS & VENDIDAS');
+        return;
+      }
+      if (sec.includes('DASHBOARD EN VIVO')) {
+        handleSelectTab('dashboard-live', undefined, 'DASHBOARD EN VIVO');
+        return;
+      }
+      if (sec.includes('SIZING')) {
+        handleSelectTab('sizing-calculator', undefined, 'CALCULADORA SIZING PACKS');
+        return;
+      }
+      if (sec.includes('PLANOS')) {
+        handleSelectTab('planos', undefined, 'BUSCADOR DE PLANOS');
+        return;
+      }
+      if (sec.includes('SLACK')) {
+        handleSelectTab('slack-validation', undefined, 'VALIDACIÓN SLACK');
+        return;
+      }
+
+      // Buscar coincidencia con alguna Google Sheet configurada en SHEETS_CONFIG
+      const sheetEntries = Object.entries(SHEETS_CONFIG);
+      for (const [tabKey, cfg] of sheetEntries) {
+        const cfgTitle = String(cfg.title || '').toUpperCase();
+        if (cfgTitle && (sec.includes(cfgTitle) || cfgTitle.includes(sec.replace('SHEET • ', '')))) {
+          handleSelectTab(tabKey as TabType, undefined, cfg.title);
+          return;
+        }
+      }
+
+      handleSelectTab('dashboard-live', undefined, 'DASHBOARD EN VIVO');
+    },
+    [handleSelectTab]
+  );
 
   const handleOpenUpdatesHistory = useCallback((selectedTitle?: string) => {
     setSelectedUpdateTitle(selectedTitle || null);
@@ -771,7 +894,10 @@ export default function App() {
 
             {/* 3.4. KPIs del Departamento de Control de Producción */}
             {(activeTab as string) === 'production-kpi' && (
-              <ProductionKpiView authenticatedUser={authenticatedUser} />
+              <ProductionKpiView
+                authenticatedUser={authenticatedUser}
+                onNavigateToUserLocation={handleNavigateToUserLocation}
+              />
             )}
 
             {/* 4. Planos */}
