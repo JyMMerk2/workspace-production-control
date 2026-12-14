@@ -88,7 +88,7 @@ import {
   getProdUserFullName,
   getStoredUserProfile,
 } from '../utils/productionActivityTracker';
-import { renderAvatarContent } from './Header';
+import { renderAvatarContent, openCollaboratorProfile } from './Header';
 
 const WEEK_DATA_CACHE_PREFIX_M = 'boombah_cuadrem_week_cache_v1_';
 const SUPERVISOR_CACHE_PREFIX_M = 'boombah_cuadrem_sup_cache_v1_';
@@ -186,13 +186,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [lineSubMode, setLineSubMode] = useState<SubModoLineaM>('CAPTURA');
   const [collaborators, setCollaborators] = useState<ExtendedProductionPresence[]>([]);
   const [avatarVersion, setAvatarVersion] = useState<number>(0);
-  const [zoomedUserProfile, setZoomedUserProfile] = useState<{
-    fullName: string;
-    userId: string;
-    picture?: string;
-    email?: string;
-    location?: string;
-  } | null>(null);
 
   useEffect(() => {
     const onAvatarsUpdated = () => setAvatarVersion((v) => v + 1);
@@ -2624,12 +2617,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                   </span>
                 )}
 
-                {/* Solo mostrar compañeros que están conectados dentro de CUADRE M (con avatar ampliable) */}
+                {/* Solo mostrar compañeros que están conectados dentro de CUADRE M (abre ficha global al clic) */}
                 {peersOnlyInCuadreM.map((peer) => {
                   const fullName = getProdUserFullName(peer.user);
                   const stored = getStoredUserProfile(peer.user);
                   const pic = stored.picture || peer.picture;
                   const email = stored.email || peer.email;
+                  const phone = stored.phone || peer.phone;
                   const locText =
                     peer.day === 'INICIO' || peer.day === 'EN_LINEA'
                       ? peer.line
@@ -2641,15 +2635,16 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                       key={peer.user}
                       type="button"
                       onClick={() =>
-                        setZoomedUserProfile({
+                        openCollaboratorProfile({
                           fullName,
                           userId: peer.user,
                           picture: pic,
                           email,
+                          phone,
                           location: `Cuadre M • ${locText}`,
                         })
                       }
-                      title="Haz clic para ver la foto en grande"
+                      title="Haz clic para abrir su ficha completa"
                       className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/45 text-cyan-200 text-[10px] font-mono font-bold cursor-pointer transition-colors"
                     >
                       {renderAvatarContent(pic, fullName, 'w-4 h-4 text-[8px]')}
@@ -4055,49 +4050,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 Sin datos disponibles en la pestaña {activeView}.
               </div>
             )}
-          </div>
-        </div>
-      )}
-
-      {/* MODAL VISOR DE FOTO AMPLIADA */}
-      {zoomedUserProfile && (
-        <div
-          onClick={() => setZoomedUserProfile(null)}
-          className="fixed inset-0 z-[10050] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md cursor-pointer"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-[#12161f] border border-[#00f2fe]/50 rounded-3xl p-6 max-w-xs w-full text-center space-y-4 shadow-[0_0_50px_rgba(0,242,254,0.3)] cursor-default"
-          >
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={() => setZoomedUserProfile(null)}
-                className="p-1.5 rounded-full bg-white/10 hover:bg-rose-500 text-gray-300 hover:text-white transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="flex justify-center">
-              {renderAvatarContent(
-                zoomedUserProfile.picture,
-                zoomedUserProfile.fullName,
-                'w-36 h-36 text-4xl'
-              )}
-            </div>
-            <div className="space-y-1">
-              <h3 className="text-base font-black uppercase text-white">
-                {zoomedUserProfile.fullName}
-              </h3>
-              <p className="text-xs font-mono text-[#00f2fe]">
-                {zoomedUserProfile.email || zoomedUserProfile.userId}
-              </p>
-              {zoomedUserProfile.location && (
-                <p className="text-[11px] font-mono text-amber-300 pt-1">
-                  {zoomedUserProfile.location}
-                </p>
-              )}
-            </div>
           </div>
         </div>
       )}
