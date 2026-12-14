@@ -581,6 +581,18 @@ export default function App() {
     [handleSelectTab]
   );
 
+  // Navegar directamente desde el KPI de Inventario hacia Pase de Inventario o Desglose Operativo
+  const handleNavigateInventoryOperator = useCallback(
+    (target: 'PASE' | 'DESGLOSE') => {
+      if (target === 'PASE') {
+        handleSelectTab('inventario-pase' as TabType, undefined, 'INVENTARIO - PASE DE INVENTARIO');
+      } else {
+        handleSelectTab('inventario-desglose', undefined, 'INVENTARIO - DESGLOSE OPERATIVO');
+      }
+    },
+    [handleSelectTab]
+  );
+
   const handleOpenUpdatesHistory = useCallback((selectedTitle?: string) => {
     setSelectedUpdateTitle(selectedTitle || null);
     handleSelectTab('updates-history' as TabType, undefined, 'NOVEDADES E HISTORIAL');
@@ -930,7 +942,10 @@ export default function App() {
 
             {/* 8.2. Módulo Inventario: KPI por Usuario (Temporada 13 Nov 2026) */}
             {(activeTab as string) === 'inventario-kpi' && (
-              <InventarioKpiUsuariosView authenticatedUser={authenticatedUser} />
+              <InventarioKpiUsuariosView
+                authenticatedUser={authenticatedUser}
+                onNavigateToOperatorLocation={handleNavigateInventoryOperator}
+              />
             )}
 
             {/* 9. Sheets Embebidos */}
