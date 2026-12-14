@@ -74,6 +74,7 @@ import { CuadreFModoDigitacionView } from './cuadreF/CuadreFModoDigitacionView';
 import { CuadreFMatchView } from './cuadreF/CuadreFMatchView';
 import { CuadreFSupervisorPanel } from './cuadreF/CuadreFSupervisorPanel';
 import { MasterDbCsvDropdown, MasterDbCsvModal } from './MasterDbCsvModal';
+import { logProductionActivity } from '../utils/productionActivityTracker';
 
 const WEEK_DATA_CACHE_PREFIX_F = 'boombah_cuadref_week_cache_v1_';
 const SUPERVISOR_CACHE_PREFIX_F = 'boombah_cuadref_sup_cache_v1_';
@@ -269,6 +270,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   const isProcessingQueueRef = useRef<boolean>(false);
   const inFlightMutationKeysRef = useRef<Set<string>>(new Set());
   const inFlightRowOpsCountRef = useRef<number>(0);
+  const lastLocalEditAtRef = useRef<number>(0);
   const skipGlobalBlurKeyRef = useRef<string | null>(null);
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
@@ -583,6 +585,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         const res = await callCuadreFGAS({ action: 'GET_DAY_DATA', fileId, day: dayKey });
         if (res && res.success && res.lines) {
           if (
+            Date.now() - lastLocalEditAtRef.current < 5000 ||
             inFlightRowOpsCountRef.current > 0 ||
             inFlightMutationKeysRef.current.size > 0 ||
             mutationQueueRef.current.some((m) => m.day === dayKey)
@@ -619,9 +622,11 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         const res = await callCuadreFGAS({ action: 'GET_WEEK_DATA', fileId });
         if (res && res.success && res.weekLines) {
           if (
-            inFlightRowOpsCountRef.current > 0 ||
-            inFlightMutationKeysRef.current.size > 0 ||
-            mutationQueueRef.current.length > 0
+            silent &&
+            (Date.now() - lastLocalEditAtRef.current < 5000 ||
+              inFlightRowOpsCountRef.current > 0 ||
+              inFlightMutationKeysRef.current.size > 0 ||
+              mutationQueueRef.current.length > 0)
           ) {
             return;
           }
@@ -875,6 +880,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   useEffect(() => {
     const interval = setInterval(() => {
       if (document.hidden) return;
+      if (Date.now() - lastLocalEditAtRef.current < 5000) return;
       if (pendingSyncCount > 0 || isRowActionLoading || inFlightRowOpsCountRef.current > 0) return;
       if (Object.keys(draftCells).length > 0) return;
 
@@ -922,6 +928,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
       const mutKey = `${task.day}_${task.line}_${task.rowNumber}_${task.field}`;
       inFlightMutationKeysRef.current.add(mutKey);
+      lastLocalEditAtRef.current = Date.now();
 
       try {
         const res = await callCuadreFGAS({
@@ -1038,6 +1045,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         });
       } finally {
         inFlightMutationKeysRef.current.delete(mutKey);
+        lastLocalEditAtRef.current = Date.now();
       }
     }
 
@@ -1071,6 +1079,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         if (numNew === prevVal && !(cleanVal === '' && prevVal !== 0)) return;
       }
 
+      lastLocalEditAtRef.current = Date.now();
       const catalog = masterCatalogRef.current;
 
       setWeekData((prev) => {
@@ -1277,6 +1286,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       countToInsert: number
     ) => {
       if (isReadOnlyBackup) return;
+      lastLocalEditAtRef.current = Date.now();
       const safeCount = Math.max(1, Math.min(50, Number(countToInsert) || 1));
       const targetStartRow =
         position === 'below'
@@ -1390,6 +1400,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         setNotification({ type: 'error', text: err.message });
       } finally {
         inFlightRowOpsCountRef.current = Math.max(0, inFlightRowOpsCountRef.current - 1);
+        lastLocalEditAtRef.current = Date.now();
         if (inFlightRowOpsCountRef.current === 0) {
           setIsRowActionLoading(false);
         }
@@ -1402,6 +1413,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   const handleDeleteRows = useCallback(
     async (rowsToRemove: number[]) => {
       if (isReadOnlyBackup || rowsToRemove.length === 0) return;
+      lastLocalEditAtRef.current = Date.now();
       const removeSet = new Set(rowsToRemove);
       const sortedRemoved = Array.from(removeSet).sort((a, b) => a - b);
 
@@ -1531,6 +1543,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         setNotification({ type: 'error', text: err.message });
       } finally {
         inFlightRowOpsCountRef.current = Math.max(0, inFlightRowOpsCountRef.current - 1);
+        lastLocalEditAtRef.current = Date.now();
         if (inFlightRowOpsCountRef.current === 0) {
           setIsRowActionLoading(false);
         }
@@ -1636,6 +1649,12 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         fileId: selectedFileId,
       });
       if (res && res.success) {
+        logProductionActivity({
+          user: authenticatedUser,
+          module: 'WIP',
+          action: 'ENVIO_WIP',
+          details: 'Órdenes en 0 enviadas al WIP (BUSCAR FD)',
+        });
         setNotification({
           type: 'success',
           text: res.message || 'Órdenes en 0 enviadas al WIP (BUSCAR FD).',
@@ -2888,6 +2907,12 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                     syncLocalTabs: selectedFileId === '' ? 'true' : 'false',
                   });
                 } catch {}
+                logProductionActivity({
+                  user: authenticatedUser,
+                  module: 'CUADRE_F',
+                  action: 'ACTUALIZACION',
+                  details: 'Sincronización manual de tablas maestras y Cuadre F',
+                });
                 if (activeView === 'DIAS_LINEAS') {
                   loadWeekData(selectedFileId, false);
                   loadSupervisorSheet(selectedLine, selectedFileId, false);
@@ -4414,6 +4439,12 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         onClose={() => setIsCsvModalOpen(false)}
         onUploadSuccess={(uploadedSheet, message) => {
           setNotification({ type: 'success', text: message });
+          logProductionActivity({
+            user: authenticatedUser,
+            module: 'MASTER_DB',
+            action: 'CSV_UPLOAD',
+            details: `CSV cargado en ${uploadedSheet} desde Cuadre F`,
+          });
           (async () => {
             const targetUpper = uploadedSheet.toUpperCase();
             if (targetUpper === 'PO_NS FULLDYE & APPAREL' || targetUpper === 'CAPTURA') {
