@@ -11,6 +11,12 @@ export const PROD_ACTIVITY_LOCAL_CACHE = 'boombah_prod_kpi_activity_cache_v1';
 export const PROD_PRESENCE_LOCAL_CACHE = 'boombah_prod_kpi_presence_cache_v1';
 export const PROD_BROADCAST_CHANNEL = 'boombah_prod_realtime_channel_v1';
 
+// Igual que en KPIs de Inventario: tras 10 minutos sin interacción real pasa de EN VIVO a EN PAUSA
+export const PROD_INACTIVITY_THRESHOLD_MS = 10 * 60 * 1000;
+
+const TAB_ID_SESSION_KEY = 'boombah_prod_tab_id_v1';
+const LAST_INTERACTION_KEY = 'boombah_prod_last_interaction_v1';
+
 const FULL_NAME_MAP: Record<string, string> = {
   JMERCADO: 'JUAN MERCADO',
   MCAPELLAN: 'MAYELIN CAPELLAN',
@@ -22,16 +28,86 @@ const FULL_NAME_MAP: Record<string, string> = {
   NMERCADO: 'NATHAN MERCADO',
 };
 
+export interface ExtendedProductionPresence extends ProductionUserPresence {
+  tabId?: string;
+  isFocused?: boolean;
+  lastInteractionAt?: number;
+}
+
+export function getCurrentProdTabId(): string {
+  try {
+    let tid = sessionStorage.getItem(TAB_ID_SESSION_KEY);
+    if (!tid) {
+      tid = `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      sessionStorage.setItem(TAB_ID_SESSION_KEY, tid);
+    }
+    return tid;
+  } catch {
+    return 'tab_default';
+  }
+}
+
+function getLastTabInteraction(): number {
+  try {
+    const raw = sessionStorage.getItem(LAST_INTERACTION_KEY);
+    const num = Number(raw);
+    if (!Number.isNaN(num) && num > 0) return num;
+  } catch {}
+  return Date.now();
+}
+
+function markTabInteraction(): void {
+  try {
+    sessionStorage.setItem(LAST_INTERACTION_KEY, String(Date.now()));
+  } catch {}
+}
+
+// Registrar actividad real del usuario (teclado, clic o foco) en esta pestaña
+if (typeof window !== 'undefined') {
+  markTabInteraction();
+  ['pointerdown', 'keydown', 'input', 'focus'].forEach((evt) => {
+    window.addEventListener(evt, markTabInteraction, { passive: true });
+  });
+}
+
 export function normalizeProdUser(raw?: string | null): string {
-  const clean = (raw || 'OPERADOR').trim().toUpperCase().replace(/\s+/g, ' ');
-  if (clean.includes('MAYELIN') || clean === 'MCAPELLAN') return 'MCAPELLAN';
-  if (clean.includes('NICOLE') || clean === 'NMARTINEZ') return 'NMARTINEZ';
-  if (clean.includes('JUAN') || clean === 'JMERCADO' || clean === 'USUARIO NO DEFINIDO') {
+  const clean = (raw || 'OPERADOR')
+    .trim()
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
+
+  if (clean.includes('MAYELIN') || clean === 'M CAPELLAN' || clean === 'MCAPELLAN') {
+    return 'MCAPELLAN';
+  }
+  if (clean.includes('NICOLE') || clean === 'N MARTINEZ' || clean === 'NMARTINEZ') {
+    return 'NMARTINEZ';
+  }
+  if (
+    clean.includes('JUAN') ||
+    clean === 'J MERCADO' ||
+    clean === 'JMERCADO' ||
+    clean === 'USUARIO NO DEFINIDO'
+  ) {
     return 'JMERCADO';
   }
-  if (clean.includes('JAVIER') || clean === 'JHILARIO') return 'JHILARIO';
-  if (clean.includes('JOSUE') || clean === 'JMAYOR') return 'JMAYOR';
-  if (clean.includes('NATHAN') || clean === 'NMERCADO') return 'NMERCADO';
+  if (clean.includes('JAVIER') || clean === 'J HILARIO' || clean === 'JHILARIO') {
+    return 'JHILARIO';
+  }
+  if (clean.includes('JOSUE') || clean === 'J MAYOR' || clean === 'JMAYOR') {
+    return 'JMAYOR';
+  }
+  if (clean.includes('NATHAN') || clean === 'N MERCADO' || clean === 'NMERCADO') {
+    return 'NMERCADO';
+  }
+  if (clean.includes('CONSTANZA') || clean === 'JCONSTANZA') {
+    return 'JCONSTANZA';
+  }
+  if (clean.includes('ROSA') || clean === 'CROSA') {
+    return 'CROSA';
+  }
+
   const parts = clean.split(' ').filter(Boolean);
   if (parts.length >= 2) return `${parts[0].charAt(0)}${parts[parts.length - 1]}`;
   return clean;
@@ -44,7 +120,7 @@ export function getProdUserFullName(userId: string): string {
 
 export async function publishProductionPresence(
   rawUser: string | null | undefined,
-  module: 'CUADRE_M' | 'CUADRE_F',
+  module: string,
   day: string,
   line: string,
   rowNumber?: number,
@@ -52,20 +128,37 @@ export async function publishProductionPresence(
 ): Promise<void> {
   if (!rawUser) return;
   const user = normalizeProdUser(rawUser);
-  const payload: ProductionUserPresence = {
+  const tabId = getCurrentProdTabId();
+  const isFocused = typeof document !== 'undefined' ? document.hasFocus() && !document.hidden : true;
+  if (isFocused) markTabInteraction();
+
+  const lastInteractionAt = getLastTabInteraction();
+  const presenceKey = `${user}__${tabId}`;
+
+  const payload: ExtendedProductionPresence = {
     user,
-    module,
+    tabId,
+    module: module as any,
     day,
     line,
     rowNumber,
     field,
+    isFocused,
+    lastInteractionAt,
     updatedAt: Date.now(),
   };
 
   try {
     const rawCache = localStorage.getItem(PROD_PRESENCE_LOCAL_CACHE);
     const map = rawCache ? JSON.parse(rawCache) : {};
-    map[user] = payload;
+    map[presenceKey] = payload;
+    // Limpiar entradas antiguas (> 45s) del caché local
+    const now = Date.now();
+    Object.keys(map).forEach((k) => {
+      if (!map[k] || now - (map[k].updatedAt || 0) > 45000) {
+        delete map[k];
+      }
+    });
     localStorage.setItem(PROD_PRESENCE_LOCAL_CACHE, JSON.stringify(map));
   } catch {}
 
@@ -78,7 +171,7 @@ export async function publishProductionPresence(
   try {
     if (supabase) {
       await supabase.from('boombah_announcements').upsert({
-        id: `${PROD_PRESENCE_PREFIX}${user}`,
+        id: `${PROD_PRESENCE_PREFIX}${presenceKey}`,
         message: JSON.stringify(payload),
         active: true,
         priority: 'AVISO',
@@ -100,6 +193,7 @@ export async function logProductionActivity(params: {
   pieces?: number;
   details?: string;
 }): Promise<void> {
+  markTabInteraction();
   const user = normalizeProdUser(params.user);
   const now = new Date();
   const dateStr = now.toLocaleString('es-DO', {
