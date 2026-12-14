@@ -30,7 +30,11 @@ import {
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
 import { PaseActiveSession } from './PaseInventarioView';
-import { renderAvatarContent, GLOBAL_USER_AVATARS_DOC_ID } from '../components/Header';
+import {
+  renderAvatarContent,
+  GLOBAL_USER_AVATARS_DOC_ID,
+  openCollaboratorProfile,
+} from '../components/Header';
 import { getStoredUserProfile, USER_PROFILES_LOCAL_CACHE } from '../utils/productionActivityTracker';
 
 export interface Nave6ActivityEvent {
@@ -271,6 +275,20 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     },
     [avatarVersion]
   );
+
+  const handleOpenOperatorProfileModal = useCallback((userId: string, locationText?: string) => {
+    const norm = normalizeOperatorName(userId);
+    const fullName = getOperatorFullName(norm);
+    const stored = getStoredUserProfile(norm);
+    openCollaboratorProfile({
+      fullName,
+      userId: norm,
+      picture: stored.picture,
+      email: stored.email,
+      phone: stored.phone,
+      location: locationText || 'Inventario Nave 6',
+    });
+  }, []);
 
   const [events, setEvents] = useState<Nave6ActivityEvent[]>(() => {
     try {
@@ -633,6 +651,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                   ...(localProfiles[uid] || {}),
                   name: getOperatorFullName(uid),
                   email: info.email || localProfiles[uid]?.email || '',
+                  phone: info.phone || localProfiles[uid]?.phone || '',
                   picture: info.picture,
                   updatedAt: Date.now(),
                 };
@@ -1740,7 +1759,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                 )}
               </div>
               <span className="text-[10px] text-gray-400 font-mono">
-                Haz clic en el nombre del operador para ir directamente a donde está trabajando
+                Clic en la foto para abrir ficha completa • Clic en el nombre para ir a su módulo
               </span>
             </div>
 
@@ -1748,22 +1767,31 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
               <div className="flex flex-wrap items-center gap-2.5">
                 {activeLiveOperators.map((op) => {
                   const isSelected = selectedUserFilter === op.usuario;
+                  const locText =
+                    op.paseDetalle || (op.lotes.length > 0 ? `Lote: ${op.lotes.join(', ')}` : 'Inventario Nave 6');
                   return (
-                    <button
+                    <div
                       key={op.usuario}
-                      type="button"
                       onClick={() => handleJumpToOperatorWork(op.usuario)}
-                      title="Clic para ir adonde está trabajando este operador"
+                      title="Clic en el nombre para ir adonde está trabajando este operador"
                       className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs transition-colors cursor-pointer ${
                         isSelected
                           ? 'bg-[#00f2fe]/20 border-[#00f2fe] text-white'
                           : 'bg-[#0d1017] border-emerald-500/35 hover:border-[#00f2fe] text-gray-200'
                       }`}
                     >
-                      <div className="relative">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenOperatorProfileModal(op.usuario, locText);
+                        }}
+                        title="Ver ficha completa, contacto y galería"
+                        className="relative rounded-full hover:scale-110 transition-transform cursor-pointer"
+                      >
                         {renderAvatarContent(getOperatorAvatar(op.usuario), op.fullName, 'w-6 h-6 text-[10px]')}
                         <span className="w-2 h-2 rounded-full bg-emerald-400 border border-[#0d1017] absolute -bottom-0.5 -right-0.5" />
-                      </div>
+                      </button>
                       <span className="font-black text-white hover:text-[#00f2fe] inline-flex items-center gap-1">
                         <span>{op.fullName}</span>
                         <ExternalLink className="w-3 h-3 text-[#00f2fe]" />
@@ -1782,19 +1810,31 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                       {op.hora && (
                         <span className="text-[10px] font-mono text-gray-400">({op.hora})</span>
                       )}
-                    </button>
+                    </div>
                   );
                 })}
 
                 {pausedOperators.map((p) => (
-                  <button
+                  <div
                     key={`paused_${p.usuario}`}
-                    type="button"
                     onClick={() => handleJumpToOperatorWork(p.usuario)}
                     title={`En pausa desde ${p.pausedSinceTime || '—'} • Clic para abrir su lote`}
                     className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/15 text-xs text-amber-200 transition-colors cursor-pointer"
                   >
-                    {renderAvatarContent(getOperatorAvatar(p.usuario), p.fullName, 'w-6 h-6 text-[10px]')}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenOperatorProfileModal(
+                          p.usuario,
+                          `En pausa • Lote: ${p.lotes.join(', ')}`
+                        );
+                      }}
+                      title="Ver ficha completa, contacto y galería"
+                      className="rounded-full hover:scale-110 transition-transform cursor-pointer"
+                    >
+                      {renderAvatarContent(getOperatorAvatar(p.usuario), p.fullName, 'w-6 h-6 text-[10px]')}
+                    </button>
                     <PauseCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                     <span className="font-black text-white inline-flex items-center gap-1">
                       <span>{p.fullName}</span>
@@ -1805,10 +1845,10 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                       Lote: {p.lotes.join(', ')}
                     </span>
                     <span className="text-[10px] font-mono text-amber-200/90">
-                      - En pausa desde <strong>{p.pausedSinceTime || '—'}</strong>{' '}
+                      • En pausa desde <strong>{p.pausedSinceTime || '—'}</strong>{' '}
                       {p.elapsedLabel ? `(${p.elapsedLabel})` : ''}
                     </span>
-                  </button>
+                  </div>
                 ))}
               </div>
             ) : (
@@ -1989,7 +2029,14 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                           <span className="font-mono text-[10px] font-black text-amber-400">
                             #{idx + 1}
                           </span>
-                          {renderAvatarContent(getOperatorAvatar(u.usuario), u.fullName, 'w-5 h-5 text-[9px]')}
+                          <button
+                            type="button"
+                            onClick={() => handleOpenOperatorProfileModal(u.usuario)}
+                            title="Ver ficha completa"
+                            className="rounded-full hover:scale-110 transition-transform cursor-pointer"
+                          >
+                            {renderAvatarContent(getOperatorAvatar(u.usuario), u.fullName, 'w-5 h-5 text-[9px]')}
+                          </button>
                           <button
                             type="button"
                             onClick={() => handleJumpToOperatorWork(u.usuario)}
@@ -2075,7 +2122,17 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                               idx + 1
                             )}
                           </span>
-                          {renderAvatarContent(getOperatorAvatar(u.usuario), u.fullName, 'w-8 h-8 text-xs')}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleOpenOperatorProfileModal(u.usuario);
+                            }}
+                            title="Ver ficha completa, contacto y galería"
+                            className="rounded-full hover:scale-110 transition-transform cursor-pointer shrink-0"
+                          >
+                            {renderAvatarContent(getOperatorAvatar(u.usuario), u.fullName, 'w-8 h-8 text-xs')}
+                          </button>
                           <div className="min-w-0">
                             <div className="text-xs font-black text-white uppercase flex flex-wrap items-center gap-1.5">
                               <button
@@ -2436,7 +2493,14 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                           <span className="font-mono text-[10px] font-black text-amber-400">
                             #{idx + 1}
                           </span>
-                          {renderAvatarContent(getOperatorAvatar(u.usuario), u.fullName, 'w-5 h-5 text-[9px]')}
+                          <button
+                            type="button"
+                            onClick={() => handleOpenOperatorProfileModal(u.usuario)}
+                            title="Ver ficha completa"
+                            className="rounded-full hover:scale-110 transition-transform cursor-pointer"
+                          >
+                            {renderAvatarContent(getOperatorAvatar(u.usuario), u.fullName, 'w-5 h-5 text-[9px]')}
+                          </button>
                           <span className="font-black text-white uppercase">{u.fullName}</span>
                           <span className="text-[10px] font-mono text-gray-400">({u.usuario})</span>
                         </div>
@@ -2552,7 +2616,14 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                       <tr key={ev.id} className="hover:bg-white/5">
                         <td className="py-2 px-3 uppercase">
                           <div className="flex items-center gap-2">
-                            {renderAvatarContent(getOperatorAvatar(userId), fullName, 'w-6 h-6 text-[10px]')}
+                            <button
+                              type="button"
+                              onClick={() => handleOpenOperatorProfileModal(userId)}
+                              title="Ver ficha completa"
+                              className="rounded-full hover:scale-110 transition-transform cursor-pointer"
+                            >
+                              {renderAvatarContent(getOperatorAvatar(userId), fullName, 'w-6 h-6 text-[10px]')}
+                            </button>
                             <div>
                               <div className="font-black text-white">{fullName}</div>
                               <div className="text-[10px] font-mono text-gray-400">{userId}</div>
@@ -2752,7 +2823,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                             <strong className="text-gray-200">
                               {op.totalAcciones.toLocaleString()}
                             </strong>{' '}
-                            - {op.ultimaActividad}
+                            • {op.ultimaActividad}
                           </div>
                         </div>
                       </div>
