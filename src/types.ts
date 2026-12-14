@@ -7,6 +7,7 @@ export type TabType =
   | 'cuadre-m'
   | 'cuadre-f'
   | 'master-db'
+  | 'production-kpi'
   | 'slack-validation'
   | 'seguimiento-ordenes'
   | 'wip'
@@ -156,4 +157,38 @@ export interface InventoryItem {
   digitado?: boolean;
   comentario?: string;
   isLocked?: boolean;
+}
+
+// --- CONFIGURACIÓN DE KPIS Y PRESENCIA EN VIVO (CONTROL DE PRODUCCIÓN) ---
+export type ProductionKpiModule =
+  | 'CUADRE_M'
+  | 'CUADRE_F'
+  | 'MASTER_DB'
+  | 'WIP'
+  | 'REPORTE';
+
+export interface ProductionActivityLog {
+  id: string;
+  timestamp: string;
+  dateStr: string;
+  hour: number;
+  user: string;
+  module: ProductionKpiModule;
+  action: 'DIGITACION' | 'ACTUALIZACION' | 'CSV_UPLOAD' | 'ENVIO_WIP' | 'REPORTE' | 'CUADRE';
+  day?: string;
+  line?: string;
+  rowNumber?: number;
+  po?: string;
+  pieces?: number;
+  details?: string;
+}
+
+export interface ProductionUserPresence {
+  user: string;
+  module: 'CUADRE_M' | 'CUADRE_F';
+  day: string;
+  line: string;
+  rowNumber?: number;
+  field?: string;
+  updatedAt: number;
 }
