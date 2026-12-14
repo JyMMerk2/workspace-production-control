@@ -20,6 +20,8 @@ import {
   CuadreFLineBlock,
   CuadreFLineRow,
   SupervisorSheetDataF,
+  POValidationStatusF,
+  ModuleMismatchAlertF,
   ModoCuadreConsolidatedOrderF,
   ModoCuadreDayGroupF,
   ModoCuadreModuleGroupF,
@@ -49,6 +51,14 @@ interface CuadreFModoCuadreViewProps {
   loadingAllSupervisors: boolean;
   readyOrderKeys: Record<string, boolean>;
   excludedOrderKeys: Record<string, boolean>;
+  weeklyValidation?: {
+    statusByPO: Map<string, POValidationStatusF>;
+    activeDayAlerts?: POValidationStatusF[];
+    moduleMismatchAlerts?: ModuleMismatchAlertF[];
+    allWeekAlerts?: POValidationStatusF[];
+    allWeekModuleMismatches?: (ModuleMismatchAlertF & { day: DiaSemana })[];
+    alertCountByLine: Record<string, number>;
+  };
   onToggleReadyOrder: (orderKey: string) => void;
   onToggleExcludedOrder: (orderKey: string) => void;
   onRefreshAll: () => void;
@@ -96,7 +106,8 @@ export const CuadreFModoCuadreView: React.FC<CuadreFModoCuadreViewProps> = ({
 
   // Publicar presencia activa en Modo Cuadre F
   useEffect(() => {
-    const activeModLabel = moduleFilter === 'ALL' ? 'MODO CUADRE (TODOS)' : `MODO CUADRE (${moduleFilter})`;
+    const activeModLabel =
+      moduleFilter === 'ALL' ? 'MODO CUADRE (TODOS)' : `MODO CUADRE (${moduleFilter})`;
     publishProductionPresence(currentUserNorm, 'CUADRE_F', 'SEMANA', activeModLabel);
     const iv = setInterval(() => {
       publishProductionPresence(currentUserNorm, 'CUADRE_F', 'SEMANA', activeModLabel);
@@ -121,7 +132,7 @@ export const CuadreFModoCuadreView: React.FC<CuadreFModoCuadreViewProps> = ({
 
       const draftVal = draftCells[key];
       if (field === 'reportado') {
-        if ((Number(draftVal) || 0) === (Number(row.reportado) || 0)) {
+        if (roundCleanF(Number(draftVal) || 0) === roundCleanF(Number(row.reportado) || 0)) {
           toClear.push(key);
         }
       } else if (field === 'comentario') {
