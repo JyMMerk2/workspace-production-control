@@ -46,7 +46,11 @@ import {
   syncAppImprovementsForLead,
   logProductionActivity,
 } from '../utils/productionActivityTracker';
-import { renderAvatarContent, GLOBAL_USER_AVATARS_DOC_ID } from '../components/Header';
+import {
+  renderAvatarContent,
+  GLOBAL_USER_AVATARS_DOC_ID,
+  openCollaboratorProfile,
+} from '../components/Header';
 
 interface ProductionKpiViewProps {
   authenticatedUser?: string | null;
@@ -237,6 +241,23 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
     [avatarVersion]
   );
 
+  const handleOpenCollaboratorProfileModal = useCallback(
+    (userId: string, fallback?: { picture?: string; email?: string; location?: string }) => {
+      const norm = normalizeProdUser(userId);
+      const fullName = getProdUserFullName(norm);
+      const stored = getStoredUserProfile(norm);
+      openCollaboratorProfile({
+        fullName,
+        userId: norm,
+        picture: stored.picture || fallback?.picture,
+        email: stored.email || fallback?.email,
+        phone: stored.phone,
+        location: fallback?.location || 'Control de Producción',
+      });
+    },
+    []
+  );
+
   useEffect(() => {
     setPage(1);
   }, [dateFilter, customDate, userFilter, moduleFilter, searchTerm]);
@@ -359,6 +380,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                   ...(localProfiles[uid] || {}),
                   name: getProdUserFullName(uid),
                   email: info.email || localProfiles[uid]?.email || '',
+                  phone: info.phone || localProfiles[uid]?.phone || '',
                   picture: info.picture,
                   updatedAt: Date.now(),
                 };
@@ -1023,7 +1045,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                 )}
               </div>
               <span className="text-[10px] font-mono text-gray-400">
-                Haz clic en el nombre del operador para ir directamente a donde está trabajando
+                Clic en la foto para abrir ficha completa • Clic en el nombre para ir a su módulo
               </span>
             </div>
 
@@ -1038,10 +1060,23 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                     >
                       <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="relative shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleOpenCollaboratorProfileModal(sess.user, {
+                                picture: avatarSrc,
+                                email: sess.email,
+                                location: sess.primaryTab
+                                  ? formatLocationText(sess.primaryTab)
+                                  : undefined,
+                              })
+                            }
+                            title="Ver ficha completa, contacto y galería"
+                            className="relative shrink-0 rounded-full hover:scale-110 transition-transform cursor-pointer"
+                          >
                             {renderAvatarContent(avatarSrc, sess.fullName, 'w-8 h-8 text-[11px]')}
                             <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-[#0d1017] absolute -bottom-0.5 -right-0.5" />
-                          </div>
+                          </button>
                           <div className="min-w-0">
                             <button
                               type="button"
@@ -1116,7 +1151,22 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                     >
                       <div className="flex items-center justify-between gap-2 border-b border-amber-500/20 pb-2">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          {renderAvatarContent(avatarSrc, sess.fullName, 'w-8 h-8 text-[11px]')}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleOpenCollaboratorProfileModal(sess.user, {
+                                picture: avatarSrc,
+                                email: sess.email,
+                                location: sess.primaryTab
+                                  ? formatLocationText(sess.primaryTab)
+                                  : undefined,
+                              })
+                            }
+                            title="Ver ficha completa, contacto y galería"
+                            className="shrink-0 rounded-full hover:scale-110 transition-transform cursor-pointer"
+                          >
+                            {renderAvatarContent(avatarSrc, sess.fullName, 'w-8 h-8 text-[11px]')}
+                          </button>
                           <div className="min-w-0">
                             <button
                               type="button"
@@ -1262,7 +1312,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                   <Users className="w-4 h-4 text-amber-400" /> Productividad por Colaborador
                 </span>
                 <span className="text-[10px] font-mono text-gray-400">
-                  Clic en el nombre = ir a su módulo • Clic en la tarjeta = ver bitácora
+                  Clic en la foto = ficha completa • Clic en el nombre = ir a su módulo
                 </span>
               </div>
 
@@ -1290,7 +1340,23 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                           <span className="w-6 h-6 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-300 font-black text-xs flex items-center justify-center shrink-0">
                             {idx === 0 && u.total > 0 ? <Award className="w-3.5 h-3.5" /> : idx + 1}
                           </span>
-                          {renderAvatarContent(avatarSrc, u.fullName, 'w-8 h-8 text-xs')}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleOpenCollaboratorProfileModal(u.user, {
+                                picture: avatarSrc,
+                                email: u.email,
+                                location: u.primaryTab
+                                  ? formatLocationText(u.primaryTab)
+                                  : undefined,
+                              });
+                            }}
+                            title="Ver ficha completa, contacto y galería"
+                            className="shrink-0 rounded-full hover:scale-110 transition-transform cursor-pointer"
+                          >
+                            {renderAvatarContent(avatarSrc, u.fullName, 'w-8 h-8 text-xs')}
+                          </button>
                           <div className="min-w-0">
                             <div className="text-xs font-black text-white uppercase flex flex-wrap items-center gap-1.5">
                               <button
@@ -1536,7 +1602,14 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                       <tr key={ev.id} className="hover:bg-white/5">
                         <td className="py-2 px-3 font-black text-white uppercase">
                           <div className="flex items-center gap-2">
-                            {renderAvatarContent(getUserAvatar(ev.user), fullName, 'w-6 h-6 text-[10px]')}
+                            <button
+                              type="button"
+                              onClick={() => handleOpenCollaboratorProfileModal(ev.user)}
+                              title="Ver ficha completa"
+                              className="shrink-0 rounded-full hover:scale-110 transition-transform cursor-pointer"
+                            >
+                              {renderAvatarContent(getUserAvatar(ev.user), fullName, 'w-6 h-6 text-[10px]')}
+                            </button>
                             <span>{fullName}</span>
                           </div>
                         </td>
