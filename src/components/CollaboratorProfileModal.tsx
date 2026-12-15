@@ -8,6 +8,7 @@ import {
   FolderOpen,
   Image as ImageIcon,
   Radio,
+  AlertCircle,
 } from 'lucide-react';
 import {
   normalizeProdUser,
@@ -17,7 +18,7 @@ import {
   SHARED_DRIVE_GALLERY_FOLDER_ID,
   ExtendedProductionPresence,
 } from '../utils/productionActivityTracker';
-import { MASTER_DB_APPS_SCRIPT_URL } from './cuadreF/cuadreFTypes';
+import { callMasterDbGAS } from './cuadreF/cuadreFTypes';
 import { renderAvatarContent, ZoomedUserProfileData } from './Header';
 
 export const OPEN_COLLABORATOR_PROFILE_EVENT = 'boombah_open_collaborator_profile';
@@ -38,13 +39,18 @@ interface DriveGalleryImage {
   updatedAt?: string;
 }
 
+let cachedDriveGalleryImages: DriveGalleryImage[] | null = null;
+
 export const UserProfileZoomModal: React.FC<{
   profile: ZoomedUserProfileData | null;
   onClose: () => void;
   onNavigateToLocation?: (moduleName: string, sectionText?: string) => void;
 }> = ({ profile, onClose, onNavigateToLocation }) => {
-  const [driveImages, setDriveImages] = useState<DriveGalleryImage[]>([]);
+  const [driveImages, setDriveImages] = useState<DriveGalleryImage[]>(
+    () => cachedDriveGalleryImages || []
+  );
   const [loadingGallery, setLoadingGallery] = useState<boolean>(false);
+  const [galleryError, setGalleryError] = useState<string | null>(null);
   const [selectedGalleryImg, setSelectedGalleryImg] = useState<DriveGalleryImage | null>(null);
 
   const normUserId = profile ? normalizeProdUser(profile.userId) : '';
@@ -107,19 +113,24 @@ export const UserProfileZoomModal: React.FC<{
 
   const fetchDriveGallery = React.useCallback(async () => {
     setLoadingGallery(true);
+    setGalleryError(null);
     try {
-      const url = `${MASTER_DB_APPS_SCRIPT_URL}?action=GET_DRIVE_FOLDER_IMAGES&folderId=${encodeURIComponent(
-        SHARED_DRIVE_GALLERY_FOLDER_ID
-      )}`;
-      const res = await fetch(url);
-      const data = await res.json();
+      const data = await callMasterDbGAS({
+        action: 'GET_DRIVE_FOLDER_IMAGES',
+        folderId: SHARED_DRIVE_GALLERY_FOLDER_ID,
+      });
       if (data && data.success && Array.isArray(data.images)) {
+        cachedDriveGalleryImages = data.images;
         setDriveImages(data.images);
+      } else if (data && data.error) {
+        setGalleryError(String(data.error));
       } else {
         setDriveImages([]);
       }
-    } catch {
-      setDriveImages([]);
+    } catch (err: any) {
+      setGalleryError(
+        err?.message || 'No se pudo conectar con Google Drive. Verifica la versión del Apps Script.'
+      );
     } finally {
       setLoadingGallery(false);
     }
@@ -283,10 +294,17 @@ export const UserProfileZoomModal: React.FC<{
               </div>
             </div>
 
-            {loadingGallery ? (
+            {galleryError && (
+              <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-[11px] flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{galleryError}</span>
+              </div>
+            )}
+
+            {loadingGallery && driveImages.length === 0 ? (
               <div className="py-6 text-center text-[11px] text-gray-400 flex items-center justify-center gap-2">
                 <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#00f2fe]" />
-                <span>Cargando fotos...</span>
+                <span>Cargando fotos desde Google Drive...</span>
               </div>
             ) : driveImages.length > 0 ? (
               <div className="grid grid-cols-3 gap-2 max-h-52 overflow-y-auto custom-scrollbar pr-1">
@@ -311,9 +329,11 @@ export const UserProfileZoomModal: React.FC<{
                 ))}
               </div>
             ) : (
-              <p className="text-[11px] text-gray-500 text-center py-3">
-                Sin imágenes publicadas en la galería todavía.
-              </p>
+              !galleryError && (
+                <p className="text-[11px] text-gray-500 text-center py-3">
+                  Sin imágenes publicadas en la galería todavía.
+                </p>
+              )
             )}
           </div>
         </div>
