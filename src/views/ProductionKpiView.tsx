@@ -28,6 +28,7 @@ import {
   KeyRound,
   UserMinus,
   UserCheck,
+  Monitor,
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
 import { ProductionActivityLog } from '../types';
@@ -38,6 +39,7 @@ import {
   PROD_PRESENCE_LOCAL_CACHE,
   PROD_BROADCAST_CHANNEL,
   PROD_INACTIVITY_THRESHOLD_MS,
+  PROD_PRESENCE_RETENTION_MS,
   USER_PROFILES_LOCAL_CACHE,
   ExtendedProductionPresence,
   normalizeProdUser,
@@ -214,7 +216,9 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
       if (saved) {
         const parsed = JSON.parse(saved) as Record<string, ExtendedProductionPresence>;
         const now = Date.now();
-        return Object.values(parsed).filter((p) => p && now - p.updatedAt <= 35000);
+        return Object.values(parsed).filter(
+          (p) => p && now - p.updatedAt <= PROD_PRESENCE_RETENTION_MS
+        );
       }
     } catch {}
     return [];
@@ -437,8 +441,9 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
               const updatedMs = row.updated_at
                 ? new Date(row.updated_at).getTime()
                 : parsed.updatedAt;
-              if (parsed && now - updatedMs <= 35000) {
+              if (parsed && now - updatedMs <= PROD_PRESENCE_RETENTION_MS) {
                 const normU = normalizeProdUser(parsed.user);
+                if (normU === 'OPERADOR') continue;
                 const key = `${normU}__${parsed.tabId || 'default'}`;
                 const item: ExtendedProductionPresence = {
                   ...parsed,
@@ -481,6 +486,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
         if (ev?.data?.type === 'PRESENCE_PING' && ev.data.presence) {
           const p = ev.data.presence as ExtendedProductionPresence;
           const normU = normalizeProdUser(p.user);
+          if (normU === 'OPERADOR') return;
           const pKey = `${normU}__${p.tabId || 'default'}`;
           setActivePresence((prev) => {
             const others = prev.filter(
@@ -493,7 +499,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
     } catch {}
 
     const iv = setInterval(() => {
-      if (!document.hidden) syncFromCloud(true, false);
+      syncFromCloud(true, false);
     }, 4500);
 
     return () => {
@@ -513,6 +519,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
         picture?: string;
         primaryTab: ExtendedProductionPresence;
         allTabs: ExtendedProductionPresence[];
+        deviceCount: number;
         isPaused: boolean;
         lastActivityTs: number;
       }
@@ -528,8 +535,9 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
     }
 
     const aliveTabs = activePresence.filter((p) => {
-      if (nowTs - p.updatedAt > 35000) return false;
+      if (nowTs - p.updatedAt > PROD_PRESENCE_RETENTION_MS) return false;
       const u = normalizeProdUser(p.user);
+      if (u === 'OPERADOR') return false;
       return !hiddenUsersSet.has(u);
     });
 
@@ -544,6 +552,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
           picture: stored.picture || tab.picture,
           primaryTab: tab,
           allTabs: [tab],
+          deviceCount: 1,
           isPaused: false,
           lastActivityTs: tab.lastInteractionAt || tab.updatedAt,
         });
@@ -577,6 +586,10 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
         return scoreB - scoreA;
       });
 
+      const uniqueDevices = new Set(
+        sortedTabs.map((t) => t.deviceId || t.deviceLabel || 'dev_default')
+      );
+
       const latestRealAction = Math.max(
         entry.lastActivityTs,
         lastLogTsByUser.get(entry.user) || 0
@@ -587,6 +600,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
       return {
         ...entry,
         allTabs: sortedTabs,
+        deviceCount: Math.max(1, uniqueDevices.size),
         isPaused,
         lastActivityTs: latestRealAction,
       };
@@ -721,6 +735,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
         sessionState?: 'LIVE' | 'PAUSED';
         primaryTab?: ExtendedProductionPresence;
         activeTabs: ExtendedProductionPresence[];
+        deviceCount: number;
       }
     >();
 
@@ -752,6 +767,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
           sessionState: sess ? (sess.isPaused ? 'PAUSED' : 'LIVE') : undefined,
           primaryTab: sess?.primaryTab,
           activeTabs: sess ? sess.allTabs : [],
+          deviceCount: sess ? sess.deviceCount : 1,
         });
       }
       return map.get(u)!;
@@ -761,7 +777,8 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
     TEAM_MEMBERS_LIST.forEach((uid) => ensure(uid));
     sessionMap.forEach((_, u) => ensure(u));
     activePresence.forEach((p) => {
-      if (p?.user) ensure(p.user);
+      const u = normalizeProdUser(p?.user);
+      if (p?.user && u !== 'OPERADOR') ensure(u);
     });
 
     for (const ev of filteredByDate) {
@@ -811,7 +828,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
   }, [filteredByDate, groupedCollaboratorSessions, authenticatedUser, activePresence]);
 
   const userRankings = useMemo(
-    () => allUserRankings.filter((u) => !hiddenUsersSet.has(u.user)),
+    () => allUserRankings.filter((u) => !hiddenUsersSet.has(u.user) && u.user !== 'OPERADOR'),
     [allUserRankings, hiddenUsersSet]
   );
 
@@ -910,7 +927,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
               </span>
             </h1>
             <p className="text-xs text-gray-400">
-              Seguimiento multi-ventana en Cuadre M, Cuadre F, WIP, Incompletos, Reemplazos, Gmail, Slack (✅), Mejoras App y Supervisión
+              Seguimiento multi-ventana y multi-dispositivo en Cuadre M, Cuadre F, WIP, Incompletos, Reemplazos, Gmail, Slack (✅), Mejoras App y Supervisión
             </p>
           </div>
         </div>
@@ -1045,7 +1062,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                 )}
               </div>
               <span className="text-[10px] font-mono text-gray-400">
-                Clic en la foto para abrir ficha completa • Clic en el nombre para ir a su módulo
+                Clic en la foto para ficha completa • Clic en ventana o nombre para ver en vivo dónde trabaja
               </span>
             </div>
 
@@ -1092,9 +1109,18 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                             </div>
                           </div>
                         </div>
-                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 font-mono text-[10px] font-black shrink-0">
-                          {sess.allTabs.length} {sess.allTabs.length === 1 ? 'ventana' : 'ventanas'}
-                        </span>
+
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 font-mono text-[10px] font-black">
+                            {sess.allTabs.length} {sess.allTabs.length === 1 ? 'ventana' : 'ventanas'}
+                          </span>
+                          {sess.deviceCount > 1 && (
+                            <span className="px-2 py-0.2 rounded bg-sky-500/15 border border-sky-400/35 text-sky-300 font-mono text-[9px] font-bold inline-flex items-center gap-1">
+                              <Monitor className="w-2.5 h-2.5" />
+                              {sess.deviceCount} equipos
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       <div className="space-y-1.5">
@@ -1120,6 +1146,12 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                                 <span className="text-[11px] font-mono text-amber-300 font-bold">
                                   {formatLocationText(tab)}
                                 </span>
+                                {tab.deviceLabel && (
+                                  <span className="px-1.5 py-0.2 rounded bg-white/5 border border-white/15 text-[9px] font-mono text-sky-300 inline-flex items-center gap-1">
+                                    <Monitor className="w-2.5 h-2.5" />
+                                    {tab.deviceLabel}
+                                  </span>
+                                )}
                               </div>
 
                               {tabPaused ? (
@@ -1194,16 +1226,24 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                               type="button"
                               key={`p_${tab.tabId || tIdx}_${tIdx}`}
                               onClick={() => handleJumpToTab(tab)}
-                              className="w-full text-left flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-black/30 hover:bg-black/50 border border-amber-500/20 cursor-pointer"
+                              className="w-full text-left flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-black/30 hover:bg-black/50 border border-amber-500/20 cursor-pointer"
                             >
-                              <span
-                                className={`px-2 py-0.5 rounded font-mono text-[10px] font-black ${badge.className}`}
-                              >
-                                {badge.label}
-                              </span>
-                              <span className="text-[11px] font-mono text-amber-200 font-bold">
-                                {formatLocationText(tab)}
-                              </span>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`px-2 py-0.5 rounded font-mono text-[10px] font-black ${badge.className}`}
+                                >
+                                  {badge.label}
+                                </span>
+                                <span className="text-[11px] font-mono text-amber-200 font-bold">
+                                  {formatLocationText(tab)}
+                                </span>
+                              </div>
+                              {tab.deviceLabel && (
+                                <span className="px-1.5 py-0.2 rounded bg-white/5 border border-white/15 text-[9px] font-mono text-sky-300 inline-flex items-center gap-1">
+                                  <Monitor className="w-2.5 h-2.5" />
+                                  {tab.deviceLabel}
+                                </span>
+                              )}
                             </button>
                           );
                         })}
@@ -1434,6 +1474,11 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
                                   <span className="text-amber-300 truncate">
                                     {formatLocationText(tab)}
                                   </span>
+                                  {tab.deviceLabel && (
+                                    <span className="px-1 py-0.2 rounded bg-white/5 text-[9px] text-sky-300 shrink-0">
+                                      {tab.deviceLabel}
+                                    </span>
+                                  )}
                                 </div>
                                 <ExternalLink className="w-2.5 h-2.5 text-gray-400 shrink-0" />
                               </div>
