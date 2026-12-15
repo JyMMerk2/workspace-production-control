@@ -81,6 +81,7 @@ import {
   PROD_PRESENCE_LOCAL_CACHE,
   PROD_BROADCAST_CHANNEL,
   PROD_INACTIVITY_THRESHOLD_MS,
+  PROD_PRESENCE_RETENTION_MS,
   ExtendedProductionPresence,
   normalizeProdUser,
   getProdUserFullName,
@@ -92,6 +93,32 @@ import { renderAvatarContent, openCollaboratorProfile } from './Header';
 
 const WEEK_DATA_CACHE_PREFIX_F = 'boombah_cuadref_week_cache_v1_';
 const SUPERVISOR_CACHE_PREFIX_F = 'boombah_cuadref_sup_cache_v1_';
+
+function getActiveProductionWeekMeta(): {
+  weekLabel: string;
+  dayDates: string[];
+} {
+  const now = new Date();
+  const dow = now.getDay();
+  const diffToMon = dow === 0 ? 6 : dow - 1;
+  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - diffToMon);
+  const saturday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 5);
+
+  const fmt = (d: Date) => `${d.getMonth() + 1}/${d.getDate()}/${d.getFullYear()}`;
+  const dayDates = Array.from({ length: 6 }, (_, i) => {
+    const dt = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+    return fmt(dt);
+  });
+
+  const jan1 = new Date(monday.getFullYear(), 0, 1);
+  const daysSinceJan1 = Math.floor((monday.getTime() - jan1.getTime()) / 86400000);
+  const weekNum = Math.ceil((daysSinceJan1 + jan1.getDay() + 1) / 7);
+
+  return {
+    weekLabel: `SEMANA ${weekNum} (${fmt(monday)} - ${fmt(saturday)})`,
+    dayDates,
+  };
+}
 
 function enrichDayBlocksWithMasterCatalogF(
   dayBlocks: Record<string, CuadreFLineBlock>,
@@ -191,6 +218,31 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     return () => window.removeEventListener('boombah_avatars_updated', onAvatarsUpdated);
   }, []);
 
+  // Escuchar navegación directa desde KPIs (ej. "CUADRE F • LUNES • CELDA 2 (Fila #5)")
+  useEffect(() => {
+    const handleNavigateDetail = (e: Event) => {
+      const customEv = e as CustomEvent<{ module?: string; sectionText?: string }>;
+      if (customEv.detail?.module !== 'CUADRE_F') return;
+      const raw = String(customEv.detail.sectionText || '').toUpperCase();
+
+      const foundDay = DIAS_SEMANA.find((d) => raw.includes(d));
+      if (foundDay) setSelectedDay(foundDay);
+
+      const foundLine = [...LINEAS_CUADRE_F]
+        .sort((a, b) => b.length - a.length)
+        .find((l) => raw.includes(l));
+      if (foundLine) setSelectedLine(foundLine);
+
+      setActiveView('DIAS_LINEAS');
+      if (foundDay || foundLine) {
+        setModuleSubMode('CAPTURA');
+        setIsModoDigitacionOpen(true);
+      }
+    };
+    window.addEventListener('boombah_navigate_cuadre_detail', handleNavigateDetail);
+    return () => window.removeEventListener('boombah_navigate_cuadre_detail', handleNavigateDetail);
+  }, []);
+
   // PO seleccionado desde los avisos semanales para edición rápida en paralelo
   const [parallelEditingPo, setParallelEditingPo] = useState<string | null>(null);
 
@@ -215,7 +267,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           (p) =>
             p &&
             String(p.module || '').toUpperCase() === 'CUADRE_F' &&
-            now - p.updatedAt <= 35000 &&
+            now - p.updatedAt <= PROD_PRESENCE_RETENTION_MS &&
             now - (p.lastInteractionAt || p.updatedAt) <= PROD_INACTIVITY_THRESHOLD_MS
         );
       }
@@ -341,9 +393,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     publishProductionPresence(authenticatedUser, 'CUADRE_F', selectedDay, sectionLabel);
 
     const pulseIv = setInterval(() => {
-      if (document.hidden) return;
       publishProductionPresence(authenticatedUser, 'CUADRE_F', selectedDay, sectionLabel);
-    }, 6000);
+    }, 8000);
 
     return () => clearInterval(pulseIv);
   }, [authenticatedUser, activeView, isModoDigitacionOpen, selectedDay, selectedLine]);
@@ -361,11 +412,11 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             if (
               p &&
               String(p.module || '').toUpperCase() === 'CUADRE_F' &&
-              now - p.updatedAt <= 35000 &&
+              now - p.updatedAt <= PROD_PRESENCE_RETENTION_MS &&
               now - (p.lastInteractionAt || p.updatedAt) <= PROD_INACTIVITY_THRESHOLD_MS
             ) {
               const u = normalizeProdUser(p.user);
-              mapByUser.set(u, { ...p, user: u });
+              if (u !== 'OPERADOR') mapByUser.set(u, { ...p, user: u });
             }
           });
         }
@@ -389,11 +440,13 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                 if (
                   parsed &&
                   String(parsed.module || '').toUpperCase() === 'CUADRE_F' &&
-                  now - updatedMs <= 35000 &&
+                  now - updatedMs <= PROD_PRESENCE_RETENTION_MS &&
                   now - (parsed.lastInteractionAt || updatedMs) <= PROD_INACTIVITY_THRESHOLD_MS
                 ) {
                   const u = normalizeProdUser(parsed.user);
-                  mapByUser.set(u, { ...parsed, user: u, updatedAt: updatedMs });
+                  if (u !== 'OPERADOR') {
+                    mapByUser.set(u, { ...parsed, user: u, updatedAt: updatedMs });
+                  }
                 }
               } catch {}
             }
@@ -420,7 +473,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     } catch {}
 
     const iv = setInterval(() => {
-      if (!document.hidden) syncOnlyCuadreFUsers();
+      syncOnlyCuadreFUsers();
     }, 6000);
 
     return () => {
@@ -1820,13 +1873,15 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       ? 'CELDA 1 / CELDA 2'
       : (vals[1]?.[0] || supervisorSheet.sheetName || selectedLine).trim();
     const subtitle = (vals[3]?.[0] || 'REPORTE POR SEMANA DE PRODUCCIÓN').trim();
-    const semana = (vals[4]?.[0] || '').trim();
+
+    const activeWeekMeta = selectedFileId === '' ? getActiveProductionWeekMeta() : null;
+    const semana = activeWeekMeta ? activeWeekMeta.weekLabel : (vals[4]?.[0] || '').trim();
 
     const dayColStarts = [2, 4, 6, 8, 10, 12];
     const dayLabels = ['LUNES', 'MARTES', 'MIÉRCOLES', 'JUEVES', 'VIERNES', 'SÁBADO'];
     const dayHeaders = dayColStarts.map((colIdx, idx) => ({
       day: (vals[5]?.[colIdx] || dayLabels[idx]).trim(),
-      date: (vals[6]?.[colIdx] || '').trim(),
+      date: activeWeekMeta ? activeWeekMeta.dayDates[idx] : (vals[6]?.[colIdx] || '').trim(),
     }));
 
     const liveReportedByContract = new Map<string, number>();
@@ -1884,6 +1939,13 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
               effOrden,
               roundCleanF((liveReportedByContract.get(effOrden) || 0) + effRep)
             );
+            const basePo = effOrden.replace(/[A-Z]+$/, '');
+            if (basePo && basePo !== effOrden) {
+              liveReportedByContract.set(
+                basePo,
+                roundCleanF((liveReportedByContract.get(basePo) || 0) + effRep)
+              );
+            }
           }
         }
         return {
@@ -2170,7 +2232,23 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     const c1OrdersList: ParsedSupervisorOrderRowF[] = [];
     const c2OrdersList: ParsedSupervisorOrderRowF[] = [];
     const singleOrdersList: ParsedSupervisorOrderRowF[] = [];
-    const hasWeekLoaded = Object.keys(weekData).length > 0;
+    const hasFullWeekLoaded = DIAS_SEMANA.every((d) => Boolean(weekData[d]));
+
+    const lookupLiveReported = (contractRaw: string, poRaw = '') => {
+      const cUpper = contractRaw.trim().toUpperCase();
+      const pUpper = poRaw.trim().toUpperCase();
+      if (cUpper && liveReportedByContract.has(cUpper)) {
+        return liveReportedByContract.get(cUpper)!;
+      }
+      if (pUpper && liveReportedByContract.has(pUpper)) {
+        return liveReportedByContract.get(pUpper)!;
+      }
+      const baseFromContract = cUpper.replace(/[A-Z]+$/, '');
+      if (baseFromContract && liveReportedByContract.has(baseFromContract)) {
+        return liveReportedByContract.get(baseFromContract)!;
+      }
+      return undefined;
+    };
 
     if (isDualC1C2) {
       for (let r = 19; r < vals.length; r++) {
@@ -2182,8 +2260,15 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         const c1PcSheet = (row[4] || '').trim();
 
         if (c1Cont && c1Cont.toUpperCase() !== 'CONTRATO.') {
-          const liveRep = liveReportedByContract.get(c1Cont.toUpperCase()) || 0;
-          const repStr = hasWeekLoaded ? String(liveRep) : c1RepSheet || '0';
+          const liveRep = lookupLiveReported(c1Cont);
+          const sheetRepNum = parseFloat(c1RepSheet.replace(/,/g, '')) || 0;
+          const resolvedRep =
+            liveRep !== undefined
+              ? liveRep
+              : hasFullWeekLoaded
+              ? 0
+              : sheetRepNum;
+          const repStr = String(resolvedRep);
           const pcNum = parseFloat(c1PcSheet.replace(/,/g, ''));
           const isZero = c1PcSheet !== '' && !Number.isNaN(pcNum) && pcNum === 0;
           c1OrdersList.push({
@@ -2209,8 +2294,15 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         const c2PcSheet = (row[10] || '').trim();
 
         if (c2Cont && c2Cont.toUpperCase() !== 'CONTRATO.') {
-          const liveRep = liveReportedByContract.get(c2Cont.toUpperCase()) || 0;
-          const repStr = hasWeekLoaded ? String(liveRep) : c2RepSheet || '0';
+          const liveRep = lookupLiveReported(c2Cont);
+          const sheetRepNum = parseFloat(c2RepSheet.replace(/,/g, '')) || 0;
+          const resolvedRep =
+            liveRep !== undefined
+              ? liveRep
+              : hasFullWeekLoaded
+              ? 0
+              : sheetRepNum;
+          const repStr = String(resolvedRep);
           const pcNum = parseFloat(c2PcSheet.replace(/,/g, ''));
           const isZero = c2PcSheet !== '' && !Number.isNaN(pcNum) && pcNum === 0;
           c2OrdersList.push({
@@ -2245,15 +2337,22 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         if (!shippingPo && !contrato && !shippingStyle) continue;
         if (contrato.toUpperCase() === 'CONTRATO.') continue;
 
-        const contractUpper = contrato.toUpperCase();
         const qtyNum = parseFloat(shippingQty.replace(/,/g, '')) || 0;
         const edNum = parseFloat(ed.replace(/,/g, '')) || 0;
-        const liveRepNum = liveReportedByContract.get(contractUpper) || 0;
-        const effectiveRepStr = hasWeekLoaded ? String(liveRepNum) : reportadoSheet || '0';
+        const sheetRepNum = parseFloat(reportadoSheet.replace(/,/g, '')) || 0;
+        const liveRepMatch = lookupLiveReported(contrato, shippingPo);
+
+        const effectiveRepNum =
+          liveRepMatch !== undefined
+            ? liveRepMatch
+            : hasFullWeekLoaded
+            ? 0
+            : sheetRepNum;
+        const effectiveRepStr = String(effectiveRepNum);
 
         let effectivePcNum = parseFloat(pcRawSheet.replace(/,/g, ''));
-        if (hasWeekLoaded && qtyNum > 0) {
-          effectivePcNum = Math.max(0, roundCleanF(qtyNum - liveRepNum - edNum));
+        if ((liveRepMatch !== undefined || hasFullWeekLoaded) && qtyNum > 0) {
+          effectivePcNum = Math.max(0, roundCleanF(qtyNum - effectiveRepNum - edNum));
         }
         const effectivePcStr = Number.isNaN(effectivePcNum)
           ? pcRawSheet
@@ -2296,6 +2395,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   }, [
     supervisorSheet,
     selectedLine,
+    selectedFileId,
     weekData,
     draftCells,
     faltaAlmacenByLine,
