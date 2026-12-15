@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   FileSpreadsheet,
   RefreshCw,
@@ -9,13 +9,17 @@ import {
   EyeOff,
   Eye,
   CheckSquare,
+  Upload,
 } from 'lucide-react';
 import {
+  MASTER_DB_APPS_SCRIPT_URL,
+  MASTER_DB_LOCAL_CACHE_KEY,
   LineaCuadreF,
   ParsedSupervisorViewF,
   ParsedSupervisorOrderRowF,
   ScreenshotItem,
 } from './cuadreFTypes';
+import { MasterDbCsvDropdown, MasterDbCsvModal } from '../MasterDbCsvModal';
 
 interface CuadreFSupervisorPanelProps {
   parsedSupervisor: ParsedSupervisorViewF | null;
@@ -78,7 +82,14 @@ export const CuadreFSupervisorPanel: React.FC<CuadreFSupervisorPanelProps> = ({
   onRefreshSupervisor,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [isCsvModalOpen, setIsCsvModalOpen] = useState<boolean>(false);
+  const [csvTargetSheet, setCsvTargetSheet] = useState<string>('PO_NS FullDye & Apparel');
   const hiddenCountTotal = totalOrdersCount - visibleOrdersCount;
+
+  const openCsvForSheet = (sheetName: string) => {
+    setCsvTargetSheet(sheetName);
+    setIsCsvModalOpen(true);
+  };
 
   const renderDualMiniTable = (blockTitle: string, list: ParsedSupervisorOrderRowF[]) => (
     <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#0d1017]">
@@ -175,6 +186,22 @@ export const CuadreFSupervisorPanel: React.FC<CuadreFSupervisorPanelProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <MasterDbCsvDropdown
+            appsScriptUrl={MASTER_DB_APPS_SCRIPT_URL}
+            defaultPrioritySheet="PO_NS FullDye & Apparel"
+            onSelectSheet={openCsvForSheet}
+          />
+
+          <button
+            type="button"
+            onClick={() => openCsvForSheet('PO_NS FullDye & Apparel')}
+            title="Subir CSV directo a PO_NS FullDye & Apparel y refrescar"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-black border border-emerald-400/40 text-xs font-black transition-all cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>Subir PO_NS</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setHideZeroPcRows((prev) => !prev)}
@@ -636,6 +663,26 @@ export const CuadreFSupervisorPanel: React.FC<CuadreFSupervisorPanelProps> = ({
           </div>
         )}
       </div>
+
+      {/* Modal Directo de Carga CSV desde Hoja del Supervisor */}
+      <MasterDbCsvModal
+        isOpen={isCsvModalOpen}
+        initialSheet={csvTargetSheet}
+        appsScriptUrl={MASTER_DB_APPS_SCRIPT_URL}
+        onClose={() => setIsCsvModalOpen(false)}
+        onUploadSuccess={(uploadedSheet, message) => {
+          try {
+            localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY);
+          } catch {}
+          window.dispatchEvent(
+            new CustomEvent('boombah_master_db_updated', {
+              detail: { uploadedSheet, message },
+            })
+          );
+          onRefreshSupervisor();
+        }}
+        onUploadError={() => {}}
+      />
     </div>
   );
 };
