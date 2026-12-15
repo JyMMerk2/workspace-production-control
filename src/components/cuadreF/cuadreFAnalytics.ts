@@ -210,17 +210,15 @@ export function computeParsedSupervisorF(params: {
     const metaC1 = roundCleanF(parseFloat(String(r9[14] || '1705').replace(/,/g, '')) || 0);
     const metaC2 = roundCleanF(parseFloat(String(r13[14] || '780').replace(/,/g, '')) || 0);
 
+    // REP. N/S (colIdx + 1) lee directamente la captura diaria por módulo desde la hoja CAPTURA
     const c1Pairs = dayColStarts.map((colIdx, idx) => {
       const live = c1Days[idx];
+      const sheetNs = parseFloat(String(r9[colIdx + 1] || '0').replace(/,/g, '')) || 0;
       return {
         sup: roundCleanF(
           live.hasData ? live.sup : parseFloat(String(r9[colIdx] || '0').replace(/,/g, '')) || 0
         ),
-        ns: roundCleanF(
-          live.hasData
-            ? live.ns
-            : parseFloat(String(r9[colIdx + 1] || '0').replace(/,/g, '')) || 0
-        ),
+        ns: roundCleanF(sheetNs),
       };
     });
     const c1TotSup = roundCleanF(c1Pairs.reduce((a, b) => a + b.sup, 0));
@@ -250,19 +248,17 @@ export function computeParsedSupervisorF(params: {
     });
     const fbRevTotSup = roundCleanF(fbRevPairs.reduce((a, b) => a + b.sup, 0));
 
+    // REP. N/S (colIdx + 1) lee directamente la captura diaria por módulo desde la hoja CAPTURA
     const c2Pairs = dayColStarts.map((colIdx, idx) => {
       const live = c2Days[idx];
+      const sheetNs = parseFloat(String(r13[colIdx + 1] || '0').replace(/,/g, '')) || 0;
       return {
         sup: roundCleanF(
           live.hasData
             ? live.sup
             : parseFloat(String(r13[colIdx] || '0').replace(/,/g, '')) || 0
         ),
-        ns: roundCleanF(
-          live.hasData
-            ? live.ns
-            : parseFloat(String(r13[colIdx + 1] || '0').replace(/,/g, '')) || 0
-        ),
+        ns: roundCleanF(sheetNs),
       };
     });
     const c2TotSup = roundCleanF(c2Pairs.reduce((a, b) => a + b.sup, 0));
@@ -417,19 +413,17 @@ export function computeParsedSupervisorF(params: {
     const modNum = (supRow[1] || selectedLine).trim();
     const metaVal = roundCleanF(parseFloat(String(supRow[14] || '0').replace(/,/g, '')) || 0);
 
+    // REP. N/S (colIdx + 1) lee directamente la captura diaria por módulo desde la hoja CAPTURA
     const pairs = dayColStarts.map((colIdx, idx) => {
       const live = lineDays[idx];
+      const sheetNs = parseFloat(String(supRow[colIdx + 1] || '0').replace(/,/g, '')) || 0;
       return {
         sup: roundCleanF(
           live.hasData
             ? live.sup
             : parseFloat(String(supRow[colIdx] || '0').replace(/,/g, '')) || 0
         ),
-        ns: roundCleanF(
-          live.hasData
-            ? live.ns
-            : parseFloat(String(supRow[colIdx + 1] || '0').replace(/,/g, '')) || 0
-        ),
+        ns: roundCleanF(sheetNs),
       };
     });
     const totSup = roundCleanF(pairs.reduce((a, b) => a + b.sup, 0));
