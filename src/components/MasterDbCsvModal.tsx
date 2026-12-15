@@ -7,6 +7,8 @@ import {
   X,
   AlertTriangle,
 } from 'lucide-react';
+import { CUADRE_F_APPS_SCRIPT_URL } from './cuadreF/cuadreFTypes';
+import { CUADRE_M_APPS_SCRIPT_URL } from './cuadreM/cuadreMTypes';
 
 export interface MasterSheetMeta {
   name: string;
@@ -34,6 +36,30 @@ function isPoNsOrCapturaSheet(sheetName: string): boolean {
     upper === 'PO_NS FULLDYE & APPAREL' ||
     upper === 'PO_NS MOCHILAS' ||
     upper === 'CAPTURA'
+  );
+}
+
+async function syncMasterTablesToOperationalBooks(uploadedSheet: string): Promise<void> {
+  const upper = (uploadedSheet || '').trim().toUpperCase();
+  const targets: string[] = [];
+
+  if (upper === 'PO_NS FULLDYE & APPAREL') {
+    targets.push(CUADRE_F_APPS_SCRIPT_URL);
+  } else if (upper === 'PO_NS MOCHILAS') {
+    targets.push(CUADRE_M_APPS_SCRIPT_URL);
+  } else if (upper === 'CAPTURA') {
+    targets.push(CUADRE_F_APPS_SCRIPT_URL, CUADRE_M_APPS_SCRIPT_URL);
+  }
+
+  if (targets.length === 0) return;
+
+  await Promise.allSettled(
+    targets.map((url) =>
+      fetch(`${url}?action=SYNC_MASTER_TABLES`, {
+        method: 'GET',
+        cache: 'no-store',
+      })
+    )
   );
 }
 
@@ -424,6 +450,11 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
       }
 
       const uploadedSheet = targetSheet;
+      if (isPoNsOrCapturaSheet(uploadedSheet)) {
+        setProgressText('Sincronizando hojas operativas (Cuadre F y M)...');
+        await syncMasterTablesToOperationalBooks(uploadedSheet);
+      }
+
       setParsedRecords([]);
       setFileName('');
       setPreviewLines([]);
