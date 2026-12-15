@@ -15,6 +15,9 @@ import {
   LayoutGrid,
   Eye,
   FileSpreadsheet,
+  Trash2,
+  Clock,
+  UserCheck,
 } from 'lucide-react';
 import {
   MASTER_DB_APPS_SCRIPT_URL,
@@ -26,16 +29,26 @@ import {
   MasterDbCsvModal,
   MasterSheetMeta,
 } from './MasterDbCsvModal';
+import { supabase } from '../data/supabaseClient';
 import {
   logProductionActivity,
   publishProductionPresence,
   normalizeProdUser,
+  getProdUserFullName,
 } from '../utils/productionActivityTracker';
 
 const MASTER_DB_SHEET_URL =
   'https://docs.google.com/spreadsheets/d/1UQGhFP-ihxictCz0A1Z941nKM-g3p2_kfu0nU11WGZA/edit';
 
+const MASTER_DB_AUDIT_DOC_ID = 'boombah_master_db_sheet_audit_v1';
+const MASTER_DB_AUDIT_LOCAL_KEY = 'boombah_master_db_sheet_audit_cache_v1';
 const PAGE_SIZE = 150;
+
+interface SheetAuditInfo {
+  updatedBy: string;
+  updatedAt: string;
+  actionLabel: string;
+}
 
 const SHEET_DESCRIPTIONS: Record<string, { badge: string; desc: string; priority?: boolean }> = {
   'PO_NS FullDye & Apparel': {
@@ -76,6 +89,21 @@ const SHEET_DESCRIPTIONS: Record<string, { badge: string; desc: string; priority
   },
 };
 
+function getSheetMetaConfig(rawName: string) {
+  const clean = rawName.trim();
+  if (SHEET_DESCRIPTIONS[clean]) return SHEET_DESCRIPTIONS[clean];
+  const upper = clean.toUpperCase();
+  const foundKey = Object.keys(SHEET_DESCRIPTIONS).find(
+    (k) => k.trim().toUpperCase() === upper
+  );
+  return foundKey
+    ? SHEET_DESCRIPTIONS[foundKey]
+    : {
+        badge: 'PESTAÑA',
+        desc: 'Datos almacenados en el libro maestro de producción.',
+      };
+}
+
 interface MasterDbViewProps {
   authenticatedUser?: string | null;
 }
@@ -96,6 +124,24 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
   const [isCsvModalOpen, setIsCsvModalOpen] = useState<boolean>(false);
   const [csvTargetSheet, setCsvTargetSheet] = useState<string>('PO_NS FullDye & Apparel');
 
+  // Estados de limpieza de pestaña y borrado de cerrados (CE)
+  const [armedClearSheet, setArmedClearSheet] = useState<string | null>(null);
+  const [clearingSheet, setClearingSheet] = useState<string | null>(null);
+  const [armedDeleteCe, setArmedDeleteCe] = useState<boolean>(false);
+  const [deletingCe, setDeletingCe] = useState<boolean>(false);
+
+  // Registro de última actualización (quién y cuándo) por pestaña
+  const [sheetAuditMap, setSheetAuditMap] = useState<Record<string, SheetAuditInfo>>(() => {
+    try {
+      const raw = localStorage.getItem(MASTER_DB_AUDIT_LOCAL_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {}
+    return {};
+  });
+
   const [notification, setNotification] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -113,15 +159,101 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
     return raw ? normalizeProdUser(raw) : '';
   }, [authenticatedUser]);
 
+  const currentUserFullName = useMemo(
+    () => (currentUserNorm ? getProdUserFullName(currentUserNorm) : 'SISTEMA'),
+    [currentUserNorm]
+  );
+
+  useEffect(() => {
+    if (!armedClearSheet) return;
+    const t = setTimeout(() => setArmedClearSheet(null), 5000);
+    return () => clearTimeout(t);
+  }, [armedClearSheet]);
+
+  useEffect(() => {
+    if (!armedDeleteCe) return;
+    const t = setTimeout(() => setArmedDeleteCe(false), 5000);
+    return () => clearTimeout(t);
+  }, [armedDeleteCe]);
+
+  // Cargar historial de quién actualizó cada pestaña desde Supabase
+  const loadSheetAuditMetadata = useCallback(async () => {
+    try {
+      if (!supabase) return;
+      const { data } = await supabase
+        .from('boombah_announcements')
+        .select('message')
+        .eq('id', MASTER_DB_AUDIT_DOC_ID)
+        .maybeSingle();
+
+      if (data?.message) {
+        const parsed = JSON.parse(data.message) as Record<string, SheetAuditInfo>;
+        if (parsed && typeof parsed === 'object') {
+          setSheetAuditMap(parsed);
+          try {
+            localStorage.setItem(MASTER_DB_AUDIT_LOCAL_KEY, JSON.stringify(parsed));
+          } catch {}
+        }
+      }
+    } catch {}
+  }, []);
+
+  const recordSheetAudit = useCallback(
+    async (sheetName: string, actionLabel: string) => {
+      const normKey = sheetName.trim().toUpperCase();
+      const nowStr = new Date().toLocaleString('es-DO', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+
+      const entry: SheetAuditInfo = {
+        updatedBy: currentUserFullName,
+        updatedAt: nowStr,
+        actionLabel,
+      };
+
+      setSheetAuditMap((prev) => {
+        const next = { ...prev, [normKey]: entry };
+        try {
+          localStorage.setItem(MASTER_DB_AUDIT_LOCAL_KEY, JSON.stringify(next));
+        } catch {}
+
+        if (supabase) {
+          supabase
+            .from('boombah_announcements')
+            .upsert({
+              id: MASTER_DB_AUDIT_DOC_ID,
+              message: JSON.stringify(next),
+              active: true,
+              priority: 'AVISO',
+              updated_by: currentUserNorm || 'JMERCADO',
+              updated_at: new Date().toISOString(),
+            })
+            .then(() => {});
+        }
+        return next;
+      });
+    },
+    [currentUserFullName, currentUserNorm]
+  );
+
+  useEffect(() => {
+    loadSheetAuditMetadata();
+  }, [loadSheetAuditMetadata]);
+
   // Reportar presencia en vivo indicando si está en Resumen o en una pestaña específica
   useEffect(() => {
     if (!currentUserNorm || currentUserNorm === 'OPERADOR') return;
     const label =
       viewMode === 'SUMMARY'
         ? 'Base de Datos Maestra • Resumen'
-        : `Base de Datos Maestra • ${activeSheet}`;
+        : `Base de Datos Maestra • ${activeSheet.trim()}`;
     publishProductionPresence(currentUserNorm, 'MASTER_DB', 'EN_LINEA', label);
     const iv = setInterval(() => {
+      if (document.hidden) return;
       publishProductionPresence(currentUserNorm, 'MASTER_DB', 'EN_LINEA', label);
     }, 15000);
     return () => clearInterval(iv);
@@ -136,14 +268,14 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
         if (data && data.success && Array.isArray(data.sheets)) {
           setSheetsList(data.sheets);
           setLastSync(new Date().toLocaleTimeString());
-          const target = preferredSheet;
-          if (target) {
+          if (preferredSheet) {
             setActiveSheet((prev) => {
-              const desired = target || prev;
+              const desired = preferredSheet || prev;
               const exact = data.sheets.find((s: MasterSheetMeta) => s.name === desired);
               if (exact) return exact.name;
               const ci = data.sheets.find(
-                (s: MasterSheetMeta) => s.name.trim().toUpperCase() === desired.trim().toUpperCase()
+                (s: MasterSheetMeta) =>
+                  s.name.trim().toUpperCase() === desired.trim().toUpperCase()
               );
               return ci ? ci.name : data.sheets[0]?.name || desired;
             });
@@ -220,7 +352,6 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
     return () => clearTimeout(timer);
   }, [viewMode, activeSheet, searchTerm, fetchSheetRows]);
 
-  // Refrescar automáticamente si se subió un CSV desde el botón discreto del Header
   useEffect(() => {
     const handleGlobalMasterDbUpdated = (e: Event) => {
       const customEvent = e as CustomEvent<{ uploadedSheet?: string; message?: string }>;
@@ -228,6 +359,7 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
       if (customEvent.detail?.message) {
         setNotification({ type: 'success', text: customEvent.detail.message });
       }
+      recordSheetAudit(uploadedSheet, 'CSV cargado');
       fetchSheetsList(uploadedSheet);
       if (viewMode === 'TABLE') {
         setRows([]);
@@ -241,7 +373,7 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
     return () => {
       window.removeEventListener('boombah_master_db_updated', handleGlobalMasterDbUpdated);
     };
-  }, [viewMode, activeSheet, searchTerm, fetchSheetsList, fetchSheetRows]);
+  }, [viewMode, activeSheet, searchTerm, fetchSheetsList, fetchSheetRows, recordSheetAudit]);
 
   const handleSelectSheetTab = (sheetName: string) => {
     setRows([]);
@@ -250,6 +382,106 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
     setSearchTerm('');
     setActiveSheet(sheetName);
     setViewMode('TABLE');
+  };
+
+  const handleClearSheetContent = async (sheetName: string) => {
+    if (armedClearSheet !== sheetName) {
+      setArmedClearSheet(sheetName);
+      return;
+    }
+
+    setArmedClearSheet(null);
+    setClearingSheet(sheetName);
+    setNotification(null);
+    try {
+      const params = new URLSearchParams({
+        action: 'CLEAR_SHEET_DATA',
+        sheetName,
+      });
+      const res = await fetch(`${MASTER_DB_APPS_SCRIPT_URL}?${params.toString()}`);
+      const data = await res.json();
+      if (data && data.success) {
+        setNotification({
+          type: 'success',
+          text: data.message || `Contenido de '${sheetName.trim()}' vaciado correctamente.`,
+        });
+        try {
+          localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY);
+          localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY_M);
+        } catch {}
+        recordSheetAudit(sheetName, 'Contenido vaciado');
+        logProductionActivity({
+          user: currentUserNorm || authenticatedUser,
+          module: 'MASTER_DB',
+          action: 'BORRADO',
+          details: `Contenido vaciado en pestaña ${sheetName.trim()}`,
+        });
+        await fetchSheetsList();
+        if (viewMode === 'TABLE' && activeSheet.trim().toUpperCase() === sheetName.trim().toUpperCase()) {
+          fetchSheetRows(sheetName, '');
+        }
+      } else {
+        setNotification({
+          type: 'error',
+          text: data?.error || `No se pudo vaciar la pestaña ${sheetName}.`,
+        });
+      }
+    } catch (err: any) {
+      setNotification({
+        type: 'error',
+        text: 'Error al vaciar pestaña: ' + (err.message || String(err)),
+      });
+    } finally {
+      setClearingSheet(null);
+    }
+  };
+
+  const handleDeleteClosedContracts = async () => {
+    if (!armedDeleteCe) {
+      setArmedDeleteCe(true);
+      return;
+    }
+
+    setArmedDeleteCe(false);
+    setDeletingCe(true);
+    setNotification(null);
+    try {
+      const res = await fetch(`${MASTER_DB_APPS_SCRIPT_URL}?action=DELETE_CLOSED_CONTRACTS`);
+      const data = await res.json();
+      if (data && data.success) {
+        setNotification({
+          type: 'success',
+          text: data.message || 'Contratos cerrados (CE) eliminados.',
+        });
+        try {
+          localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY);
+          localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY_M);
+        } catch {}
+        recordSheetAudit('DATABASE DE CONTRATOS', `Cerrados (CE) borrados (${data.deletedCount || 0})`);
+        logProductionActivity({
+          user: currentUserNorm || authenticatedUser,
+          module: 'MASTER_DB',
+          action: 'LIMPIEZA_CE',
+          details: `Contratos cerrados (CE) eliminados (${data.deletedCount || 0})`,
+        });
+        await fetchSheetsList();
+        if (viewMode === 'TABLE' && activeSheet.trim().toUpperCase() === 'DATABASE DE CONTRATOS') {
+          fetchSheetRows(activeSheet, searchTerm);
+        }
+      } else {
+        setNotification({
+          type: 'error',
+          text: data?.error || 'Error al borrar contratos cerrados (CE).',
+        });
+      }
+    } catch (err: any) {
+      setNotification({
+        type: 'error',
+        text: 'Error al borrar cerrados: ' + (err.message || String(err)),
+      });
+    } finally {
+      setDeletingCe(false);
+    }
   };
 
   const visibleSheets = useMemo(
@@ -331,6 +563,26 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
               onSelectSheet={openCsvModalFor}
             />
 
+            <button
+              type="button"
+              disabled={deletingCe}
+              onClick={handleDeleteClosedContracts}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl font-black text-xs border transition-all cursor-pointer disabled:opacity-40 ${
+                armedDeleteCe
+                  ? 'bg-rose-600 text-white border-rose-300 animate-pulse'
+                  : 'bg-rose-500/15 hover:bg-rose-500 text-rose-300 hover:text-white border-rose-500/40'
+              }`}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>
+                {deletingCe
+                  ? 'Borrando CE...'
+                  : armedDeleteCe
+                  ? '¿Confirmar Borrar Cerrados (CE)?'
+                  : 'Borrar Cerrados (CE)'}
+              </span>
+            </button>
+
             {viewMode === 'TABLE' && (
               <button
                 type="button"
@@ -338,7 +590,7 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-400 text-cyan-300 hover:text-black border border-cyan-400/40 font-black text-xs transition-all cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>Subir CSV a {activeSheet}</span>
+                <span>Subir CSV a {activeSheet.trim()}</span>
               </button>
             )}
 
@@ -346,6 +598,7 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
               type="button"
               onClick={() => {
                 fetchSheetsList();
+                loadSheetAuditMetadata();
                 if (viewMode === 'TABLE') {
                   fetchSheetRows(activeSheet, searchTerm);
                 }
@@ -392,7 +645,7 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
                     : 'bg-[#0d1017] text-gray-300 hover:text-white border border-white/10'
                 }`}
               >
-                <span>{sh.name}</span>
+                <span>{sh.name.trim()}</span>
                 {sh.rowCount > 0 && (
                   <span
                     className={`px-1.5 py-0.2 rounded font-mono text-[10px] ${
@@ -430,10 +683,9 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
         </div>
       )}
 
-      {/* VISTA 1: RESUMEN EJECUTIVO INICIAL (SIN CARGAR TABLAS PESADAS AL INICIO) */}
+      {/* VISTA 1: RESUMEN EJECUTIVO INICIAL */}
       {viewMode === 'SUMMARY' && (
         <div className="space-y-4">
-          {/* KPIs principales de las 4 tablas críticas */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-[#12161f] border border-pink-500/30 rounded-2xl p-4">
               <div className="text-[10px] font-black uppercase text-pink-300">
@@ -476,7 +728,6 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
             </div>
           </div>
 
-          {/* Tarjetas por Pestaña del Libro Maestro */}
           <div className="bg-[#12161f] border border-white/10 rounded-2xl p-4 space-y-3 shadow-lg">
             <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
               <div className="flex items-center gap-2">
@@ -486,7 +737,7 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
                 </h3>
               </div>
               <span className="text-[11px] text-gray-400">
-                Selecciona una tarjeta para abrir sus registros o actualizar su CSV
+                Consulta registros, sube CSV o vacía el contenido de cada pestaña
               </span>
             </div>
 
@@ -498,11 +749,13 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
                 {visibleSheets.map((sh) => {
-                  const meta = SHEET_DESCRIPTIONS[sh.name] || {
-                    badge: 'PESTAÑA',
-                    desc: 'Datos almacenados en el libro maestro de producción.',
-                  };
+                  const cleanName = sh.name.trim();
+                  const meta = getSheetMetaConfig(sh.name);
                   const recordCount = Math.max(0, (Number(sh.rowCount) || 0) - 1);
+                  const audit = sheetAuditMap[cleanName.toUpperCase()];
+                  const isContracts = cleanName.toUpperCase() === 'DATABASE DE CONTRATOS';
+                  const isClearArmed = armedClearSheet === sh.name;
+                  const isClearingThis = clearingSheet === sh.name;
 
                   return (
                     <div
@@ -523,31 +776,98 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
                           </span>
                         </div>
 
-                        <h4 className="text-sm font-black text-white truncate" title={sh.name}>
-                          {sh.name}
+                        <h4 className="text-sm font-black text-white truncate" title={cleanName}>
+                          {cleanName}
                         </h4>
 
                         <p className="text-[11px] text-gray-400 leading-relaxed">{meta.desc}</p>
+
+                        {/* Indicador de quién y cuándo actualizó esta pestaña */}
+                        <div className="pt-1.5 mt-1 border-t border-white/5 text-[10px] space-y-0.5">
+                          {audit ? (
+                            <>
+                              <div className="flex items-center gap-1 text-cyan-300 font-bold truncate">
+                                <UserCheck className="w-3 h-3 shrink-0" />
+                                <span className="truncate">{audit.updatedBy}</span>
+                              </div>
+                              <div className="flex items-center gap-1 text-gray-400 font-mono">
+                                <Clock className="w-3 h-3 shrink-0" />
+                                <span>
+                                  {audit.updatedAt} ({audit.actionLabel})
+                                </span>
+                              </div>
+                            </>
+                          ) : (
+                            <div className="text-gray-500 italic">
+                              Sin cambios registrados en esta sesión
+                            </div>
+                          )}
+                        </div>
                       </div>
 
-                      <div className="flex items-center gap-2 pt-2 border-t border-white/10">
-                        <button
-                          type="button"
-                          onClick={() => handleSelectSheetTab(sh.name)}
-                          className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/15 text-white font-bold text-[11px] border border-white/10 transition-colors cursor-pointer"
-                        >
-                          <Eye className="w-3.5 h-3.5 text-emerald-400" />
-                          <span>Ver Datos</span>
-                        </button>
+                      <div className="space-y-1.5 pt-2 border-t border-white/10">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleSelectSheetTab(sh.name)}
+                            className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl bg-white/5 hover:bg-white/15 text-white font-bold text-[11px] border border-white/10 transition-colors cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-emerald-400" />
+                            <span>Ver</span>
+                          </button>
 
-                        <button
-                          type="button"
-                          onClick={() => openCsvModalFor(sh.name)}
-                          className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 text-emerald-300 hover:text-black font-black text-[11px] border border-emerald-400/40 transition-colors cursor-pointer"
-                        >
-                          <Upload className="w-3.5 h-3.5" />
-                          <span>CSV</span>
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => openCsvModalFor(sh.name)}
+                            className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 text-emerald-300 hover:text-black font-black text-[11px] border border-emerald-400/40 transition-colors cursor-pointer"
+                          >
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>CSV</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isClearingThis}
+                            onClick={() => handleClearSheetContent(sh.name)}
+                            title="Vaciar filas de esta pestaña conservando los encabezados"
+                            className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl font-black text-[11px] border transition-colors cursor-pointer disabled:opacity-40 ${
+                              isClearArmed
+                                ? 'bg-rose-600 text-white border-rose-300 animate-pulse'
+                                : 'bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border-rose-500/40'
+                            }`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>
+                              {isClearingThis
+                                ? '...'
+                                : isClearArmed
+                                ? '¿Vaciar?'
+                                : 'Vaciar'}
+                            </span>
+                          </button>
+                        </div>
+
+                        {isContracts && (
+                          <button
+                            type="button"
+                            disabled={deletingCe}
+                            onClick={handleDeleteClosedContracts}
+                            className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl font-black text-[11px] border transition-colors cursor-pointer disabled:opacity-40 ${
+                              armedDeleteCe
+                                ? 'bg-amber-500 text-black border-amber-200 animate-pulse'
+                                : 'bg-amber-500/15 hover:bg-amber-500 text-amber-300 hover:text-black border-amber-400/40'
+                            }`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>
+                              {deletingCe
+                                ? 'Borrando cerrados...'
+                                : armedDeleteCe
+                                ? '¿Confirmar Borrar Cerrados (CE)?'
+                                : 'Borrar Cerrados (CE)'}
+                            </span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -558,7 +878,7 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
         </div>
       )}
 
-      {/* VISTA 2: TABLA DE REGISTROS (SOLO CUANDO SE ABRE UNA PESTAÑA ESPECÍFICA) */}
+      {/* VISTA 2: TABLA DE REGISTROS */}
       {viewMode === 'TABLE' && (
         <div className="bg-[#12161f] border border-white/10 rounded-2xl p-4 space-y-3 shadow-lg">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -573,7 +893,7 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
               </button>
               <Table2 className="w-4 h-4 text-emerald-400 ml-1" />
               <span>
-                <strong className="text-emerald-300">{activeSheet}</strong> • Mostrando{' '}
+                <strong className="text-emerald-300">{activeSheet.trim()}</strong> • Mostrando{' '}
                 <strong className="text-white">{paginatedRows.length}</strong> de{' '}
                 <strong className="text-emerald-300">{dataRows.length.toLocaleString()}</strong>{' '}
                 registros filtrados (Total en hoja:{' '}
@@ -589,7 +909,7 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
                 <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
-                  placeholder={`Buscar PO, estilo o cliente en ${activeSheet}...`}
+                  placeholder={`Buscar PO, estilo o cliente en ${activeSheet.trim()}...`}
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                   className="pl-8 pr-7 py-1.5 rounded-xl bg-[#0d1017] border border-white/10 focus:border-emerald-400 text-xs text-white placeholder-gray-500 outline-none w-72"
@@ -635,7 +955,7 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
             {loadingData ? (
               <div className="py-20 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
                 <RefreshCw className="w-4 h-4 animate-spin text-emerald-400" />
-                <span>Cargando registros de {activeSheet}...</span>
+                <span>Cargando registros de {activeSheet.trim()}...</span>
               </div>
             ) : headerRow.length > 0 ? (
               <table className="w-full text-left text-xs border-collapse font-mono">
@@ -661,7 +981,7 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
                         colSpan={headerRow.length + 1}
                         className="py-16 text-center text-xs text-gray-500"
                       >
-                        No se encontraron registros en {activeSheet}.
+                        No se encontraron registros en {activeSheet.trim()}.
                       </td>
                     </tr>
                   ) : (
@@ -685,7 +1005,7 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
               </table>
             ) : (
               <div className="py-16 text-center text-xs text-gray-500">
-                La pestaña {activeSheet} está vacía.
+                La pestaña {activeSheet.trim()} está vacía.
               </div>
             )}
           </div>
@@ -704,6 +1024,7 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
             localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY);
             localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY_M);
           } catch {}
+          recordSheetAudit(uploadedSheet, 'CSV cargado');
           window.dispatchEvent(
             new CustomEvent('boombah_master_db_updated', {
               detail: { uploadedSheet, message },
@@ -713,7 +1034,7 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
             user: currentUserNorm || authenticatedUser,
             module: 'MASTER_DB',
             action: 'CSV_UPLOAD',
-            details: `CSV cargado en ${uploadedSheet}`,
+            details: `CSV cargado en ${uploadedSheet.trim()}`,
           });
           fetchSheetsList(uploadedSheet);
           if (viewMode === 'TABLE') {
