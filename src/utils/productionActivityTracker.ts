@@ -19,7 +19,12 @@ export const SHARED_DRIVE_GALLERY_FOLDER_ID = '1n5Kd0h5jAyoEsNRnoGp8GwENa_Bgi9K4
 // Igual que en KPIs de Inventario: tras 10 minutos sin interacción real pasa de EN VIVO a EN PAUSA
 export const PROD_INACTIVITY_THRESHOLD_MS = 10 * 60 * 1000;
 
+// Mantener visible la sesión en el tablero hasta 25 min sin ping (muestra EN PAUSA en vez de desaparecer a los 35s)
+export const PROD_PRESENCE_RETENTION_MS = 25 * 60 * 1000;
+
 const TAB_ID_SESSION_KEY = 'boombah_prod_tab_id_v1';
+const DEVICE_ID_LOCAL_KEY = 'boombah_prod_device_id_v1';
+const DEVICE_LABEL_LOCAL_KEY = 'boombah_prod_device_label_v1';
 const LAST_INTERACTION_KEY = 'boombah_prod_last_interaction_v1';
 const GITHUB_SYNC_CACHE_KEY = 'boombah_prod_github_sync_ts_v1';
 const AVATARS_SYNC_CACHE_KEY = 'boombah_avatars_last_sync_v1';
@@ -50,6 +55,8 @@ export const USER_EMAIL_MAP: Record<string, string> = {
 
 export interface ExtendedProductionPresence extends ProductionUserPresence {
   tabId?: string;
+  deviceId?: string;
+  deviceLabel?: string;
   isFocused?: boolean;
   lastInteractionAt?: number;
   email?: string;
@@ -67,6 +74,36 @@ export function getCurrentProdTabId(): string {
     return tid;
   } catch {
     return 'tab_default';
+  }
+}
+
+export function getCurrentProdDeviceInfo(): { deviceId: string; deviceLabel: string } {
+  try {
+    let deviceId = localStorage.getItem(DEVICE_ID_LOCAL_KEY);
+    if (!deviceId) {
+      deviceId = `dev_${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+      localStorage.setItem(DEVICE_ID_LOCAL_KEY, deviceId);
+    }
+
+    let deviceLabel = localStorage.getItem(DEVICE_LABEL_LOCAL_KEY);
+    if (!deviceLabel) {
+      const tag = deviceId.replace('dev_', '');
+      const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+      const isMobile = /Android|iPhone|iPad|Mobile/i.test(ua);
+      const isTouchLaptop =
+        !isMobile &&
+        typeof navigator !== 'undefined' &&
+        (navigator.maxTouchPoints || 0) > 0 &&
+        typeof window !== 'undefined' &&
+        window.screen.width <= 1600;
+      const baseType = isMobile ? 'Móvil' : isTouchLaptop ? 'Laptop' : 'PC';
+      deviceLabel = `${baseType} #${tag}`;
+      localStorage.setItem(DEVICE_LABEL_LOCAL_KEY, deviceLabel);
+    }
+
+    return { deviceId, deviceLabel };
+  } catch {
+    return { deviceId: 'dev_default', deviceLabel: 'Equipo' };
   }
 }
 
@@ -91,6 +128,23 @@ if (typeof window !== 'undefined') {
   ['pointerdown', 'keydown', 'input', 'focus'].forEach((evt) => {
     window.addEventListener(evt, markTabInteraction, { passive: true });
   });
+}
+
+function resolveAuthenticatedUserFallback(raw?: string | null): string | null {
+  const direct = String(raw || '').trim();
+  if (direct && direct.toUpperCase() !== 'OPERADOR') {
+    return direct;
+  }
+  try {
+    const fromStorage =
+      sessionStorage.getItem('authenticated_user') ||
+      localStorage.getItem('authenticated_user') ||
+      '';
+    if (fromStorage.trim() && fromStorage.trim().toUpperCase() !== 'OPERADOR') {
+      return fromStorage.trim();
+    }
+  } catch {}
+  return null;
 }
 
 export function normalizeProdUser(raw?: string | null): string {
@@ -263,9 +317,14 @@ export async function publishProductionPresence(
   rowNumberOrMeta?: number | { email?: string; picture?: string; phone?: string },
   field?: string
 ): Promise<void> {
-  if (!rawUser) return;
-  const user = normalizeProdUser(rawUser);
+  const effectiveRawUser = resolveAuthenticatedUserFallback(rawUser);
+  if (!effectiveRawUser) return;
+
+  const user = normalizeProdUser(effectiveRawUser);
+  if (user === 'OPERADOR') return;
+
   const tabId = getCurrentProdTabId();
+  const { deviceId, deviceLabel } = getCurrentProdDeviceInfo();
   const isFocused = typeof document !== 'undefined' ? document.hasFocus() && !document.hidden : true;
   if (isFocused) markTabInteraction();
 
@@ -331,6 +390,8 @@ export async function publishProductionPresence(
   const payload: ExtendedProductionPresence = {
     user,
     tabId,
+    deviceId,
+    deviceLabel,
     module: module as any,
     day,
     line,
@@ -350,7 +411,7 @@ export async function publishProductionPresence(
     map[presenceKey] = payload;
     const now = Date.now();
     Object.keys(map).forEach((k) => {
-      if (!map[k] || now - (map[k].updatedAt || 0) > 45000) {
+      if (!map[k] || now - (map[k].updatedAt || 0) > PROD_PRESENCE_RETENTION_MS) {
         delete map[k];
       }
     });
@@ -391,7 +452,8 @@ export async function logProductionActivity(params: {
   customTimestamp?: number;
 }): Promise<void> {
   markTabInteraction();
-  const user = normalizeProdUser(params.user);
+  const effectiveRawUser = resolveAuthenticatedUserFallback(params.user);
+  const user = normalizeProdUser(effectiveRawUser || 'JMERCADO');
   const ts = params.customTimestamp || Date.now();
   const now = new Date(ts);
   const dateStr = now.toLocaleString('es-DO', {
