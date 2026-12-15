@@ -28,6 +28,15 @@ const FIXED_MASTER_SHEET_NAMES: string[] = [
 const SHEETS_CACHE_KEY = 'boombah_master_sheets_counts_v1';
 const ROWS_PER_BATCH = 4500;
 
+function isPoNsOrCapturaSheet(sheetName: string): boolean {
+  const upper = (sheetName || '').trim().toUpperCase();
+  return (
+    upper === 'PO_NS FULLDYE & APPAREL' ||
+    upper === 'PO_NS MOCHILAS' ||
+    upper === 'CAPTURA'
+  );
+}
+
 function buildOrderedSheetsList(
   prioritySheet?: string,
   fetchedSheets?: MasterSheetMeta[]
@@ -267,6 +276,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     if (initialSheet) setTargetSheet(initialSheet);
+    setUploadMode('REPLACE');
     setSheetsList(buildOrderedSheetsList(initialSheet));
     setFileName('');
     setParsedRecords([]);
@@ -335,6 +345,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     encoded: string,
     isGzip: boolean,
     batchMode: 'REPLACE' | 'APPEND',
+    clearExisting: boolean,
     label: string,
     rowsDoneSoFar: number
   ): Promise<number> => {
@@ -345,7 +356,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
       setProgressText(
         retry === 1
-          ? `${label} • Escribiendo en ${targetSheet}${
+          ? `${label} • ${clearExisting ? 'Limpiando y escribiendo' : 'Escribiendo'} en ${targetSheet}${
               rowsDoneSoFar > 0 ? ` (${rowsDoneSoFar.toLocaleString()} filas listas)` : ''
             }...`
           : `${label} • Reintento ${retry}/3...`
@@ -360,6 +371,8 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
           uploadId,
           sheetName: targetSheet,
           mode: batchMode,
+          clearExisting,
+          preserveHeaderRow: targetSheet.toUpperCase() === 'CAPTURA',
           gzip: isGzip,
           data: encoded,
         }),
@@ -393,6 +406,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
       for (let bIdx = 0; bIdx < rowBatches.length; bIdx++) {
         const batchMode = bIdx === 0 ? uploadMode : 'APPEND';
+        const clearExisting = bIdx === 0 && batchMode === 'REPLACE';
         const batchLabel =
           rowBatches.length > 1 ? `Lote ${bIdx + 1}/${rowBatches.length}` : 'Lote 1/1';
         setProgressText(`${batchLabel} • Comprimiendo...`);
@@ -402,6 +416,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
           encoded,
           isGzip,
           batchMode,
+          clearExisting,
           batchLabel,
           totalRowsWritten
         );
@@ -430,6 +445,9 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   if (!isOpen) return null;
 
   const isCaptura = targetSheet.toUpperCase() === 'CAPTURA';
+  const isPoNsSheet =
+    targetSheet.toUpperCase() === 'PO_NS FULLDYE & APPAREL' ||
+    targetSheet.toUpperCase() === 'PO_NS MOCHILAS';
   const isContractsTarget = targetSheet.toUpperCase() === 'DATABASE DE CONTRATOS';
   const headerUpper = (parsedRecords[0] || '').toUpperCase();
   const looksLikePoNsFile =
@@ -459,11 +477,17 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
         <div className="space-y-3 text-xs">
           <div>
             <label className="block text-[11px] font-bold text-gray-400 mb-1">
-1. Pestaña destino de la Base de Datos Maestra
+              1. Pestaña destino de la Base de Datos Maestra
             </label>
             <select
               value={targetSheet}
-              onChange={(e) => setTargetSheet(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setTargetSheet(next);
+                if (isPoNsOrCapturaSheet(next)) {
+                  setUploadMode('REPLACE');
+                }
+              }}
               className="w-full px-3 py-2 rounded-xl bg-[#0d1017] border border-white/15 text-white font-bold outline-none focus:border-emerald-400"
             >
               {sheetsList.map((sh) => (
@@ -476,10 +500,10 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
           <div>
             <label className="block text-[11px] font-bold text-gray-400 mb-1">
-2. Modo de actualización{' '}
+              2. Modo de actualización{' '}
               {isCaptura
-                ? '(en CAPTURA preserva Fila 1 y fórmula J1)'
-                : '(reemplaza toda la pestaña desde Fila 1)'}
+                ? '(en CAPTURA limpia filas 2+ y preserva Fila 1 y fórmula J1)'
+                : '(limpia lo anterior y reemplaza toda la pestaña desde Fila 1)'}
             </label>
             <div className="grid grid-cols-2 gap-2">
               <button
@@ -507,9 +531,20 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
             </div>
           </div>
 
+          {isPoNsSheet && uploadMode === 'APPEND' && (
+            <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-400/50 text-amber-200 text-[11px] flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+              <span>
+                En <strong>{targetSheet}</strong> se recomienda{' '}
+                <strong>Reemplazar Hoja Completa</strong> para borrar las órdenes viejas de la
+                semana pasada y evitar sumas duplicadas.
+              </span>
+            </div>
+          )}
+
           <div>
             <label className="block text-[11px] font-bold text-gray-400 mb-1">
-3. Seleccionar archivo CSV
+              3. Seleccionar archivo CSV
             </label>
             <input
               ref={inputRef}
