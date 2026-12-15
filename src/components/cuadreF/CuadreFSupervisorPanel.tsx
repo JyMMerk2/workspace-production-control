@@ -51,6 +51,7 @@ interface CuadreFSupervisorPanelProps {
 export const CuadreFSupervisorPanel: React.FC<CuadreFSupervisorPanelProps> = ({
   parsedSupervisor,
   supervisorTabName,
+  selectedLine,
   isReadOnlyBackup,
   loadingSupervisor,
   hideZeroPcRows,
@@ -243,7 +244,7 @@ export const CuadreFSupervisorPanel: React.FC<CuadreFSupervisorPanelProps> = ({
           <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#0d1017]">
             <div className="bg-blue-700/80 text-white text-center font-black uppercase text-xs py-1.5 tracking-wider border-b border-white/15">
               {parsedSupervisor.subtitle} • {parsedSupervisor.title}
-              {parsedSupervisor.semana ? ` (Semana ${parsedSupervisor.semana})` : ''}
+              {parsedSupervisor.semana ? ` (${parsedSupervisor.semana})` : ''}
             </div>
 
             <table className="w-full text-center text-[11px] font-mono border-collapse">
@@ -336,7 +337,7 @@ export const CuadreFSupervisorPanel: React.FC<CuadreFSupervisorPanelProps> = ({
                     : '';
 
                   return (
-                    <tr key={sr.id} className={rowCls}>
+                    <tr key={`${selectedLine}_${sr.id}`} className={rowCls}>
                       <td className="px-2.5 py-1.5 border-r border-white/10 font-black">
                         {sr.supervisorName}
                       </td>
@@ -388,6 +389,7 @@ export const CuadreFSupervisorPanel: React.FC<CuadreFSupervisorPanelProps> = ({
                       >
                         {sr.lineKey ? (
                           <input
+                            key={lineAlmacenKey}
                             type="number"
                             disabled={isReadOnlyBackup}
                             value={lineAlmacenVal}
