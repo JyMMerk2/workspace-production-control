@@ -17,7 +17,7 @@ import {
   FileSpreadsheet,
   Trash2,
   Clock,
-  UserCheck,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   MASTER_DB_APPS_SCRIPT_URL,
@@ -35,7 +35,9 @@ import {
   publishProductionPresence,
   normalizeProdUser,
   getProdUserFullName,
+  getStoredUserProfile,
 } from '../utils/productionActivityTracker';
+import { renderAvatarContent, openCollaboratorProfile } from './Header';
 
 const MASTER_DB_SHEET_URL =
   'https://docs.google.com/spreadsheets/d/1UQGhFP-ihxictCz0A1Z941nKM-g3p2_kfu0nU11WGZA/edit';
@@ -45,6 +47,7 @@ const MASTER_DB_AUDIT_LOCAL_KEY = 'boombah_master_db_sheet_audit_cache_v1';
 const PAGE_SIZE = 150;
 
 interface SheetAuditInfo {
+  userId?: string;
   updatedBy: string;
   updatedAt: string;
   actionLabel: string;
@@ -120,15 +123,23 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [page, setPage] = useState<number>(1);
   const [lastSync, setLastSync] = useState<string>('');
+  const [avatarVersion, setAvatarVersion] = useState<number>(0);
 
   const [isCsvModalOpen, setIsCsvModalOpen] = useState<boolean>(false);
   const [csvTargetSheet, setCsvTargetSheet] = useState<string>('PO_NS FullDye & Apparel');
 
-  // Estados de limpieza de pestaña y borrado de cerrados (CE)
-  const [armedClearSheet, setArmedClearSheet] = useState<string | null>(null);
-  const [clearingSheet, setClearingSheet] = useState<string | null>(null);
-  const [armedDeleteCe, setArmedDeleteCe] = useState<boolean>(false);
-  const [deletingCe, setDeletingCe] = useState<boolean>(false);
+  // Modal 1: Confirmación de borrado (vaciar pestaña o borrar cerrados CE)
+  const [confirmDeleteModal, setConfirmDeleteModal] = useState<{
+    kind: 'CLEAR_SHEET' | 'DELETE_CE';
+    sheetName: string;
+  } | null>(null);
+  const [executingDelete, setExecutingDelete] = useState<boolean>(false);
+
+  // Modal 2: Pregunta encadenada después de borrar ("¿Deseas cargar una actualización?")
+  const [postDeleteUploadPrompt, setPostDeleteUploadPrompt] = useState<{
+    sheetName: string;
+    summaryMessage: string;
+  } | null>(null);
 
   // Registro de última actualización (quién y cuándo) por pestaña
   const [sheetAuditMap, setSheetAuditMap] = useState<Record<string, SheetAuditInfo>>(() => {
@@ -150,6 +161,12 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
   const activeFetchAbortRef = useRef<AbortController | null>(null);
   const fetchRequestSeqRef = useRef<number>(0);
 
+  useEffect(() => {
+    const onAvatarsUpdated = () => setAvatarVersion((v) => v + 1);
+    window.addEventListener('boombah_avatars_updated', onAvatarsUpdated);
+    return () => window.removeEventListener('boombah_avatars_updated', onAvatarsUpdated);
+  }, []);
+
   const currentUserNorm = useMemo(() => {
     const raw =
       authenticatedUser ||
@@ -163,18 +180,6 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
     () => (currentUserNorm ? getProdUserFullName(currentUserNorm) : 'SISTEMA'),
     [currentUserNorm]
   );
-
-  useEffect(() => {
-    if (!armedClearSheet) return;
-    const t = setTimeout(() => setArmedClearSheet(null), 5000);
-    return () => clearTimeout(t);
-  }, [armedClearSheet]);
-
-  useEffect(() => {
-    if (!armedDeleteCe) return;
-    const t = setTimeout(() => setArmedDeleteCe(false), 5000);
-    return () => clearTimeout(t);
-  }, [armedDeleteCe]);
 
   // Cargar historial de quién actualizó cada pestaña desde Supabase
   const loadSheetAuditMetadata = useCallback(async () => {
@@ -210,6 +215,7 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
       });
 
       const entry: SheetAuditInfo = {
+        userId: currentUserNorm || 'JMERCADO',
         updatedBy: currentUserFullName,
         updatedAt: nowStr,
         actionLabel,
@@ -384,103 +390,101 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
     setViewMode('TABLE');
   };
 
-  const handleClearSheetContent = async (sheetName: string) => {
-    if (armedClearSheet !== sheetName) {
-      setArmedClearSheet(sheetName);
-      return;
-    }
+  // Ejecutar acción confirmada desde Modal 1 y abrir Modal 2 preguntando si desea subir CSV
+  const handleConfirmDeleteExecution = async () => {
+    if (!confirmDeleteModal || executingDelete) return;
+    const { kind, sheetName } = confirmDeleteModal;
 
-    setArmedClearSheet(null);
-    setClearingSheet(sheetName);
+    setExecutingDelete(true);
     setNotification(null);
     try {
-      const params = new URLSearchParams({
-        action: 'CLEAR_SHEET_DATA',
-        sheetName,
-      });
-      const res = await fetch(`${MASTER_DB_APPS_SCRIPT_URL}?${params.toString()}`);
-      const data = await res.json();
-      if (data && data.success) {
-        setNotification({
-          type: 'success',
-          text: data.message || `Contenido de '${sheetName.trim()}' vaciado correctamente.`,
+      if (kind === 'CLEAR_SHEET') {
+        const params = new URLSearchParams({
+          action: 'CLEAR_SHEET_DATA',
+          sheetName,
         });
-        try {
-          localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY);
-          localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY_M);
-        } catch {}
-        recordSheetAudit(sheetName, 'Contenido vaciado');
-        logProductionActivity({
-          user: currentUserNorm || authenticatedUser,
-          module: 'MASTER_DB',
-          action: 'BORRADO',
-          details: `Contenido vaciado en pestaña ${sheetName.trim()}`,
-        });
-        await fetchSheetsList();
-        if (viewMode === 'TABLE' && activeSheet.trim().toUpperCase() === sheetName.trim().toUpperCase()) {
-          fetchSheetRows(sheetName, '');
+        const res = await fetch(`${MASTER_DB_APPS_SCRIPT_URL}?${params.toString()}`);
+        const data = await res.json();
+        if (data && data.success) {
+          const msg =
+            data.message || `Contenido de '${sheetName.trim()}' vaciado correctamente.`;
+          try {
+            localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY);
+            localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY_M);
+          } catch {}
+          recordSheetAudit(sheetName, 'Contenido vaciado');
+          logProductionActivity({
+            user: currentUserNorm || authenticatedUser,
+            module: 'MASTER_DB',
+            action: 'BORRADO',
+            details: `Contenido vaciado en pestaña ${sheetName.trim()}`,
+          });
+          await fetchSheetsList();
+          if (
+            viewMode === 'TABLE' &&
+            activeSheet.trim().toUpperCase() === sheetName.trim().toUpperCase()
+          ) {
+            fetchSheetRows(sheetName, '');
+          }
+          setConfirmDeleteModal(null);
+          setPostDeleteUploadPrompt({
+            sheetName,
+            summaryMessage: msg,
+          });
+        } else {
+          setConfirmDeleteModal(null);
+          setNotification({
+            type: 'error',
+            text: data?.error || `No se pudo vaciar la pestaña ${sheetName}.`,
+          });
         }
       } else {
-        setNotification({
-          type: 'error',
-          text: data?.error || `No se pudo vaciar la pestaña ${sheetName}.`,
-        });
-      }
-    } catch (err: any) {
-      setNotification({
-        type: 'error',
-        text: 'Error al vaciar pestaña: ' + (err.message || String(err)),
-      });
-    } finally {
-      setClearingSheet(null);
-    }
-  };
-
-  const handleDeleteClosedContracts = async () => {
-    if (!armedDeleteCe) {
-      setArmedDeleteCe(true);
-      return;
-    }
-
-    setArmedDeleteCe(false);
-    setDeletingCe(true);
-    setNotification(null);
-    try {
-      const res = await fetch(`${MASTER_DB_APPS_SCRIPT_URL}?action=DELETE_CLOSED_CONTRACTS`);
-      const data = await res.json();
-      if (data && data.success) {
-        setNotification({
-          type: 'success',
-          text: data.message || 'Contratos cerrados (CE) eliminados.',
-        });
-        try {
-          localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY);
-          localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY_M);
-        } catch {}
-        recordSheetAudit('DATABASE DE CONTRATOS', `Cerrados (CE) borrados (${data.deletedCount || 0})`);
-        logProductionActivity({
-          user: currentUserNorm || authenticatedUser,
-          module: 'MASTER_DB',
-          action: 'LIMPIEZA_CE',
-          details: `Contratos cerrados (CE) eliminados (${data.deletedCount || 0})`,
-        });
-        await fetchSheetsList();
-        if (viewMode === 'TABLE' && activeSheet.trim().toUpperCase() === 'DATABASE DE CONTRATOS') {
-          fetchSheetRows(activeSheet, searchTerm);
+        const res = await fetch(`${MASTER_DB_APPS_SCRIPT_URL}?action=DELETE_CLOSED_CONTRACTS`);
+        const data = await res.json();
+        if (data && data.success) {
+          const msg = data.message || 'Contratos cerrados (CE) eliminados.';
+          try {
+            localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY);
+            localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY_M);
+          } catch {}
+          recordSheetAudit(
+            'DATABASE DE CONTRATOS',
+            `Cerrados (CE) borrados (${data.deletedCount || 0})`
+          );
+          logProductionActivity({
+            user: currentUserNorm || authenticatedUser,
+            module: 'MASTER_DB',
+            action: 'LIMPIEZA_CE',
+            details: `Contratos cerrados (CE) eliminados (${data.deletedCount || 0})`,
+          });
+          await fetchSheetsList();
+          if (
+            viewMode === 'TABLE' &&
+            activeSheet.trim().toUpperCase() === 'DATABASE DE CONTRATOS'
+          ) {
+            fetchSheetRows(activeSheet, searchTerm);
+          }
+          setConfirmDeleteModal(null);
+          setPostDeleteUploadPrompt({
+            sheetName: 'DATABASE DE CONTRATOS',
+            summaryMessage: msg,
+          });
+        } else {
+          setConfirmDeleteModal(null);
+          setNotification({
+            type: 'error',
+            text: data?.error || 'Error al borrar contratos cerrados (CE).',
+          });
         }
-      } else {
-        setNotification({
-          type: 'error',
-          text: data?.error || 'Error al borrar contratos cerrados (CE).',
-        });
       }
     } catch (err: any) {
+      setConfirmDeleteModal(null);
       setNotification({
         type: 'error',
-        text: 'Error al borrar cerrados: ' + (err.message || String(err)),
+        text: 'Error al ejecutar limpieza: ' + (err.message || String(err)),
       });
     } finally {
-      setDeletingCe(false);
+      setExecutingDelete(false);
     }
   };
 
@@ -518,6 +522,8 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
     setCsvTargetSheet(sheetName);
     setIsCsvModalOpen(true);
   };
+
+  void avatarVersion;
 
   return (
     <div className="space-y-4 pb-12">
@@ -565,22 +571,16 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
 
             <button
               type="button"
-              disabled={deletingCe}
-              onClick={handleDeleteClosedContracts}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl font-black text-xs border transition-all cursor-pointer disabled:opacity-40 ${
-                armedDeleteCe
-                  ? 'bg-rose-600 text-white border-rose-300 animate-pulse'
-                  : 'bg-rose-500/15 hover:bg-rose-500 text-rose-300 hover:text-white border-rose-500/40'
-              }`}
+              onClick={() =>
+                setConfirmDeleteModal({
+                  kind: 'DELETE_CE',
+                  sheetName: 'DATABASE DE CONTRATOS',
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500 text-rose-300 hover:text-white border border-rose-500/40 font-black text-xs transition-all cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>
-                {deletingCe
-                  ? 'Borrando CE...'
-                  : armedDeleteCe
-                  ? '¿Confirmar Borrar Cerrados (CE)?'
-                  : 'Borrar Cerrados (CE)'}
-              </span>
+              <span>Borrar Cerrados (CE)</span>
             </button>
 
             {viewMode === 'TABLE' && (
@@ -754,8 +754,16 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
                   const recordCount = Math.max(0, (Number(sh.rowCount) || 0) - 1);
                   const audit = sheetAuditMap[cleanName.toUpperCase()];
                   const isContracts = cleanName.toUpperCase() === 'DATABASE DE CONTRATOS';
-                  const isClearArmed = armedClearSheet === sh.name;
-                  const isClearingThis = clearingSheet === sh.name;
+
+                  const auditUserNorm = audit
+                    ? normalizeProdUser(audit.userId || audit.updatedBy)
+                    : '';
+                  const auditFullName = audit
+                    ? getProdUserFullName(auditUserNorm) || audit.updatedBy
+                    : '';
+                  const auditProfile = auditUserNorm
+                    ? getStoredUserProfile(auditUserNorm)
+                    : null;
 
                   return (
                     <div
@@ -782,15 +790,33 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
 
                         <p className="text-[11px] text-gray-400 leading-relaxed">{meta.desc}</p>
 
-                        {/* Indicador de quién y cuándo actualizó esta pestaña */}
-                        <div className="pt-1.5 mt-1 border-t border-white/5 text-[10px] space-y-0.5">
+                        {/* Indicador con avatar de quién y cuándo actualizó esta pestaña */}
+                        <div className="pt-2 mt-1 border-t border-white/5 text-[10px] space-y-1">
                           {audit ? (
                             <>
-                              <div className="flex items-center gap-1 text-cyan-300 font-bold truncate">
-                                <UserCheck className="w-3 h-3 shrink-0" />
-                                <span className="truncate">{audit.updatedBy}</span>
-                              </div>
-                              <div className="flex items-center gap-1 text-gray-400 font-mono">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openCollaboratorProfile({
+                                    fullName: auditFullName,
+                                    userId: auditUserNorm,
+                                    picture: auditProfile?.picture,
+                                    email: auditProfile?.email,
+                                    phone: auditProfile?.phone,
+                                    location: `Base de Datos Maestra • ${cleanName}`,
+                                  })
+                                }
+                                title="Haz clic para abrir su ficha completa"
+                                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-400/35 text-cyan-200 font-black transition-colors cursor-pointer max-w-full"
+                              >
+                                {renderAvatarContent(
+                                  auditProfile?.picture,
+                                  auditFullName,
+                                  'w-4 h-4 text-[8px]'
+                                )}
+                                <span className="truncate">{auditFullName}</span>
+                              </button>
+                              <div className="flex items-center gap-1 text-gray-400 font-mono pl-0.5">
                                 <Clock className="w-3 h-3 shrink-0" />
                                 <span>
                                   {audit.updatedAt} ({audit.actionLabel})
@@ -827,45 +853,33 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
 
                           <button
                             type="button"
-                            disabled={isClearingThis}
-                            onClick={() => handleClearSheetContent(sh.name)}
+                            onClick={() =>
+                              setConfirmDeleteModal({
+                                kind: 'CLEAR_SHEET',
+                                sheetName: sh.name,
+                              })
+                            }
                             title="Vaciar filas de esta pestaña conservando los encabezados"
-                            className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl font-black text-[11px] border transition-colors cursor-pointer disabled:opacity-40 ${
-                              isClearArmed
-                                ? 'bg-rose-600 text-white border-rose-300 animate-pulse'
-                                : 'bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border-rose-500/40'
-                            }`}
+                            className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white font-black text-[11px] border border-rose-500/40 transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                            <span>
-                              {isClearingThis
-                                ? '...'
-                                : isClearArmed
-                                ? '¿Vaciar?'
-                                : 'Vaciar'}
-                            </span>
+                            <span>Vaciar</span>
                           </button>
                         </div>
 
                         {isContracts && (
                           <button
                             type="button"
-                            disabled={deletingCe}
-                            onClick={handleDeleteClosedContracts}
-                            className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl font-black text-[11px] border transition-colors cursor-pointer disabled:opacity-40 ${
-                              armedDeleteCe
-                                ? 'bg-amber-500 text-black border-amber-200 animate-pulse'
-                                : 'bg-amber-500/15 hover:bg-amber-500 text-amber-300 hover:text-black border-amber-400/40'
-                            }`}
+                            onClick={() =>
+                              setConfirmDeleteModal({
+                                kind: 'DELETE_CE',
+                                sheetName: sh.name,
+                              })
+                            }
+                            className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500 text-amber-300 hover:text-black font-black text-[11px] border border-amber-400/40 transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                            <span>
-                              {deletingCe
-                                ? 'Borrando cerrados...'
-                                : armedDeleteCe
-                                ? '¿Confirmar Borrar Cerrados (CE)?'
-                                : 'Borrar Cerrados (CE)'}
-                            </span>
+                            <span>Borrar Cerrados (CE)</span>
                           </button>
                         )}
                       </div>
@@ -1008,6 +1022,154 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
                 La pestaña {activeSheet.trim()} está vacía.
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 1: CONFIRMACIÓN DE BORRADO */}
+      {confirmDeleteModal && (
+        <div className="fixed inset-0 z-[10045] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+          <div className="bg-[#12161f] border-2 border-rose-500/60 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <span className="text-xs font-black uppercase text-rose-400 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4" />
+                <span>
+                  {confirmDeleteModal.kind === 'DELETE_CE'
+                    ? 'Confirmar Borrado de Cerrados (CE)'
+                    : `Confirmar Vaciar Pestaña: ${confirmDeleteModal.sheetName.trim()}`}
+                </span>
+              </span>
+              <button
+                type="button"
+                disabled={executingDelete}
+                onClick={() => setConfirmDeleteModal(null)}
+                className="text-gray-400 hover:text-white cursor-pointer disabled:opacity-40"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2 text-xs text-gray-300 leading-relaxed">
+              {confirmDeleteModal.kind === 'DELETE_CE' ? (
+                <p>
+                  Se eliminarán todas las filas cuyo estatus sea{' '}
+                  <strong className="text-amber-300">CE (Cerrado)</strong> dentro de{' '}
+                  <strong className="text-white">DATABASE DE CONTRATOS</strong>. Los contratos
+                  abiertos se conservarán intactos.
+                </p>
+              ) : confirmDeleteModal.sheetName.trim().toUpperCase() === 'CAPTURA' ? (
+                <p>
+                  Se borrarán todas las filas de datos (<strong className="text-white">A2:I</strong>
+                  ) de <strong className="text-emerald-300">CAPTURA</strong>. La{' '}
+                  <strong className="text-amber-300">Fila 1 de encabezados</strong> y la{' '}
+                  <strong className="text-[#00f2fe]">fórmula de totales en J1</strong> se
+                  conservarán intactas.
+                </p>
+              ) : (
+                <p>
+                  Se borrarán todos los registros de la pestaña{' '}
+                  <strong className="text-white">{confirmDeleteModal.sheetName.trim()}</strong>{' '}
+                  conservando la fila de encabezados.
+                </p>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-white/10">
+              <button
+                type="button"
+                disabled={executingDelete}
+                onClick={() => setConfirmDeleteModal(null)}
+                className="px-4 py-2 rounded-xl border border-white/15 text-xs font-bold text-gray-300 hover:text-white cursor-pointer disabled:opacity-40"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={executingDelete}
+                onClick={handleConfirmDeleteExecution}
+                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs cursor-pointer disabled:opacity-50"
+              >
+                {executingDelete ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Borrando...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Sí, Borrar Ahora</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 2: PREGUNTAR SI DESEA CARGAR UNA ACTUALIZACIÓN DESPUÉS DE BORRAR */}
+      {postDeleteUploadPrompt && (
+        <div className="fixed inset-0 z-[10050] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+          <div className="bg-[#12161f] border-2 border-emerald-400/60 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <span className="text-xs font-black uppercase text-emerald-300 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Limpieza Completada</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setNotification({
+                    type: 'success',
+                    text: postDeleteUploadPrompt.summaryMessage,
+                  });
+                  setPostDeleteUploadPrompt(null);
+                }}
+                className="text-gray-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2 text-xs text-gray-300 leading-relaxed">
+              <p className="text-emerald-300 font-bold">
+                ✓ {postDeleteUploadPrompt.summaryMessage}
+              </p>
+              <p>
+                ¿Deseas cargar ahora un archivo CSV actualizado para{' '}
+                <strong className="text-white">
+                  {postDeleteUploadPrompt.sheetName.trim()}
+                </strong>
+                ?
+              </p>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => {
+                  setNotification({
+                    type: 'success',
+                    text: postDeleteUploadPrompt.summaryMessage,
+                  });
+                  setPostDeleteUploadPrompt(null);
+                }}
+                className="px-4 py-2 rounded-xl border border-white/15 text-xs font-bold text-gray-300 hover:text-white cursor-pointer"
+              >
+                No, cerrar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = postDeleteUploadPrompt.sheetName;
+                  setPostDeleteUploadPrompt(null);
+                  openCsvModalFor(target);
+                }}
+                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs cursor-pointer shadow-[0_0_15px_rgba(16,185,129,0.3)]"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Sí, Cargar Actualización (CSV)</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
