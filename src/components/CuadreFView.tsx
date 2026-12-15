@@ -85,6 +85,10 @@ import {
   getStoredUserProfile,
   publishProductionPresence,
   logProductionActivity,
+  subscribeAlignedSyncTick,
+  claimSharedSyncSlot,
+  notifySharedDataUpdated,
+  getCurrentProdTabId,
 } from '../utils/productionActivityTracker';
 import { renderAvatarContent, openCollaboratorProfile } from './Header';
 
@@ -286,105 +290,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     text: string;
   } | null>(null);
 
-  useEffect(() => {
-    if (!authenticatedUser) return;
-    const sectionLabel = isModoDigitacionOpen
-      ? `Modo Digitación • ${selectedLine}`
-      : activeView === 'MODO_CUADRE'
-      ? 'Modo Cuadre'
-      : activeView === 'DIAS_LINEAS'
-      ? `Inicio / Avisos (${selectedDay})`
-      : String(activeView);
-
-    publishProductionPresence(authenticatedUser, 'CUADRE_F', selectedDay, sectionLabel);
-
-    const pulseIv = setInterval(() => {
-      if (document.hidden) return;
-      publishProductionPresence(authenticatedUser, 'CUADRE_F', selectedDay, sectionLabel);
-    }, 15000);
-
-    return () => clearInterval(pulseIv);
-  }, [authenticatedUser, activeView, isModoDigitacionOpen, selectedDay, selectedLine]);
-
-  useEffect(() => {
-    const syncOnlyCuadreFUsers = async () => {
-      if (document.hidden) return;
-      const now = Date.now();
-      const mapByUser = new Map<string, ExtendedProductionPresence>();
-
-      try {
-        const saved = localStorage.getItem(PROD_PRESENCE_LOCAL_CACHE);
-        if (saved) {
-          const parsed = JSON.parse(saved) as Record<string, ExtendedProductionPresence>;
-          Object.values(parsed).forEach((p) => {
-            if (
-              p &&
-              String(p.module || '').toUpperCase() === 'CUADRE_F' &&
-              now - p.updatedAt <= PROD_PRESENCE_RETENTION_MS &&
-              now - (p.lastInteractionAt || p.updatedAt) <= PROD_INACTIVITY_THRESHOLD_MS
-            ) {
-              const u = normalizeProdUser(p.user);
-              if (u !== 'OPERADOR') mapByUser.set(u, { ...p, user: u });
-            }
-          });
-        }
-      } catch {}
-
-      try {
-        if (supabase) {
-          const { data: presRows } = await supabase
-            .from('boombah_announcements')
-            .select('id, message, updated_at')
-            .like('id', `${PROD_PRESENCE_PREFIX}%`)
-            .eq('active', true);
-
-          if (Array.isArray(presRows)) {
-            for (const row of presRows) {
-              try {
-                const parsed = JSON.parse(row.message) as ExtendedProductionPresence;
-                const updatedMs = row.updated_at
-                  ? new Date(row.updated_at).getTime()
-                  : parsed.updatedAt;
-                if (
-                  parsed &&
-                  String(parsed.module || '').toUpperCase() === 'CUADRE_F' &&
-                  now - updatedMs <= PROD_PRESENCE_RETENTION_MS &&
-                  now - (parsed.lastInteractionAt || updatedMs) <= PROD_INACTIVITY_THRESHOLD_MS
-                ) {
-                  const u = normalizeProdUser(parsed.user);
-                  if (u !== 'OPERADOR') {
-                    mapByUser.set(u, { ...parsed, user: u, updatedAt: updatedMs });
-                  }
-                }
-              } catch {}
-            }
-          }
-        }
-      } catch {}
-
-      setCuadreFLiveUsers(
-        Array.from(mapByUser.values()).sort((a, b) =>
-          getProdUserFullName(a.user).localeCompare(getProdUserFullName(b.user))
-        )
-      );
-    };
-
-    syncOnlyCuadreFUsers();
-    let bc: BroadcastChannel | null = null;
-    try {
-      bc = new BroadcastChannel(PROD_BROADCAST_CHANNEL);
-      bc.onmessage = (ev) => {
-        if (ev?.data?.type === 'PRESENCE_PING') syncOnlyCuadreFUsers();
-      };
-    } catch {}
-
-    const iv = setInterval(syncOnlyCuadreFUsers, 15000);
-    return () => {
-      clearInterval(iv);
-      if (bc) bc.close();
-    };
-  }, []);
-
   const persistWeekCache = useCallback(
     (fileId: string, data: Partial<Record<DiaSemana, Record<string, CuadreFLineBlock>>>) => {
       setTimeout(() => {
@@ -393,6 +298,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             `${WEEK_DATA_CACHE_PREFIX_F}${fileId || 'active'}`,
             JSON.stringify(data)
           );
+          notifySharedDataUpdated('CUADRE_F_WEEK', fileId || 'active');
         } catch {}
       }, 0);
     },
@@ -411,9 +317,189 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           `${SUPERVISOR_CACHE_PREFIX_F}${fileId || 'active'}`,
           JSON.stringify(subset)
         );
+        notifySharedDataUpdated('CUADRE_F_SUP', fileId || 'active');
       } catch {}
     }, 0);
   }, []);
+
+  // Presencia alineada al reloj global de 15s (solo una pestaña consulta Supabase en cada corte)
+  useEffect(() => {
+    if (!authenticatedUser) return;
+    const sectionLabel = isModoDigitacionOpen
+      ? `Modo Digitación • ${selectedLine}`
+      : activeView === 'MODO_CUADRE'
+      ? 'Modo Cuadre'
+      : activeView === 'DIAS_LINEAS'
+      ? `Inicio / Avisos (${selectedDay})`
+      : String(activeView);
+
+    publishProductionPresence(authenticatedUser, 'CUADRE_F', selectedDay, sectionLabel);
+
+    return subscribeAlignedSyncTick(15000, () => {
+      if (document.hidden) return;
+      publishProductionPresence(authenticatedUser, 'CUADRE_F', selectedDay, sectionLabel);
+    });
+  }, [authenticatedUser, activeView, isModoDigitacionOpen, selectedDay, selectedLine]);
+
+  useEffect(() => {
+    const readCachedCuadreFUsers = () => {
+      const now = Date.now();
+      const mapByUser = new Map<string, ExtendedProductionPresence>();
+      try {
+        const saved = localStorage.getItem(PROD_PRESENCE_LOCAL_CACHE);
+        if (saved) {
+          const parsed = JSON.parse(saved) as Record<string, ExtendedProductionPresence>;
+          Object.values(parsed).forEach((p) => {
+            if (
+              p &&
+              String(p.module || '').toUpperCase() === 'CUADRE_F' &&
+              now - p.updatedAt <= PROD_PRESENCE_RETENTION_MS &&
+              now - (p.lastInteractionAt || p.updatedAt) <= PROD_INACTIVITY_THRESHOLD_MS
+            ) {
+              const u = normalizeProdUser(p.user);
+              if (u !== 'OPERADOR') mapByUser.set(u, { ...p, user: u });
+            }
+          });
+        }
+      } catch {}
+      setCuadreFLiveUsers(
+        Array.from(mapByUser.values()).sort((a, b) =>
+          getProdUserFullName(a.user).localeCompare(getProdUserFullName(b.user))
+        )
+      );
+    };
+
+    const syncOnlyCuadreFUsers = async (slotTs?: number) => {
+      readCachedCuadreFUsers();
+      if (document.hidden || !supabase) return;
+      if (slotTs !== undefined && !claimSharedSyncSlot('PROD_PRESENCE_READ', slotTs, 12000)) {
+        return;
+      }
+
+      const now = Date.now();
+      const mapByUser = new Map<string, ExtendedProductionPresence>();
+      try {
+        const saved = localStorage.getItem(PROD_PRESENCE_LOCAL_CACHE);
+        if (saved) {
+          const parsed = JSON.parse(saved) as Record<string, ExtendedProductionPresence>;
+          Object.values(parsed).forEach((p) => {
+            if (
+              p &&
+              now - p.updatedAt <= PROD_PRESENCE_RETENTION_MS &&
+              now - (p.lastInteractionAt || p.updatedAt) <= PROD_INACTIVITY_THRESHOLD_MS
+            ) {
+              const u = normalizeProdUser(p.user);
+              if (u !== 'OPERADOR' && String(p.module || '').toUpperCase() === 'CUADRE_F') {
+                mapByUser.set(u, { ...p, user: u });
+              }
+            }
+          });
+        }
+
+        const { data: presRows } = await supabase
+          .from('boombah_announcements')
+          .select('id, message, updated_at')
+          .like('id', `${PROD_PRESENCE_PREFIX}%`)
+          .eq('active', true);
+
+        if (Array.isArray(presRows)) {
+          const fullMap: Record<string, ExtendedProductionPresence> = {};
+          for (const row of presRows) {
+            try {
+              const parsed = JSON.parse(row.message) as ExtendedProductionPresence;
+              const updatedMs = row.updated_at
+                ? new Date(row.updated_at).getTime()
+                : parsed.updatedAt;
+              if (
+                parsed &&
+                now - updatedMs <= PROD_PRESENCE_RETENTION_MS &&
+                now - (parsed.lastInteractionAt || updatedMs) <= PROD_INACTIVITY_THRESHOLD_MS
+              ) {
+                const u = normalizeProdUser(parsed.user);
+                if (u !== 'OPERADOR') {
+                  const key = `${u}__${parsed.tabId || 'default'}`;
+                  fullMap[key] = { ...parsed, user: u, updatedAt: updatedMs };
+                  if (String(parsed.module || '').toUpperCase() === 'CUADRE_F') {
+                    mapByUser.set(u, fullMap[key]);
+                  }
+                }
+              }
+            } catch {}
+          }
+          localStorage.setItem(PROD_PRESENCE_LOCAL_CACHE, JSON.stringify(fullMap));
+          notifySharedDataUpdated('PROD_PRESENCE_READ');
+        }
+      } catch {}
+
+      setCuadreFLiveUsers(
+        Array.from(mapByUser.values()).sort((a, b) =>
+          getProdUserFullName(a.user).localeCompare(getProdUserFullName(b.user))
+        )
+      );
+    };
+
+    syncOnlyCuadreFUsers();
+    let bc: BroadcastChannel | null = null;
+    try {
+      bc = new BroadcastChannel(PROD_BROADCAST_CHANNEL);
+      bc.onmessage = (ev) => {
+        if (ev?.data?.type === 'PRESENCE_PING') {
+          readCachedCuadreFUsers();
+        } else if (
+          ev?.data?.type === 'SHARED_DATA_SYNCED' &&
+          ev?.data?.fromTabId !== getCurrentProdTabId()
+        ) {
+          if (ev.data.channelKey === 'PROD_PRESENCE_READ') {
+            readCachedCuadreFUsers();
+          } else if (
+            ev.data.channelKey === 'CUADRE_F_WEEK' &&
+            ev.data.fileId === (selectedFileId || 'active')
+          ) {
+            try {
+              const raw = localStorage.getItem(
+                `${WEEK_DATA_CACHE_PREFIX_F}${selectedFileId || 'active'}`
+              );
+              if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && typeof parsed === 'object') {
+                  setWeekData(enrichWeekDataWithMasterCatalogF(parsed, masterCatalogRef.current));
+                  setLastSync(new Date().toLocaleTimeString());
+                }
+              }
+            } catch {}
+          } else if (
+            ev.data.channelKey === 'CUADRE_F_SUP' &&
+            ev.data.fileId === (selectedFileId || 'active')
+          ) {
+            try {
+              const raw = localStorage.getItem(
+                `${SUPERVISOR_CACHE_PREFIX_F}${selectedFileId || 'active'}`
+              );
+              if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && typeof parsed === 'object') {
+                  supervisorCacheRef.current = { ...supervisorCacheRef.current, ...parsed };
+                  setSupervisorCacheVersion((v) => v + 1);
+                  const tabName = SUPERVISOR_TAB_BY_LINE_F[selectedLine];
+                  const hit = supervisorCacheRef.current[`${selectedFileId || 'active'}_${tabName}`];
+                  if (hit) setSupervisorSheet(hit);
+                }
+              }
+            } catch {}
+          }
+        }
+      };
+    } catch {}
+
+    const unsubAligned = subscribeAlignedSyncTick(15000, (slotTs) => {
+      syncOnlyCuadreFUsers(slotTs);
+    });
+
+    return () => {
+      unsubAligned();
+      if (bc) bc.close();
+    };
+  }, [selectedFileId, selectedLine]);
 
   const loadMasterCatalog = useCallback(async (forceRefresh = false) => {
     try {
@@ -983,12 +1069,16 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     }
   }, [activeView, selectedLine, selectedFileId, loadSupervisorSheet]);
 
+  // Sincronización programada al reloj global (:00 y :30) con candado maestro entre pestañas
   useEffect(() => {
-    const interval = setInterval(() => {
+    return subscribeAlignedSyncTick(30000, (slotTs) => {
       if (document.hidden || isModoDigitacionOpen) return;
       if (Date.now() - lastLocalEditAtRef.current < 5000) return;
       if (pendingSyncCount > 0 || isRowActionLoading || inFlightRowOpsCountRef.current > 0) return;
       if (Object.keys(draftCells).length > 0) return;
+
+      const lockChannel = `CUADRE_F_WEEK_${selectedFileId || 'active'}`;
+      if (!claimSharedSyncSlot(lockChannel, slotTs, 25000)) return;
 
       if (activeView === 'DIAS_LINEAS') {
         loadWeekData(selectedFileId, true);
@@ -999,9 +1089,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         loadWeekData(selectedFileId, true);
         loadAllSupervisorSheetsForCuadre(selectedFileId, true);
       }
-    }, 30000);
-
-    return () => clearInterval(interval);
+    });
   }, [
     activeView,
     isModoDigitacionOpen,
