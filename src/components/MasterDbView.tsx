@@ -61,19 +61,23 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
   const activeFetchAbortRef = useRef<AbortController | null>(null);
   const fetchRequestSeqRef = useRef<number>(0);
 
-  const currentUserNorm = useMemo(
-    () => normalizeProdUser(authenticatedUser || sessionStorage.getItem('authenticated_user')),
-    [authenticatedUser]
-  );
+  const currentUserNorm = useMemo(() => {
+    const raw =
+      authenticatedUser ||
+      sessionStorage.getItem('authenticated_user') ||
+      localStorage.getItem('authenticated_user') ||
+      '';
+    return raw ? normalizeProdUser(raw) : '';
+  }, [authenticatedUser]);
 
   // Reportar presencia en vivo indicando la pestaña activa de Base de Datos Maestra
   useEffect(() => {
+    if (!currentUserNorm || currentUserNorm === 'OPERADOR') return;
     const label = `Base de Datos Maestra • ${activeSheet}`;
     publishProductionPresence(currentUserNorm, 'MASTER_DB', 'EN_LINEA', label);
     const iv = setInterval(() => {
-      if (document.hidden) return;
       publishProductionPresence(currentUserNorm, 'MASTER_DB', 'EN_LINEA', label);
-    }, 6000);
+    }, 8000);
     return () => clearInterval(iv);
   }, [currentUserNorm, activeSheet]);
 
@@ -474,7 +478,7 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
             })
           );
           logProductionActivity({
-            user: currentUserNorm,
+            user: currentUserNorm || authenticatedUser,
             module: 'MASTER_DB',
             action: 'CSV_UPLOAD',
             details: `CSV cargado en ${uploadedSheet}`,
