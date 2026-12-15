@@ -148,13 +148,14 @@ export function computeParsedSupervisorM(params: {
     return { sup: roundCleanM(supSum), ns: roundCleanM(nsSum), hasData: true };
   });
 
+  // REP. N/S (colIdx + 1) lee directamente la captura diaria por módulo desde la hoja CAPTURA
   const supervisorDayPairs = dayColStarts.map((colIdx, idx) => {
     const sheetSup = parseFloat(String(supRow[colIdx] || '0').replace(/,/g, '')) || 0;
     const sheetNs = parseFloat(String(supRow[colIdx + 1] || '0').replace(/,/g, '')) || 0;
     const live = liveDaySums[idx];
     return {
-      sup: live && live.hasData ? live.sup : sheetSup,
-      ns: live && live.hasData ? live.ns : sheetNs,
+      sup: roundCleanM(live && live.hasData ? live.sup : sheetSup),
+      ns: roundCleanM(sheetNs),
     };
   });
 
@@ -164,8 +165,8 @@ export function computeParsedSupervisorM(params: {
     const sheetNs = parseFloat(String(totRow[colIdx + 1] || '0').replace(/,/g, '')) || 0;
     const live = liveDaySums[idx];
     return {
-      sup: live && live.hasData ? live.sup : sheetSup,
-      ns: live && live.hasData ? live.ns : sheetNs,
+      sup: roundCleanM(live && live.hasData ? live.sup : sheetSup),
+      ns: roundCleanM(sheetNs),
     };
   });
 
