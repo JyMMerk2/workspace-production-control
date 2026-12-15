@@ -330,6 +330,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     } catch {}
     return {};
   })());
+  const supervisorReqSeqRef = useRef<number>(0);
 
   const [supervisorSheet, setSupervisorSheet] = useState<SupervisorSheetDataF | null>(() => {
     const initialTab = SUPERVISOR_TAB_BY_LINE_F['CELDA 1'];
@@ -850,6 +851,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
   const loadSupervisorSheet = useCallback(
     async (line: LineaCuadreF, fileId: string, silent = false) => {
+      const reqId = ++supervisorReqSeqRef.current;
       const tabName = SUPERVISOR_TAB_BY_LINE_F[line];
       const cacheKey = `${fileId || 'active'}_${tabName}`;
       const cached = supervisorCacheRef.current[cacheKey];
@@ -863,6 +865,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
 
       try {
         const res = await callCuadreFGAS({ action: 'GET_SUPERVISOR_SHEET', line, fileId });
+        if (reqId !== supervisorReqSeqRef.current) return;
+
         if (res && res.success) {
           const parsedData: SupervisorSheetDataF = {
             sheetName: res.sheetName || tabName,
@@ -880,31 +884,18 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           setSupervisorCacheVersion((v) => v + 1);
           setSupervisorSheet(parsedData);
 
-          setFaltaAlmacenByLine((prev) => {
-            const next = { ...prev };
-            if (res.faltaAlmacenC1 !== undefined) {
-              const k1 = `${ALMACEN_STORAGE_PREFIX_F}${fileId || 'active'}_CELDA 1`;
-              if (!next[k1]) next[k1] = res.faltaAlmacenC1 ? String(res.faltaAlmacenC1) : '';
-            }
-            if (res.faltaAlmacenC2 !== undefined) {
-              const k2 = `${ALMACEN_STORAGE_PREFIX_F}${fileId || 'active'}_CELDA 2`;
-              if (!next[k2]) next[k2] = res.faltaAlmacenC2 ? String(res.faltaAlmacenC2) : '';
-            }
-            if (res.faltaAlmacen !== undefined) {
-              const k = `${ALMACEN_STORAGE_PREFIX_F}${fileId || 'active'}_${line}`;
-              if (!next[k]) next[k] = res.faltaAlmacen ? String(res.faltaAlmacen) : '';
-            }
-            return next;
-          });
-
           if (!silent && !cached) setHiddenOrderIds({});
         } else if (!silent && !cached) {
           setSupervisorSheet(null);
         }
       } catch {
-        if (!silent && !cached) setSupervisorSheet(null);
+        if (reqId === supervisorReqSeqRef.current && !silent && !cached) {
+          setSupervisorSheet(null);
+        }
       } finally {
-        setLoadingSupervisor(false);
+        if (reqId === supervisorReqSeqRef.current) {
+          setLoadingSupervisor(false);
+        }
       }
     },
     [persistSupervisorCache]
