@@ -9,10 +9,18 @@ import {
   Image as ImageIcon,
   Radio,
   AlertCircle,
+  Upload,
+  Sparkles,
+  Check,
+  UserCheck,
 } from 'lucide-react';
+import { supabase } from '../data/supabaseClient';
 import {
   normalizeProdUser,
+  getProdUserFullName,
   getStoredUserProfile,
+  USER_PROFILES_LOCAL_CACHE,
+  GLOBAL_USER_AVATARS_DOC_ID,
   PROD_PRESENCE_LOCAL_CACHE,
   PROD_INACTIVITY_THRESHOLD_MS,
   SHARED_DRIVE_GALLERY_FOLDER_ID,
@@ -41,6 +49,35 @@ interface DriveGalleryImage {
 
 let cachedDriveGalleryImages: DriveGalleryImage[] | null = null;
 
+function compressLocalAvatarFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onload = () => {
+        const size = 160;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(String(ev.target?.result || ''));
+          return;
+        }
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2;
+        const sy = (img.height - minSide) / 2;
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        resolve(canvas.toDataURL('image/jpeg', 0.85));
+      };
+      img.onerror = reject;
+      img.src = String(ev.target?.result || '');
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
 export const UserProfileZoomModal: React.FC<{
   profile: ZoomedUserProfileData | null;
   onClose: () => void;
@@ -53,11 +90,42 @@ export const UserProfileZoomModal: React.FC<{
   const [galleryError, setGalleryError] = useState<string | null>(null);
   const [selectedGalleryImg, setSelectedGalleryImg] = useState<DriveGalleryImage | null>(null);
 
+  const [currentPicture, setCurrentPicture] = useState<string>('');
+  const [savingAvatar, setSavingAvatar] = useState<boolean>(false);
+  const [avatarSavedFeedback, setAvatarSavedFeedback] = useState<boolean>(false);
+
   const normUserId = profile ? normalizeProdUser(profile.userId) : '';
   const stored = normUserId ? getStoredUserProfile(normUserId) : {};
 
   const resolvedEmail = profile?.email || stored?.email || '';
   const resolvedPhone = profile?.phone || stored?.phone || '';
+
+  // Detectar si quien está viendo la ficha es el dueño de este perfil
+  const isOwnProfile = React.useMemo(() => {
+    if (!normUserId) return false;
+    try {
+      const viewerNorm = normalizeProdUser(
+        sessionStorage.getItem('authenticated_user') || localStorage.getItem('authenticated_user')
+      );
+      return viewerNorm === normUserId;
+    } catch {
+      return false;
+    }
+  }, [normUserId]);
+
+  // Foto original de Google del usuario actual (si inició sesión con Google)
+  const googleOriginalAvatar = React.useMemo(() => {
+    if (!isOwnProfile) return '';
+    try {
+      return (
+        sessionStorage.getItem('authenticated_google_picture') ||
+        localStorage.getItem('authenticated_google_picture') ||
+        ''
+      );
+    } catch {
+      return '';
+    }
+  }, [isOwnProfile]);
 
   // Solo Juan Mercado (JMERCADO) ve el enlace directo para abrir la carpeta de Drive
   const isViewerJuanMercado = React.useMemo(() => {
@@ -75,6 +143,84 @@ export const UserProfileZoomModal: React.FC<{
       return false;
     }
   }, []);
+
+  useEffect(() => {
+    if (!profile) return;
+    setCurrentPicture(stored?.picture || profile.picture || '');
+    setAvatarSavedFeedback(false);
+  }, [profile, stored?.picture]);
+
+  const handleApplyMyAvatar = async (nextPicture: string) => {
+    if (!isOwnProfile || !normUserId) return;
+    const fullName = profile?.fullName || getProdUserFullName(normUserId);
+
+    setSavingAvatar(true);
+    setAvatarSavedFeedback(false);
+    setCurrentPicture(nextPicture);
+
+    try {
+      sessionStorage.setItem('authenticated_picture', nextPicture);
+      localStorage.setItem('authenticated_picture', nextPicture);
+
+      const rawProfiles = localStorage.getItem(USER_PROFILES_LOCAL_CACHE);
+      const localProfiles = rawProfiles ? JSON.parse(rawProfiles) : {};
+      localProfiles[normUserId] = {
+        ...(localProfiles[normUserId] || {}),
+        name: fullName,
+        email: resolvedEmail || localProfiles[normUserId]?.email || '',
+        phone: resolvedPhone || localProfiles[normUserId]?.phone || '',
+        picture: nextPicture,
+        driveFolderId: SHARED_DRIVE_GALLERY_FOLDER_ID,
+        updatedAt: Date.now(),
+      };
+      localStorage.setItem(USER_PROFILES_LOCAL_CACHE, JSON.stringify(localProfiles));
+
+      if (supabase) {
+        const { data } = await supabase
+          .from('boombah_announcements')
+          .select('message')
+          .eq('id', GLOBAL_USER_AVATARS_DOC_ID)
+          .maybeSingle();
+
+        const cloudMap = data?.message ? JSON.parse(data.message) : {};
+        cloudMap[normUserId] = {
+          ...(cloudMap[normUserId] || {}),
+          picture: nextPicture,
+          email: resolvedEmail || cloudMap[normUserId]?.email || '',
+          phone: resolvedPhone || cloudMap[normUserId]?.phone || '',
+          fullName,
+          updatedAt: Date.now(),
+        };
+
+        await supabase.from('boombah_announcements').upsert({
+          id: GLOBAL_USER_AVATARS_DOC_ID,
+          message: JSON.stringify(cloudMap),
+          active: true,
+          priority: 'AVISO',
+          updated_by: normUserId,
+          updated_at: new Date().toISOString(),
+        });
+      }
+
+      window.dispatchEvent(new CustomEvent('boombah_avatars_updated'));
+      setAvatarSavedFeedback(true);
+      setTimeout(() => setAvatarSavedFeedback(false), 2500);
+    } catch {} finally {
+      setSavingAvatar(false);
+    }
+  };
+
+  const handleUploadCustomPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await compressLocalAvatarFile(file);
+      if (dataUrl) {
+        await handleApplyMyAvatar(dataUrl);
+      }
+    } catch {}
+    e.target.value = '';
+  };
 
   // Obtener todas las áreas / ventanas activas en vivo de este usuario
   const activeAreas = React.useMemo(() => {
@@ -172,17 +318,68 @@ export const UserProfileZoomModal: React.FC<{
         <div className="overflow-y-auto custom-scrollbar space-y-4 pr-1">
           {/* Foto ampliada + Nombre */}
           <div className="flex flex-col items-center text-center space-y-2.5">
-            {renderAvatarContent(
-              profile.picture || stored?.picture,
-              profile.fullName,
-              'w-32 h-32 text-4xl'
-            )}
+            {renderAvatarContent(currentPicture, profile.fullName, 'w-32 h-32 text-4xl')}
             <div>
               <h3 className="text-lg font-black uppercase text-white tracking-wide">
                 {profile.fullName}
               </h3>
               <span className="text-[11px] font-mono text-gray-400">({normUserId})</span>
             </div>
+
+            {/* Controles rápidos de Avatar si es el perfil propio del usuario */}
+            {isOwnProfile && (
+              <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-[11px] cursor-pointer transition-all">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Subir Foto</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleUploadCustomPhoto}
+                    className="hidden"
+                  />
+                </label>
+
+                {googleOriginalAvatar && (
+                  <button
+                    type="button"
+                    disabled={savingAvatar}
+                    onClick={() => handleApplyMyAvatar(googleOriginalAvatar)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3 h-3 text-amber-300" />
+                    <span>Foto Correo</span>
+                  </button>
+                )}
+
+                {currentPicture && (
+                  <button
+                    type="button"
+                    disabled={savingAvatar}
+                    onClick={() => handleApplyMyAvatar('')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/40 text-rose-300 font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                  >
+                    <span>Iniciales</span>
+                  </button>
+                )}
+
+                {(savingAvatar || avatarSavedFeedback) && (
+                  <span className="w-full text-[10px] font-mono text-emerald-300 flex items-center justify-center gap-1 mt-0.5">
+                    {savingAvatar ? (
+                      <>
+                        <RefreshCw className="w-3 h-3 animate-spin" />
+                        <span>Guardando avatar...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Check className="w-3 h-3" />
+                        <span>¡Avatar actualizado en toda la app!</span>
+                      </>
+                    )}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Información de Contacto (Correo de inicio de sesión + Teléfono opcional) */}
@@ -308,25 +505,56 @@ export const UserProfileZoomModal: React.FC<{
               </div>
             ) : driveImages.length > 0 ? (
               <div className="grid grid-cols-3 gap-2 max-h-52 overflow-y-auto custom-scrollbar pr-1">
-                {driveImages.map((img) => (
-                  <button
-                    key={img.id}
-                    type="button"
-                    onClick={() => setSelectedGalleryImg(img)}
-                    title={img.name}
-                    className="group relative aspect-square rounded-xl overflow-hidden border border-white/15 hover:border-[#00f2fe] bg-black/40 cursor-pointer"
-                  >
-                    <img
-                      src={img.thumbnailUrl || img.url}
-                      alt={img.name}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                    />
-                    <span className="absolute bottom-0 inset-x-0 bg-black/75 text-[9px] text-white px-1.5 py-0.5 truncate">
-                      {img.name}
-                    </span>
-                  </button>
-                ))}
+                {driveImages.map((img) => {
+                  const isCurrentAvatar = currentPicture === img.url;
+                  return (
+                    <div
+                      key={img.id}
+                      className={`group relative aspect-square rounded-xl overflow-hidden border bg-black/40 ${
+                        isCurrentAvatar
+                          ? 'border-emerald-400 ring-2 ring-emerald-400/50'
+                          : 'border-white/15 hover:border-[#00f2fe]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setSelectedGalleryImg(img)}
+                        title={`Ampliar ${img.name}`}
+                        className="w-full h-full block cursor-pointer"
+                      >
+                        <img
+                          src={img.thumbnailUrl || img.url}
+                          alt={img.name}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                        />
+                      </button>
+
+                      {isOwnProfile && (
+                        <button
+                          type="button"
+                          disabled={savingAvatar}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleApplyMyAvatar(img.url);
+                          }}
+                          title="Usar esta imagen como mi foto de avatar"
+                          className={`absolute top-1 right-1 px-1.5 py-0.5 rounded-md text-[9px] font-black uppercase shadow cursor-pointer transition-all ${
+                            isCurrentAvatar
+                              ? 'bg-emerald-500 text-black'
+                              : 'bg-black/80 hover:bg-[#00f2fe] text-white hover:text-black opacity-90 group-hover:opacity-100'
+                          }`}
+                        >
+                          {isCurrentAvatar ? '✓ Activa' : 'Usar'}
+                        </button>
+                      )}
+
+                      <span className="pointer-events-none absolute bottom-0 inset-x-0 bg-black/75 text-[9px] text-white px-1.5 py-0.5 truncate">
+                        {img.name}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             ) : (
               !galleryError && (
@@ -348,17 +576,37 @@ export const UserProfileZoomModal: React.FC<{
               onClick={(e) => e.stopPropagation()}
               className="bg-[#12161f] border border-[#00f2fe] rounded-2xl p-4 max-w-2xl w-full space-y-3 cursor-default"
             >
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-white truncate">
                   {selectedGalleryImg.name}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setSelectedGalleryImg(null)}
-                  className="p-1 rounded-lg bg-white/10 hover:bg-rose-500 text-white cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {isOwnProfile && (
+                    <button
+                      type="button"
+                      disabled={savingAvatar}
+                      onClick={async () => {
+                        await handleApplyMyAvatar(selectedGalleryImg.url);
+                        setSelectedGalleryImg(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      <UserCheck className="w-3.5 h-3.5" />
+                      <span>
+                        {savingAvatar ? 'Aplicando...' : 'Usar como mi Foto de Avatar'}
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setSelectedGalleryImg(null)}
+                    className="p-1.5 rounded-lg bg-white/10 hover:bg-rose-500 text-white cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
               <img
                 src={selectedGalleryImg.url}
