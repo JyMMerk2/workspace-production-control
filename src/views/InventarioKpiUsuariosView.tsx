@@ -27,6 +27,7 @@ import {
   PauseCircle,
   Clock,
   ExternalLink,
+  Monitor,
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
 import { PaseActiveSession } from './PaseInventarioView';
@@ -35,7 +36,12 @@ import {
   GLOBAL_USER_AVATARS_DOC_ID,
   openCollaboratorProfile,
 } from '../components/Header';
-import { getStoredUserProfile, USER_PROFILES_LOCAL_CACHE } from '../utils/productionActivityTracker';
+import {
+  getStoredUserProfile,
+  USER_PROFILES_LOCAL_CACHE,
+  PROD_PRESENCE_LOCAL_CACHE,
+  ExtendedProductionPresence,
+} from '../utils/productionActivityTracker';
 
 export interface Nave6ActivityEvent {
   id: string;
@@ -99,6 +105,9 @@ const PAGE_SIZE = 50;
 
 // Si pasan más de 10 minutos sin ninguna acción registrada, pasa de EN VIVO a EN PAUSA
 const INACTIVITY_THRESHOLD_MS = 10 * 60 * 1000;
+
+// Retener sesiones de Pase hasta 25 minutos sin ping para mostrarlas como EN PAUSA en vez de desaparecer a los 35s
+const PASE_SESSION_RETENTION_MS = 25 * 60 * 1000;
 
 // Inicio oficial de la temporada de inventario: 13 de noviembre de 2026
 const SEASON_START_TIMESTAMP = new Date('2026-11-13T00:00:00').getTime();
@@ -352,7 +361,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         if (parsed && typeof parsed === 'object') {
           const now = Date.now();
           return Object.values(parsed as Record<string, PaseActiveSession>)
-            .filter((s) => s && now - (s.timestamp || 0) <= 35000)
+            .filter((s) => s && now - (s.timestamp || 0) <= PASE_SESSION_RETENTION_MS)
             .sort((a, b) => a.usuario.localeCompare(b.usuario));
         }
       }
@@ -537,7 +546,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
   }, []);
 
   const syncRealtimeActivityAndLotes = useCallback(async () => {
-    if (isFastSyncingRef.current || document.hidden) return;
+    if (isFastSyncingRef.current) return;
     isFastSyncingRef.current = true;
 
     try {
@@ -686,7 +695,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             try {
               const parsed = JSON.parse(row.message) as PaseActiveSession;
               const updatedMs = row.updated_at ? new Date(row.updated_at).getTime() : parsed.timestamp;
-              if (parsed && now - updatedMs <= 35000) {
+              if (parsed && now - updatedMs <= PASE_SESSION_RETENTION_MS) {
                 const sessionWithUpdatedTime = { ...parsed, timestamp: updatedMs };
                 activeRemote.push(sessionWithUpdatedTime);
                 nextLocalCache[normalizeOperatorName(parsed.usuario)] = sessionWithUpdatedTime;
@@ -986,6 +995,26 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     return map;
   }, [events]);
 
+  // Etiquetas de dispositivos conectados por cada operador (desde presencia global)
+  const deviceLabelsByOperator = useMemo(() => {
+    const map = new Map<string, string[]>();
+    try {
+      const raw = localStorage.getItem(PROD_PRESENCE_LOCAL_CACHE);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, ExtendedProductionPresence>;
+        Object.values(parsed).forEach((p) => {
+          if (!p?.user || !p.deviceLabel) return;
+          if (clockNow - p.updatedAt > PASE_SESSION_RETENTION_MS) return;
+          const op = normalizeOperatorName(p.user);
+          const list = map.get(op) || [];
+          if (!list.includes(p.deviceLabel)) list.push(p.deviceLabel);
+          map.set(op, list);
+        });
+      }
+    } catch {}
+    return map;
+  }, [clockNow]);
+
   // Clasifica operadores con sesión/lote abierto en En Vivo (<= 10 min) o En Pausa (> 10 min)
   const { activeLiveOperators, pausedOperators } = useMemo(() => {
     const now = clockNow;
@@ -996,6 +1025,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         fullName: string;
         lotes: string[];
         paseDetalle?: string;
+        paseTimestamp: number;
         horaInicio: string;
         sessionTimestamp: number;
       }
@@ -1010,6 +1040,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
           usuario: op,
           fullName: getOperatorFullName(op),
           lotes: [],
+          paseTimestamp: 0,
           horaInicio: l.hora || '',
           sessionTimestamp: Number(l.timestamp) || 0,
         });
@@ -1026,7 +1057,8 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
 
     for (const s of paseSessions) {
       if (!s?.usuario) continue;
-      if (now - (s.timestamp || 0) > 35000) continue;
+      const pTs = Number(s.timestamp) || 0;
+      if (now - pTs > PASE_SESSION_RETENTION_MS) continue;
       const op = normalizeOperatorName(s.usuario);
       if (hiddenOperatorsSet.has(op)) continue;
       if (!map.has(op)) {
@@ -1034,8 +1066,9 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
           usuario: op,
           fullName: getOperatorFullName(op),
           lotes: [],
+          paseTimestamp: pTs,
           horaInicio: s.hora || '',
-          sessionTimestamp: Number(s.timestamp) || 0,
+          sessionTimestamp: pTs,
         });
       }
       const entry = map.get(op)!;
@@ -1044,6 +1077,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         : s.codigoActivo
         ? `Toma/Pase (${s.codigoActivo})`
         : 'En Toma y Pase Inv.';
+      entry.paseTimestamp = Math.max(entry.paseTimestamp, pTs);
       if (s.hora) entry.horaInicio = s.hora;
     }
 
@@ -1061,6 +1095,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
               ev.ubicacion && ev.ubicacion !== '-'
                 ? `Contando (${ev.ubicacion})`
                 : 'Contando en vivo',
+            paseTimestamp: 0,
             horaInicio: ev.fecha.split(',').pop()?.trim() || '',
             sessionTimestamp: ev.timestamp || 0,
           });
@@ -1082,23 +1117,29 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       lotes: string[];
       paseDetalle?: string;
       hora: string;
+      devices: string[];
     }[] = [];
 
     const pausedList: {
       usuario: string;
       fullName: string;
       lotes: string[];
+      paseDetalle?: string;
       pausedSinceTime: string;
       elapsedLabel: string;
+      devices: string[];
     }[] = [];
 
     map.forEach((entry) => {
       const lastAction = lastGlobalActionByOperator.get(entry.usuario);
       const lastActionTs = lastAction?.timestamp || 0;
-      const effectiveLatestTs = Math.max(lastActionTs, entry.paseDetalle ? now : 0);
+      const effectiveLatestTs = Math.max(lastActionTs, entry.paseTimestamp);
+      const devices = deviceLabelsByOperator.get(entry.usuario) || [];
 
-      const hasRecentAction = effectiveLatestTs > 0 && now - effectiveLatestTs <= INACTIVITY_THRESHOLD_MS;
-      const justOpenedLote = entry.sessionTimestamp > 0 && now - entry.sessionTimestamp <= INACTIVITY_THRESHOLD_MS;
+      const hasRecentAction =
+        effectiveLatestTs > 0 && now - effectiveLatestTs <= INACTIVITY_THRESHOLD_MS;
+      const justOpenedLote =
+        entry.sessionTimestamp > 0 && now - entry.sessionTimestamp <= INACTIVITY_THRESHOLD_MS;
 
       if (hasRecentAction || justOpenedLote) {
         liveList.push({
@@ -1107,15 +1148,18 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
           lotes: entry.lotes,
           paseDetalle: entry.paseDetalle,
           hora: formatTimeShort(lastActionTs, entry.horaInicio),
+          devices,
         });
-      } else if (entry.lotes.length > 0) {
-        const refTs = lastActionTs || entry.sessionTimestamp;
+      } else if (entry.lotes.length > 0 || entry.paseDetalle) {
+        const refTs = effectiveLatestTs || entry.sessionTimestamp;
         pausedList.push({
           usuario: entry.usuario,
           fullName: entry.fullName,
           lotes: entry.lotes,
+          paseDetalle: entry.paseDetalle,
           pausedSinceTime: formatTimeShort(refTs, entry.horaInicio),
           elapsedLabel: refTs > 0 ? formatElapsedCompact(now - refTs) : '',
+          devices,
         });
       }
     });
@@ -1124,7 +1168,15 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     pausedList.sort((a, b) => a.fullName.localeCompare(b.fullName));
 
     return { activeLiveOperators: liveList, pausedOperators: pausedList };
-  }, [lotesActivos, paseSessions, events, hiddenOperatorsSet, lastGlobalActionByOperator, clockNow]);
+  }, [
+    lotesActivos,
+    paseSessions,
+    events,
+    hiddenOperatorsSet,
+    lastGlobalActionByOperator,
+    deviceLabelsByOperator,
+    clockNow,
+  ]);
 
   const handleJumpToOperatorWork = useCallback(
     (userId: string) => {
@@ -1134,9 +1186,14 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       }
       const liveInfo = activeLiveOperators.find((op) => op.usuario === userId);
       const pausedInfo = pausedOperators.find((op) => op.usuario === userId);
-      const detailText = liveInfo?.paseDetalle || (liveInfo?.lotes || pausedInfo?.lotes || []).join(', ');
+      const detailText =
+        liveInfo?.paseDetalle ||
+        pausedInfo?.paseDetalle ||
+        (liveInfo?.lotes || pausedInfo?.lotes || []).join(', ');
       const isPase = Boolean(
-        liveInfo?.paseDetalle && liveInfo.paseDetalle.toUpperCase().includes('PASE')
+        (liveInfo?.paseDetalle || pausedInfo?.paseDetalle || '')
+          .toUpperCase()
+          .includes('PASE')
       );
       onNavigateToOperatorLocation(isPase ? 'PASE' : 'DESGLOSE', detailText);
     },
@@ -1298,7 +1355,12 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         ultimaActividad: string;
         ultimoTimestamp: number;
         estaActivoAhora: boolean;
-        pausedInfo?: { lotes: string[]; pausedSinceTime: string; elapsedLabel: string };
+        pausedInfo?: {
+          lotes: string[];
+          paseDetalle?: string;
+          pausedSinceTime: string;
+          elapsedLabel: string;
+        };
       }
     >();
 
@@ -1807,6 +1869,12 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                           {op.paseDetalle}
                         </span>
                       )}
+                      {op.devices.length > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-white/5 border border-white/15 text-[9px] font-mono text-sky-300 inline-flex items-center gap-1">
+                          <Monitor className="w-2.5 h-2.5" />
+                          {op.devices.join(' + ')}
+                        </span>
+                      )}
                       {op.hora && (
                         <span className="text-[10px] font-mono text-gray-400">({op.hora})</span>
                       )}
@@ -1818,7 +1886,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                   <div
                     key={`paused_${p.usuario}`}
                     onClick={() => handleJumpToOperatorWork(p.usuario)}
-                    title={`En pausa desde ${p.pausedSinceTime || '—'} • Clic para abrir su lote`}
+                    title={`En pausa desde ${p.pausedSinceTime || '—'} • Clic para abrir su sección`}
                     className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/15 text-xs text-amber-200 transition-colors cursor-pointer"
                   >
                     <button
@@ -1827,7 +1895,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                         e.stopPropagation();
                         handleOpenOperatorProfileModal(
                           p.usuario,
-                          `En pausa • Lote: ${p.lotes.join(', ')}`
+                          p.paseDetalle || `En pausa • Lote: ${p.lotes.join(', ')}`
                         );
                       }}
                       title="Ver ficha completa, contacto y galería"
@@ -1841,9 +1909,22 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                       <ExternalLink className="w-3 h-3 text-amber-300" />
                     </span>
                     <span className="text-[10px] font-mono text-gray-400">({p.usuario})</span>
-                    <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-[10px] font-mono font-bold text-amber-300">
-                      Lote: {p.lotes.join(', ')}
-                    </span>
+                    {p.lotes.length > 0 && (
+                      <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-[10px] font-mono font-bold text-amber-300">
+                        Lote: {p.lotes.join(', ')}
+                      </span>
+                    )}
+                    {p.paseDetalle && (
+                      <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-[10px] font-mono font-bold text-amber-300">
+                        {p.paseDetalle}
+                      </span>
+                    )}
+                    {p.devices.length > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-white/5 border border-white/15 text-[9px] font-mono text-sky-300 inline-flex items-center gap-1">
+                        <Monitor className="w-2.5 h-2.5" />
+                        {p.devices.join(' + ')}
+                      </span>
+                    )}
                     <span className="text-[10px] font-mono text-amber-200/90">
                       • En pausa desde <strong>{p.pausedSinceTime || '—'}</strong>{' '}
                       {p.elapsedLabel ? `(${p.elapsedLabel})` : ''}
@@ -2158,7 +2239,12 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                               ) : isPaused && u.pausedInfo ? (
                                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-[9px] font-mono text-amber-300">
                                   <PauseCircle className="w-2.5 h-2.5" />
-                                  EN PAUSA • LOTE {u.pausedInfo.lotes.join(', ')}
+                                  EN PAUSA
+                                  {u.pausedInfo.lotes.length > 0
+                                    ? ` • LOTE ${u.pausedInfo.lotes.join(', ')}`
+                                    : u.pausedInfo.paseDetalle
+                                    ? ` • ${u.pausedInfo.paseDetalle}`
+                                    : ''}
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-[9px] font-mono text-gray-400">
