@@ -50,6 +50,10 @@ import {
   callCuadreMGAS,
 } from './cuadreM/cuadreMTypes';
 import {
+  CUADRE_F_APPS_SCRIPT_URL,
+  MASTER_DB_LOCAL_CACHE_KEY,
+} from './cuadreF/cuadreFTypes';
+import {
   WIP_BUSCAR_BP_CSV_URL,
   WipModuleOrderM,
   extractWipOrdersByLineM,
@@ -1753,12 +1757,47 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     try {
       const res = await callCuadreMGAS({ action: 'RESTART_WEEK' });
       if (res && res.success) {
+        // Vaciar CAPTURA, PO_NS FullDye & Apparel y PO_NS Mochilas en Base de Datos Maestra
+        await Promise.allSettled([
+          callMasterDbWebAppM({ action: 'CLEAR_SHEET_DATA', sheetName: 'CAPTURA' }),
+          callMasterDbWebAppM({ action: 'CLEAR_SHEET_DATA', sheetName: 'PO_NS FullDye & Apparel' }),
+          callMasterDbWebAppM({ action: 'CLEAR_SHEET_DATA', sheetName: 'PO_NS Mochilas' }),
+        ]);
+
+        // Sincronizar pestañas locales de Cuadre M y Cuadre F ya vacías
+        await Promise.allSettled([
+          callCuadreMGAS({ action: 'SYNC_MASTER_TABLES', syncLocalTabs: 'true' }),
+          fetch(`${CUADRE_F_APPS_SCRIPT_URL}?action=SYNC_MASTER_TABLES&syncLocalTabs=true`, {
+            method: 'GET',
+            cache: 'no-store',
+          }),
+        ]);
+
         setIsRestartModalOpen(false);
         supervisorCacheRef.current = {};
         try {
           localStorage.removeItem(`${WEEK_DATA_CACHE_PREFIX_M}active`);
           localStorage.removeItem(`${SUPERVISOR_CACHE_PREFIX_M}active`);
+          localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY_M);
+          localStorage.removeItem(MASTER_DB_LOCAL_CACHE_KEY);
         } catch {}
+
+        window.dispatchEvent(
+          new CustomEvent('boombah_master_db_updated', {
+            detail: {
+              uploadedSheet: 'CAPTURA',
+              message: 'CAPTURA y PO_NS vaciados por reinicio de semana.',
+            },
+          })
+        );
+
+        logProductionActivity({
+          user: authenticatedUser,
+          module: 'CUADRE_M',
+          action: 'REINICIO_SEMANA',
+          details: 'Semana reiniciada (CAPTURA y PO_NS vaciados en DB Maestra)',
+        });
+
         if (Array.isArray(res.backups)) setBackups(res.backups);
         else await loadBootstrap('');
         setSelectedFileId('');
@@ -1766,7 +1805,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         await loadWeekData('', false);
         setNotification({
           type: 'success',
-          text: res.message || 'Semana reiniciada y backup creado con éxito.',
+          text:
+            (res.message || 'Semana reiniciada y backup creado con éxito.') +
+            ' (CAPTURA y PO_NS vaciados en DB Maestra).',
         });
       } else {
         setNotification({
