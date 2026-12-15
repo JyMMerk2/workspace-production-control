@@ -177,6 +177,7 @@ interface MasterDbCsvDropdownProps {
   defaultPrioritySheet?: string;
   onSelectSheet: (sheetName: string) => void;
   compact?: boolean;
+  iconOnly?: boolean;
 }
 
 export const MasterDbCsvDropdown: React.FC<MasterDbCsvDropdownProps> = ({
@@ -184,6 +185,7 @@ export const MasterDbCsvDropdown: React.FC<MasterDbCsvDropdownProps> = ({
   defaultPrioritySheet,
   onSelectSheet,
   compact = false,
+  iconOnly = false,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [loadingSheets, setLoadingSheets] = useState(false);
@@ -223,21 +225,36 @@ export const MasterDbCsvDropdown: React.FC<MasterDbCsvDropdownProps> = ({
 
   return (
     <div className="relative" ref={dropdownRef}>
-      <button
-        type="button"
-        onClick={() => {
-          const next = !isOpen;
-          setIsOpen(next);
-          if (next) fetchSheets();
-        }}
-        className={`inline-flex items-center gap-1.5 px-3 ${
-          compact ? 'py-1.5' : 'py-2'
-        } rounded-xl bg-emerald-500/20 hover:bg-emerald-500 text-emerald-300 hover:text-black border border-emerald-400/50 font-black text-xs transition-all cursor-pointer shadow-[0_0_12px_rgba(16,185,129,0.2)]`}
-      >
-        <Upload className="w-3.5 h-3.5" />
-        <span>Actualizar Base de Datos</span>
-        <ChevronDown className="w-3.5 h-3.5" />
-      </button>
+      {iconOnly ? (
+        <button
+          type="button"
+          title="Actualizar Base de Datos Maestra (Subir CSV a cualquier pestaña)"
+          onClick={() => {
+            const next = !isOpen;
+            setIsOpen(next);
+            if (next) fetchSheets();
+          }}
+          className="inline-flex items-center justify-center p-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-black border border-emerald-400/45 transition-all cursor-pointer"
+        >
+          <Database className="w-3.5 h-3.5" />
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() => {
+            const next = !isOpen;
+            setIsOpen(next);
+            if (next) fetchSheets();
+          }}
+          className={`inline-flex items-center gap-1.5 px-3 ${
+            compact ? 'py-1.5' : 'py-2'
+          } rounded-xl bg-emerald-500/20 hover:bg-emerald-500 text-emerald-300 hover:text-black border border-emerald-400/50 font-black text-xs transition-all cursor-pointer shadow-[0_0_12px_rgba(16,185,129,0.2)]`}
+        >
+          <Upload className="w-3.5 h-3.5" />
+          <span>Actualizar Base de Datos</span>
+          <ChevronDown className="w-3.5 h-3.5" />
+        </button>
+      )}
 
       {isOpen && (
         <div className="fixed sm:absolute left-4 right-4 sm:left-auto sm:right-0 mt-1.5 sm:w-72 rounded-2xl bg-[#12161f] border border-emerald-400/40 shadow-2xl z-50 p-2 space-y-1 text-left">
