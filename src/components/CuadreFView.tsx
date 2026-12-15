@@ -4,27 +4,18 @@ import {
   RefreshCw,
   CheckCircle2,
   AlertCircle,
-  AlertTriangle,
   ExternalLink,
-  Search,
   RotateCcw,
   Trash2,
-  Printer,
   History,
   Lock,
   Calendar,
   BarChart3,
-  Layers,
   X,
-  Plus,
-  Database,
-  GitCompare,
   Sparkles,
   Keyboard,
   Send,
   ClipboardList,
-  Eye,
-  Edit3,
   Radio,
 } from 'lucide-react';
 import {
@@ -48,20 +39,11 @@ import {
   CuadreFLineBlock,
   BackupFileItem,
   PendingCellMutationF,
-  POOccurrenceDetailF,
-  POValidationStatusF,
-  ModuleMismatchAlertF,
   SupervisorSheetDataF,
-  SupervisorSubRowF,
-  ParsedSupervisorOrderRowF,
-  ParsedSupervisorViewF,
   ScreenshotItem,
   buildModoCuadreOrderKeyF,
   roundCleanF,
-  detectsTeamSpiritF,
-  detectsSharedCommentF,
   parsePriorWeekCaptureF,
-  normalizeModuleCodeF,
   evaluateMasterPoNsF,
   callMasterDbGAS,
   callCuadreFGAS,
@@ -70,14 +52,19 @@ import {
   WIP_BUSCAR_FD_CSV_URL,
   WipModuleOrderF,
   extractWipOrdersByLineF,
-  getActiveProductionWeekMeta,
   enrichDayBlocksWithMasterCatalogF,
   enrichWeekDataWithMasterCatalogF,
 } from './cuadreF/cuadreFHelpers';
-import { printCuadreFSummaryTab } from './cuadreF/cuadreFPrintUtils';
+import {
+  computeParsedSupervisorF,
+  computeWeeklyValidationF,
+  computeFaltaPorCapturarF,
+  computeParallelPoRowsF,
+} from './cuadreF/cuadreFAnalytics';
+import { CuadreFAvisosInicioView } from './cuadreF/CuadreFAvisosInicioView';
+import { CuadreFSummaryTabView } from './cuadreF/CuadreFSummaryTabView';
 import { CuadreFModoCuadreView } from './cuadreF/CuadreFModoCuadreView';
 import { CuadreFModoDigitacionView } from './cuadreF/CuadreFModoDigitacionView';
-import { CuadreFMatchView } from './cuadreF/CuadreFMatchView';
 import {
   CuadreFSupervisorModal,
   CuadreFFaltaCapturaModal,
@@ -285,8 +272,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   const inFlightMutationKeysRef = useRef<Set<string>>(new Set());
   const inFlightRowOpsCountRef = useRef<number>(0);
   const lastLocalEditAtRef = useRef<number>(0);
-  const skipGlobalBlurKeyRef = useRef<string | null>(null);
-  const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   const [isRestartModalOpen, setIsRestartModalOpen] = useState<boolean>(false);
   const [restartingWeek, setRestartingWeek] = useState<boolean>(false);
@@ -316,7 +301,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     const pulseIv = setInterval(() => {
       if (document.hidden) return;
       publishProductionPresence(authenticatedUser, 'CUADRE_F', selectedDay, sectionLabel);
-    }, 12000);
+    }, 15000);
 
     return () => clearInterval(pulseIv);
   }, [authenticatedUser, activeView, isModoDigitacionOpen, selectedDay, selectedLine]);
@@ -393,7 +378,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       };
     } catch {}
 
-    const iv = setInterval(syncOnlyCuadreFUsers, 12000);
+    const iv = setInterval(syncOnlyCuadreFUsers, 15000);
     return () => {
       clearInterval(iv);
       if (bc) bc.close();
@@ -1014,7 +999,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         loadWeekData(selectedFileId, true);
         loadAllSupervisorSheetsForCuadre(selectedFileId, true);
       }
-    }, 25000);
+    }, 30000);
 
     return () => clearInterval(interval);
   }, [
@@ -1369,39 +1354,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     },
     [isReadOnlyBackup, selectedLine, selectedDay, selectedFileId, processMutationQueue, persistWeekCache]
   );
-
-  const focusNextField = (
-    rowIndex: number,
-    currentField: 'orden' | 'reportado' | 'comentario',
-    visibleRows: (CuadreFLineRow & { moduleKey: LineaCuadreF })[]
-  ) => {
-    const currentRow = visibleRows[rowIndex];
-    if (!currentRow) return;
-
-    if (currentField === 'orden') {
-      const nextEl = inputRefs.current[`${currentRow.moduleKey}_${currentRow.rowNumber}_reportado`];
-      if (nextEl) {
-        nextEl.focus();
-        nextEl.select();
-      }
-    } else if (currentField === 'reportado') {
-      const nextEl =
-        inputRefs.current[`${currentRow.moduleKey}_${currentRow.rowNumber}_comentario`];
-      if (nextEl) {
-        nextEl.focus();
-        nextEl.select();
-      }
-    } else {
-      const nextRow = visibleRows[rowIndex + 1];
-      if (nextRow) {
-        const nextEl = inputRefs.current[`${nextRow.moduleKey}_${nextRow.rowNumber}_orden`];
-        if (nextEl) {
-          nextEl.focus();
-          nextEl.select();
-        }
-      }
-    }
-  };
 
   const handleInsertRows = useCallback(
     async (
@@ -1785,648 +1737,31 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     }
   };
 
-  const parsedSupervisor = useMemo<ParsedSupervisorViewF | null>(() => {
-    if (!supervisorSheet || !supervisorSheet.values || supervisorSheet.values.length < 18) {
-      return null;
-    }
-    const vals = supervisorSheet.values;
-    const isDualC1C2 = selectedLine === 'CELDA 1' || selectedLine === 'CELDA 2';
-    const title = isDualC1C2
-      ? 'CELDA 1 / CELDA 2'
-      : (vals[1]?.[0] || supervisorSheet.sheetName || selectedLine).trim();
-    const baseSubtitle = (vals[3]?.[0] || 'REPORTE POR SEMANA DE PRODUCCIÓN').trim();
-
-    const activeWeekMeta = selectedFileId === '' ? getActiveProductionWeekMeta() : null;
-    const semana = activeWeekMeta ? activeWeekMeta.weekLabel : (vals[4]?.[0] || '').trim();
-
-    const dayColStarts = [2, 4, 6, 8, 10, 12];
-    const dayLabels = ['LUNES', 'MARTES', 'MIÉRCOLES', 'JUEVES', 'VIERNES', 'SÁBADO'];
-    const dayHeaders = dayColStarts.map((colIdx, idx) => ({
-      day: (vals[5]?.[colIdx] || dayLabels[idx]).trim(),
-      date: activeWeekMeta ? activeWeekMeta.dayDates[idx] : (vals[6]?.[colIdx] || '').trim(),
-    }));
-
-    const liveReportedByContract = new Map<string, number>();
-    const diagnosticNotes: string[] = [];
-
-    const calcLineMetrics = (targetL: LineaCuadreF) => {
-      return DIAS_SEMANA.map((dayKey) => {
-        const blk = weekData[dayKey]?.[targetL];
-        if (!blk) return { sup: 0, ns: 0, rev: 0, fbRev: 0, falditas: 0, hasData: false };
-        let supSum = 0;
-        let nsSum = 0;
-        let revSum = 0;
-        let fbRevSum = 0;
-        let falditasSum = 0;
-
-        for (const r of blk.rows) {
-          const ordenKey = `${dayKey}_${targetL}_${r.rowNumber}_orden`;
-          const repKey = `${dayKey}_${targetL}_${r.rowNumber}_reportado`;
-          const revKey = `${dayKey}_${targetL}_${r.rowNumber}_rev`;
-          const fbRevKey = `${dayKey}_${targetL}_${r.rowNumber}_fbRev`;
-          const falditasKey = `${dayKey}_${targetL}_${r.rowNumber}_falditas`;
-          const comKey = `${dayKey}_${targetL}_${r.rowNumber}_comentario`;
-
-          const effOrden = (
-            draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
-          )
-            .trim()
-            .toUpperCase();
-          const effRep =
-            draftCells[repKey] !== undefined
-              ? parseFloat(draftCells[repKey]) || 0
-              : Number(r.reportado) || 0;
-          const effCap = Number(r.capturado) || 0;
-          const effRev =
-            draftCells[revKey] !== undefined
-              ? parseFloat(draftCells[revKey]) || 0
-              : Number(r.rev) || 0;
-          const effFbRev =
-            draftCells[fbRevKey] !== undefined
-              ? parseFloat(draftCells[fbRevKey]) || 0
-              : Number(r.fbRev) || 0;
-          const effFalditas =
-            draftCells[falditasKey] !== undefined
-              ? parseFloat(draftCells[falditasKey]) || 0
-              : Number(r.falditas) || 0;
-          const effCom =
-            draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
-
-          if (parsePriorWeekCaptureF(effCom).isPrior) continue;
-          if (isOrderExcludedFromReport(targetL, effOrden)) continue;
-
-          supSum += effRep;
-          nsSum += effCap;
-          revSum += effRev;
-          fbRevSum += effFbRev;
-          falditasSum += effFalditas;
-
-          if (effOrden && roundCleanF(effRep) !== roundCleanF(effCap) && diagnosticNotes.length < 4) {
-            const capWhere = r.capturadoEn ? ` (Cap. en ${r.capturadoEn})` : '';
-            diagnosticNotes.push(
-              `${dayKey.slice(0, 3)} ${targetL} #${r.rowNumber} [${effOrden}]: Sup=${effRep} vs Cap=${effCap}${capWhere}`
-            );
-          }
-
-          if (effOrden) {
-            liveReportedByContract.set(
-              effOrden,
-              roundCleanF((liveReportedByContract.get(effOrden) || 0) + effRep)
-            );
-            const basePo = effOrden.replace(/[A-Z]+$/, '');
-            if (basePo && basePo !== effOrden) {
-              liveReportedByContract.set(
-                basePo,
-                roundCleanF((liveReportedByContract.get(basePo) || 0) + effRep)
-              );
-            }
-          }
-        }
-        return {
-          sup: roundCleanF(supSum),
-          ns: roundCleanF(nsSum),
-          rev: roundCleanF(revSum),
-          fbRev: roundCleanF(fbRevSum),
-          falditas: roundCleanF(falditasSum),
-          hasData: true,
-        };
-      });
-    };
-
-    const summaryRowsList: SupervisorSubRowF[] = [];
-    const totalPlusRevHeaderTop = (vals[6]?.[18] || 'TOTAL + REVERSIBLES').trim();
-    const sheetS8Raw = (vals[7]?.[18] || '').trim();
-    let totalPlusRevHeaderValue = sheetS8Raw !== '' ? sheetS8Raw : '0';
-
-    if (isDualC1C2) {
-      const c1Days = calcLineMetrics('CELDA 1');
-      const c2Days = calcLineMetrics('CELDA 2');
-
-      const almacenC1 = roundCleanF(
-        parseFloat(faltaAlmacenByLine[getAlmacenKeyForLine('CELDA 1')] || '0') || 0
-      );
-      const almacenC2 = roundCleanF(
-        parseFloat(faltaAlmacenByLine[getAlmacenKeyForLine('CELDA 2')] || '0') || 0
-      );
-
-      const r9 = vals[8] || [];
-      const r10 = vals[9] || [];
-      const r11 = vals[10] || [];
-      const r13 = vals[12] || [];
-      const r14 = vals[13] || [];
-      const r15 = vals[14] || [];
-      const r16 = vals[15] || [];
-
-      const supNameC1 = (r9[0] || 'ELVIS').trim();
-      const supNameC2 = (r13[0] || supNameC1).trim();
-
-      const metaC1 = roundCleanF(parseFloat(String(r9[14] || '1705').replace(/,/g, '')) || 0);
-      const metaC2 = roundCleanF(parseFloat(String(r13[14] || '780').replace(/,/g, '')) || 0);
-
-      const c1Pairs = dayColStarts.map((colIdx, idx) => {
-        const live = c1Days[idx];
-        return {
-          sup: roundCleanF(
-            live.hasData ? live.sup : parseFloat(String(r9[colIdx] || '0').replace(/,/g, '')) || 0
-          ),
-          ns: roundCleanF(
-            live.hasData
-              ? live.ns
-              : parseFloat(String(r9[colIdx + 1] || '0').replace(/,/g, '')) || 0
-          ),
-        };
-      });
-      const c1TotSup = roundCleanF(c1Pairs.reduce((a, b) => a + b.sup, 0));
-      const c1TotNs = roundCleanF(c1Pairs.reduce((a, b) => a + b.ns, 0) + almacenC1);
-
-      const revPairs = dayColStarts.map((colIdx, idx) => {
-        const live = c1Days[idx];
-        return {
-          sup: roundCleanF(
-            live.hasData ? live.rev : parseFloat(String(r10[colIdx] || '0').replace(/,/g, '')) || 0
-          ),
-          ns: 0,
-        };
-      });
-      const revTotSup = roundCleanF(revPairs.reduce((a, b) => a + b.sup, 0));
-
-      const fbRevPairs = dayColStarts.map((colIdx, idx) => {
-        const live = c1Days[idx];
-        return {
-          sup: roundCleanF(
-            live.hasData
-              ? live.fbRev
-              : parseFloat(String(r11[colIdx] || '0').replace(/,/g, '')) || 0
-          ),
-          ns: 0,
-        };
-      });
-      const fbRevTotSup = roundCleanF(fbRevPairs.reduce((a, b) => a + b.sup, 0));
-
-      const c2Pairs = dayColStarts.map((colIdx, idx) => {
-        const live = c2Days[idx];
-        return {
-          sup: roundCleanF(
-            live.hasData
-              ? live.sup
-              : parseFloat(String(r13[colIdx] || '0').replace(/,/g, '')) || 0
-          ),
-          ns: roundCleanF(
-            live.hasData
-              ? live.ns
-              : parseFloat(String(r13[colIdx + 1] || '0').replace(/,/g, '')) || 0
-          ),
-        };
-      });
-      const c2TotSup = roundCleanF(c2Pairs.reduce((a, b) => a + b.sup, 0));
-      const c2TotNs = roundCleanF(c2Pairs.reduce((a, b) => a + b.ns, 0) + almacenC2);
-
-      const faldPairs = dayColStarts.map((colIdx, idx) => {
-        const live = c2Days[idx];
-        return {
-          sup: roundCleanF(
-            live.hasData
-              ? live.falditas
-              : parseFloat(String(r14[colIdx] || '0').replace(/,/g, '')) || 0
-          ),
-          ns: 0,
-        };
-      });
-      const faldTotSup = roundCleanF(faldPairs.reduce((a, b) => a + b.sup, 0));
-
-      const totalRevCelda1 = roundCleanF(revTotSup + fbRevTotSup);
-      const totalPlusRevC1 = roundCleanF(c1TotNs + totalRevCelda1);
-      totalPlusRevHeaderValue = String(totalPlusRevC1);
-
-      const s9Val = (r9[18] || '').trim();
-      const s10Val = String(revTotSup);
-      const s11Val = String(fbRevTotSup);
-      const s12Val = String(totalRevCelda1);
-      const s13Val = (r13[18] || '').trim() || 'REVERSIBLES C2';
-      const s14Val = String(faldTotSup);
-      const s15Val = (r15[18] || '').trim();
-      const s16Val = (r16[18] || '').trim() || '0';
-
-      summaryRowsList.push(
-        {
-          id: 'c1_main',
-          lineKey: 'CELDA 1',
-          supervisorName: supNameC1,
-          moduleLabel: (r9[1] || 'CELDA 1 - APPAREL').trim(),
-          dayPairs: c1Pairs,
-          meta: metaC1,
-          prodTotalSup: c1TotSup,
-          prodTotalNs: c1TotNs,
-          diferencia: roundCleanF(c1TotNs - c1TotSup),
-          faltaAlmacen: almacenC1,
-          extraSVal: s9Val,
-        },
-        {
-          id: 'c1_rev',
-          supervisorName: '',
-          moduleLabel: 'REVERSIBLE',
-          isSubMetric: true,
-          dayPairs: revPairs,
-          meta: 0,
-          prodTotalSup: revTotSup,
-          prodTotalNs: 0,
-          diferencia: 0,
-          faltaAlmacen: 0,
-          extraSVal: s10Val,
-        },
-        {
-          id: 'c1_fbrev',
-          supervisorName: '',
-          moduleLabel: 'FB. REV.',
-          isSubMetric: true,
-          dayPairs: fbRevPairs,
-          meta: 0,
-          prodTotalSup: fbRevTotSup,
-          prodTotalNs: 0,
-          diferencia: 0,
-          faltaAlmacen: 0,
-          extraSVal: s11Val,
-        },
-        {
-          id: 'c1_subtotal',
-          supervisorName: '',
-          moduleLabel: 'TOTAL CELDA 1',
-          isSubTotal: true,
-          dayPairs: c1Pairs,
-          meta: metaC1,
-          prodTotalSup: c1TotSup,
-          prodTotalNs: c1TotNs,
-          diferencia: roundCleanF(c1TotNs - c1TotSup),
-          faltaAlmacen: almacenC1,
-          extraSVal: s12Val,
-        },
-        {
-          id: 'c2_main',
-          lineKey: 'CELDA 2',
-          supervisorName: supNameC2,
-          moduleLabel: (r13[1] || 'CELDA 2 - APPAREL').trim(),
-          dayPairs: c2Pairs,
-          meta: metaC2,
-          prodTotalSup: c2TotSup,
-          prodTotalNs: c2TotNs,
-          diferencia: roundCleanF(c2TotNs - c2TotSup),
-          faltaAlmacen: almacenC2,
-          extraSVal: s13Val,
-        },
-        {
-          id: 'c2_falditas',
-          supervisorName: '',
-          moduleLabel: 'FALDITAS',
-          isSubMetric: true,
-          dayPairs: faldPairs,
-          meta: 0,
-          prodTotalSup: faldTotSup,
-          prodTotalNs: 0,
-          diferencia: 0,
-          faltaAlmacen: 0,
-          extraSVal: s14Val,
-        },
-        {
-          id: 'c2_subtotal',
-          supervisorName: '',
-          moduleLabel: 'TOTAL CELDA 2',
-          isSubTotal: true,
-          dayPairs: c2Pairs,
-          meta: metaC2,
-          prodTotalSup: c2TotSup,
-          prodTotalNs: c2TotNs,
-          diferencia: roundCleanF(c2TotNs - c2TotSup),
-          faltaAlmacen: almacenC2,
-          extraSVal: s15Val,
-        }
-      );
-
-      const grandPairs = dayColStarts.map((_, idx) => ({
-        sup: roundCleanF(c1Pairs[idx].sup + c2Pairs[idx].sup),
-        ns: roundCleanF(c1Pairs[idx].ns + c2Pairs[idx].ns),
-      }));
-      const grandSup = roundCleanF(c1TotSup + c2TotSup);
-      const grandNs = roundCleanF(c1TotNs + c2TotNs);
-      summaryRowsList.push({
-        id: 'c1c2_grand_total',
-        supervisorName: 'TOTAL',
-        moduleLabel: 'C1 + C2',
-        isGrandTotal: true,
-        dayPairs: grandPairs,
-        meta: roundCleanF(metaC1 + metaC2),
-        prodTotalSup: grandSup,
-        prodTotalNs: grandNs,
-        diferencia: roundCleanF(grandNs - grandSup),
-        faltaAlmacen: roundCleanF(almacenC1 + almacenC2),
-        extraSVal: s16Val,
-      });
-    } else {
-      const lineDays = calcLineMetrics(selectedLine);
-      const almacenSingle = roundCleanF(
-        parseFloat(faltaAlmacenByLine[getAlmacenKeyForLine(selectedLine)] || '0') || 0
-      );
-      const supRow = vals[9] || [];
-      const supName = (supRow[0] || '').trim();
-      const modNum = (supRow[1] || selectedLine).trim();
-      const metaVal = roundCleanF(parseFloat(String(supRow[14] || '0').replace(/,/g, '')) || 0);
-
-      const pairs = dayColStarts.map((colIdx, idx) => {
-        const live = lineDays[idx];
-        return {
-          sup: roundCleanF(
-            live.hasData
-              ? live.sup
-              : parseFloat(String(supRow[colIdx] || '0').replace(/,/g, '')) || 0
-          ),
-          ns: roundCleanF(
-            live.hasData
-              ? live.ns
-              : parseFloat(String(supRow[colIdx + 1] || '0').replace(/,/g, '')) || 0
-          ),
-        };
-      });
-      const totSup = roundCleanF(pairs.reduce((a, b) => a + b.sup, 0));
-      const totNs = roundCleanF(pairs.reduce((a, b) => a + b.ns, 0) + almacenSingle);
-
-      summaryRowsList.push(
-        {
-          id: 'single_main',
-          lineKey: selectedLine,
-          supervisorName: supName,
-          moduleLabel: modNum,
-          dayPairs: pairs,
-          meta: metaVal,
-          prodTotalSup: totSup,
-          prodTotalNs: totNs,
-          diferencia: roundCleanF(totNs - totSup),
-          faltaAlmacen: almacenSingle,
-        },
-        {
-          id: 'single_total',
-          supervisorName: 'TOTAL',
-          moduleLabel: modNum,
-          isGrandTotal: true,
-          dayPairs: pairs,
-          meta: metaVal,
-          prodTotalSup: totSup,
-          prodTotalNs: totNs,
-          diferencia: roundCleanF(totNs - totSup),
-          faltaAlmacen: almacenSingle,
-        }
-      );
-    }
-
-    const subtitle =
-      diagnosticNotes.length > 0
-        ? `${baseSubtitle} | DIFERENCIA EN CAPTURA: ${diagnosticNotes.join(' • ')}`
-        : `${baseSubtitle} | ✓ CUADRADO CON BD CAPTURA`;
-
-    const c1OrdersList: ParsedSupervisorOrderRowF[] = [];
-    const c2OrdersList: ParsedSupervisorOrderRowF[] = [];
-    const singleOrdersList: ParsedSupervisorOrderRowF[] = [];
-    const hasFullWeekLoaded = DIAS_SEMANA.every((d) => Boolean(weekData[d]));
-
-    const lookupLiveReported = (contractRaw: string, poRaw = '') => {
-      const cUpper = contractRaw.trim().toUpperCase();
-      const pUpper = poRaw.trim().toUpperCase();
-      if (cUpper && liveReportedByContract.has(cUpper)) {
-        return liveReportedByContract.get(cUpper)!;
-      }
-      if (pUpper && liveReportedByContract.has(pUpper)) {
-        return liveReportedByContract.get(pUpper)!;
-      }
-      const baseFromContract = cUpper.replace(/[A-Z]+$/, '');
-      if (baseFromContract && liveReportedByContract.has(baseFromContract)) {
-        return liveReportedByContract.get(baseFromContract)!;
-      }
-      return undefined;
-    };
-
-    const wipC1 = wipOrdersByLine['CELDA 1'] || [];
-    const wipC2 = wipOrdersByLine['CELDA 2'] || [];
-    const wipSingle = wipOrdersByLine[selectedLine] || [];
-
-    if (isDualC1C2) {
-      if (wipC1.length > 0) {
-        wipC1.forEach((w, idx) => {
-          const liveRep = lookupLiveReported(w.contrato, w.po);
-          const repNum = liveRep !== undefined ? liveRep : 0;
-          const baseWipPc = parseFloat(String(w.pc || '').replace(/,/g, ''));
-          const hasValidBasePc = !Number.isNaN(baseWipPc);
-          const pcNum = hasValidBasePc ? Math.max(0, roundCleanF(baseWipPc)) : 0;
-          c1OrdersList.push({
-            id: `wip_c1_${idx}_${w.contrato}`,
-            orderNo: w.orderNo,
-            shippingPo: w.po,
-            shippingQty: w.qty,
-            shippingStyle: w.style,
-            shippingColor: w.color,
-            contrato: w.contrato,
-            reportado: String(repNum),
-            ed: w.ed || '0',
-            pcRaw: hasValidBasePc ? String(pcNum) : w.pc || '0',
-            pcNum,
-            isPcZero: hasValidBasePc && pcNum === 0,
-          });
-        });
-      } else {
-        for (let r = 19; r < vals.length; r++) {
-          const row = vals[r] || [];
-          const c1Ord = (row[0] || '').trim();
-          const c1Cont = (row[1] || '').trim();
-          const c1RepSheet = (row[2] || '').trim();
-          const c1Ed = (row[3] || '').trim();
-          const c1PcSheet = (row[4] || '').trim();
-
-          if (c1Cont && c1Cont.toUpperCase() !== 'CONTRATO.') {
-            const liveRep = lookupLiveReported(c1Cont);
-            const sheetRepNum = parseFloat(c1RepSheet.replace(/,/g, '')) || 0;
-            const resolvedRep =
-              liveRep !== undefined
-                ? liveRep
-                : hasFullWeekLoaded
-                ? 0
-                : sheetRepNum;
-            const repStr = String(resolvedRep);
-            const pcNum = parseFloat(c1PcSheet.replace(/,/g, ''));
-            const isZero = c1PcSheet !== '' && !Number.isNaN(pcNum) && pcNum === 0;
-            c1OrdersList.push({
-              id: `c1_${r}_${c1Cont}`,
-              orderNo: c1Ord,
-              shippingPo: '',
-              shippingQty: '',
-              shippingStyle: '',
-              shippingColor: '',
-              contrato: c1Cont,
-              reportado: repStr,
-              ed: c1Ed,
-              pcRaw: c1PcSheet,
-              pcNum: Number.isNaN(pcNum) ? 0 : pcNum,
-              isPcZero: isZero,
-            });
-          }
-        }
-      }
-
-      if (wipC2.length > 0) {
-        wipC2.forEach((w, idx) => {
-          const liveRep = lookupLiveReported(w.contrato, w.po);
-          const repNum = liveRep !== undefined ? liveRep : 0;
-          const baseWipPc = parseFloat(String(w.pc || '').replace(/,/g, ''));
-          const hasValidBasePc = !Number.isNaN(baseWipPc);
-          const pcNum = hasValidBasePc ? Math.max(0, roundCleanF(baseWipPc)) : 0;
-          c2OrdersList.push({
-            id: `wip_c2_${idx}_${w.contrato}`,
-            orderNo: w.orderNo,
-            shippingPo: w.po,
-            shippingQty: w.qty,
-            shippingStyle: w.style,
-            shippingColor: w.color,
-            contrato: w.contrato,
-            reportado: String(repNum),
-            ed: w.ed || '0',
-            pcRaw: hasValidBasePc ? String(pcNum) : w.pc || '0',
-            pcNum,
-            isPcZero: hasValidBasePc && pcNum === 0,
-          });
-        });
-      } else {
-        for (let r = 19; r < vals.length; r++) {
-          const row = vals[r] || [];
-          const c2Ord = (row[6] || '').trim();
-          const c2Cont = (row[7] || '').trim();
-          const c2RepSheet = (row[8] || '').trim();
-          const c2Ed = (row[9] || '').trim();
-          const c2PcSheet = (row[10] || '').trim();
-
-          if (c2Cont && c2Cont.toUpperCase() !== 'CONTRATO.') {
-            const liveRep = lookupLiveReported(c2Cont);
-            const sheetRepNum = parseFloat(c2RepSheet.replace(/,/g, '')) || 0;
-            const resolvedRep =
-              liveRep !== undefined
-                ? liveRep
-                : hasFullWeekLoaded
-                ? 0
-                : sheetRepNum;
-            const repStr = String(resolvedRep);
-            const pcNum = parseFloat(c2PcSheet.replace(/,/g, ''));
-            const isZero = c2PcSheet !== '' && !Number.isNaN(pcNum) && pcNum === 0;
-            c2OrdersList.push({
-              id: `c2_${r}_${c2Cont}`,
-              orderNo: c2Ord,
-              shippingPo: '',
-              shippingQty: '',
-              shippingStyle: '',
-              shippingColor: '',
-              contrato: c2Cont,
-              reportado: repStr,
-              ed: c2Ed,
-              pcRaw: c2PcSheet,
-              pcNum: Number.isNaN(pcNum) ? 0 : pcNum,
-              isPcZero: isZero,
-            });
-          }
-        }
-      }
-    } else if (wipSingle.length > 0) {
-      wipSingle.forEach((w, idx) => {
-        const liveRepMatch = lookupLiveReported(w.contrato, w.po);
-        const effectiveRepNum = liveRepMatch !== undefined ? liveRepMatch : 0;
-        const baseWipPc = parseFloat(String(w.pc || '').replace(/,/g, ''));
-        const hasValidBasePc = !Number.isNaN(baseWipPc);
-        const effectivePcNum = hasValidBasePc ? Math.max(0, roundCleanF(baseWipPc)) : 0;
-
-        singleOrdersList.push({
-          id: `wip_s_${idx}_${w.po}_${w.contrato}`,
-          orderNo: w.orderNo,
-          shippingPo: w.po,
-          shippingQty: w.qty,
-          shippingStyle: w.style,
-          shippingColor: w.color,
-          contrato: w.contrato,
-          reportado: String(effectiveRepNum),
-          ed: w.ed || '0',
-          pcRaw: hasValidBasePc ? String(effectivePcNum) : w.pc || '0',
-          pcNum: effectivePcNum,
-          isPcZero: hasValidBasePc && effectivePcNum === 0,
-        });
-      });
-    } else {
-      for (let r = 16; r < vals.length; r++) {
-        const row = vals[r] || [];
-        const orderNo = (row[0] || '').trim();
-        const shippingPo = (row[1] || '').trim();
-        const shippingQty = (row[2] || '').trim();
-        const shippingStyle = (row[3] || '').trim();
-        const shippingColor = (row[4] || '').trim();
-        const contrato = (row[6] || '').trim();
-        const reportadoSheet = (row[7] || '').trim();
-        const ed = (row[8] || '').trim();
-        const pcRawSheet = (row[9] || '').trim();
-
-        if (!shippingPo && !contrato && !shippingStyle) continue;
-        if (contrato.toUpperCase() === 'CONTRATO.') continue;
-
-        const sheetRepNum = parseFloat(reportadoSheet.replace(/,/g, '')) || 0;
-        const liveRepMatch = lookupLiveReported(contrato, shippingPo);
-
-        const effectiveRepNum =
-          liveRepMatch !== undefined
-            ? liveRepMatch
-            : hasFullWeekLoaded
-            ? 0
-            : sheetRepNum;
-        const effectiveRepStr = String(effectiveRepNum);
-
-        const parsedBasePc = parseFloat(pcRawSheet.replace(/,/g, ''));
-        const hasValidBasePc = !Number.isNaN(parsedBasePc);
-        const effectivePcNum = hasValidBasePc ? Math.max(0, roundCleanF(parsedBasePc)) : 0;
-        const effectivePcStr = hasValidBasePc ? String(effectivePcNum) : pcRawSheet;
-        const isPcZero = hasValidBasePc && effectivePcNum === 0;
-
-        singleOrdersList.push({
-          id: `s_${r}_${shippingPo}_${contrato}`,
-          orderNo,
-          shippingPo,
-          shippingQty,
-          shippingStyle,
-          shippingColor,
-          contrato,
-          reportado: effectiveRepStr,
-          ed,
-          pcRaw: effectivePcStr,
-          pcNum: effectivePcNum,
-          isPcZero,
-        });
-      }
-    }
-
-    return {
-      isDualC1C2,
-      title,
-      subtitle,
-      semana,
-      dayHeaders,
-      totalPlusRevHeaderTop,
-      totalPlusRevHeaderValue,
-      summaryRows: summaryRowsList,
-      singleOrders: singleOrdersList,
-      c1Title: (vals[17]?.[1] || 'FULL DYE CELDA 1').trim(),
-      c1Orders: c1OrdersList,
-      c2Title: (vals[17]?.[7] || 'FULL DYE CELDA 2').trim(),
-      c2Orders: c2OrdersList,
-    };
-  }, [
-    supervisorSheet,
-    selectedLine,
-    selectedFileId,
-    weekData,
-    draftCells,
-    faltaAlmacenByLine,
-    getAlmacenKeyForLine,
-    isOrderExcludedFromReport,
-    wipOrdersByLine,
-  ]);
+  const parsedSupervisor = useMemo(
+    () =>
+      computeParsedSupervisorF({
+        supervisorSheet,
+        selectedLine,
+        selectedFileId,
+        weekData,
+        draftCells,
+        faltaAlmacenByLine,
+        getAlmacenKeyForLine,
+        isOrderExcludedFromReport,
+        wipOrdersByLine,
+      }),
+    [
+      supervisorSheet,
+      selectedLine,
+      selectedFileId,
+      weekData,
+      draftCells,
+      faltaAlmacenByLine,
+      getAlmacenKeyForLine,
+      isOrderExcludedFromReport,
+      wipOrdersByLine,
+    ]
+  );
 
   const visibleC1Orders = useMemo(() => {
     if (!parsedSupervisor) return [];
@@ -2483,418 +1818,32 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     });
   }, []);
 
-  const weeklyValidation = useMemo(() => {
-    const poMap = new Map<
-      string,
-      {
-        po: string;
-        totalReportadoWeek: number;
-        maxPide: number;
-        isTeamSpirit: boolean;
-        isSharedPO: boolean;
-        occurrences: POOccurrenceDetailF[];
-      }
-    >();
+  const weeklyValidation = useMemo(
+    () =>
+      computeWeeklyValidationF({
+        weekData,
+        linesData,
+        draftCells,
+        selectedDay,
+        isOrderExcludedFromReport,
+      }),
+    [weekData, linesData, draftCells, selectedDay, isOrderExcludedFromReport]
+  );
 
-    for (const dayKey of DIAS_SEMANA) {
-      const dayBlocks = weekData[dayKey];
-      if (!dayBlocks) continue;
+  const parallelPoRows = useMemo(
+    () => computeParallelPoRowsF(parallelEditingPo, weekData, draftCells),
+    [parallelEditingPo, weekData, draftCells]
+  );
 
-      for (const lineKey of LINEAS_CUADRE_F) {
-        const blk = dayBlocks[lineKey];
-        if (!blk) continue;
-
-        for (const r of blk.rows) {
-          const ordenKey = `${dayKey}_${lineKey}_${r.rowNumber}_orden`;
-          const repKey = `${dayKey}_${lineKey}_${r.rowNumber}_reportado`;
-          const comKey = `${dayKey}_${lineKey}_${r.rowNumber}_comentario`;
-
-          const effectiveOrden = (
-            draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
-          )
-            .trim()
-            .toUpperCase();
-
-          if (!effectiveOrden) continue;
-
-          const effectiveRep =
-            draftCells[repKey] !== undefined
-              ? parseFloat(draftCells[repKey]) || 0
-              : Number(r.reportado) || 0;
-          const effectiveCap = Number(r.capturado) || 0;
-          const effectivePide = Number(r.pide) || 0;
-          const effectiveCom =
-            draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
-
-          if (parsePriorWeekCaptureF(effectiveCom).isPrior) continue;
-          if (isOrderExcludedFromReport(lineKey, effectiveOrden)) continue;
-
-          const rowIsTS = detectsTeamSpiritF(effectiveOrden, effectiveCom, r.estilo);
-          const rowIsShared = detectsSharedCommentF(effectiveCom);
-
-          if (!poMap.has(effectiveOrden)) {
-            poMap.set(effectiveOrden, {
-              po: effectiveOrden,
-              totalReportadoWeek: 0,
-              maxPide: 0,
-              isTeamSpirit: rowIsTS,
-              isSharedPO: rowIsShared,
-              occurrences: [],
-            });
-          }
-
-          const entry = poMap.get(effectiveOrden)!;
-          entry.totalReportadoWeek = roundCleanF(entry.totalReportadoWeek + effectiveRep);
-          if (rowIsTS) entry.isTeamSpirit = true;
-          if (rowIsShared) entry.isSharedPO = true;
-          if (effectivePide > entry.maxPide) entry.maxPide = effectivePide;
-          entry.occurrences.push({
-            day: dayKey,
-            line: lineKey,
-            rowNumber: r.rowNumber,
-            reportado: effectiveRep,
-            capturado: effectiveCap,
-            capturadoEn: (r.capturadoEn || '').trim(),
-            pide: effectivePide,
-            isTeamSpirit: rowIsTS,
-          });
-        }
-      }
-    }
-
-    const statusByPO = new Map<string, POValidationStatusF>();
-    const activeDayAlerts: POValidationStatusF[] = [];
-    const allWeekAlerts: POValidationStatusF[] = [];
-
-    poMap.forEach((entry, po) => {
-      const countByDay = new Map<DiaSemana, number>();
-      for (const occ of entry.occurrences) {
-        countByDay.set(occ.day, (countByDay.get(occ.day) || 0) + 1);
-      }
-
-      const sameDayDuplicateDays: DiaSemana[] = [];
-      countByDay.forEach((cnt, d) => {
-        if (cnt > 1) sameDayDuplicateDays.push(d);
-      });
-
-      const isSameDayDuplicateInActiveDay =
-        !entry.isSharedPO && !entry.isTeamSpirit && (countByDay.get(selectedDay) || 0) > 1;
-
-      const isOverPide =
-        !entry.isTeamSpirit && entry.maxPide > 0 && entry.totalReportadoWeek > entry.maxPide;
-      const excessAmount = isOverPide
-        ? roundCleanF(entry.totalReportadoWeek - entry.maxPide)
-        : 0;
-
-      const isMultiDayValidPartial =
-        !entry.isTeamSpirit &&
-        !entry.isSharedPO &&
-        entry.occurrences.length > 1 &&
-        sameDayDuplicateDays.length === 0 &&
-        !isOverPide;
-
-      const capByModule = new Map<string, number>();
-      const activeDayOccs = entry.occurrences.filter((o) => o.day === selectedDay);
-      for (const occ of activeDayOccs) {
-        capByModule.set(
-          occ.line,
-          roundCleanF((capByModule.get(occ.line) || 0) + occ.capturado)
-        );
-        if (occ.capturadoEn) {
-          const normCap = normalizeModuleCodeF(occ.capturadoEn);
-          if (normCap && normCap !== occ.line && !capByModule.has(normCap)) {
-            capByModule.set(normCap, 0);
-          }
-        }
-      }
-      const activeDayCapturedBreakdown: { label: string; qty: number }[] = [];
-      capByModule.forEach((qty, label) => {
-        activeDayCapturedBreakdown.push({ label, qty });
-      });
-
-      const status: POValidationStatusF = {
-        po,
-        totalReportadoWeek: entry.totalReportadoWeek,
-        maxPide: entry.maxPide,
-        occurrences: entry.occurrences,
-        activeDayCapturedBreakdown,
-        sameDayDuplicateDays,
-        isSameDayDuplicateInActiveDay,
-        isTeamSpirit: entry.isTeamSpirit,
-        isSharedPO: entry.isSharedPO,
-        isOverPide,
-        isMultiDayValidPartial,
-        excessAmount,
-      };
-
-      statusByPO.set(po, status);
-
-      const appearsInActiveDay = entry.occurrences.some((o) => o.day === selectedDay);
-      if (appearsInActiveDay && (isSameDayDuplicateInActiveDay || isOverPide)) {
-        activeDayAlerts.push(status);
-      }
-      if (
-        (!entry.isSharedPO && !entry.isTeamSpirit && sameDayDuplicateDays.length > 0) ||
-        isOverPide
-      ) {
-        allWeekAlerts.push(status);
-      }
-    });
-
-    const moduleMismatchAlerts: ModuleMismatchAlertF[] = [];
-    const allWeekModuleMismatches: (ModuleMismatchAlertF & { day: DiaSemana })[] = [];
-    const alertCountByLine: Record<string, number> = {};
-
-    for (const dayKey of DIAS_SEMANA) {
-      const dBlocks = weekData[dayKey];
-      if (!dBlocks) continue;
-      for (const lineKey of LINEAS_CUADRE_F) {
-        const blk = dBlocks[lineKey];
-        if (!blk) continue;
-        for (const r of blk.rows) {
-          const ordenKey = `${dayKey}_${lineKey}_${r.rowNumber}_orden`;
-          const repKey = `${dayKey}_${lineKey}_${r.rowNumber}_reportado`;
-          const comKey = `${dayKey}_${lineKey}_${r.rowNumber}_comentario`;
-
-          const effectiveOrden = (
-            draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
-          )
-            .trim()
-            .toUpperCase();
-          const effectiveRep =
-            draftCells[repKey] !== undefined
-              ? parseFloat(draftCells[repKey]) || 0
-              : Number(r.reportado) || 0;
-          const effectiveCom =
-            draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
-
-          if (parsePriorWeekCaptureF(effectiveCom).isPrior) continue;
-          if (isOrderExcludedFromReport(lineKey, effectiveOrden)) continue;
-
-          const st = effectiveOrden ? statusByPO.get(effectiveOrden) : undefined;
-          const rowIsSharedComment =
-            detectsSharedCommentF(effectiveCom) || Boolean(st?.isSharedPO);
-          const capturedNorm = r.capturadoEn ? normalizeModuleCodeF(r.capturadoEn) : '';
-          const hasModuleMismatch = Boolean(
-            !rowIsSharedComment && effectiveOrden && capturedNorm && capturedNorm !== lineKey
-          );
-
-          if (hasModuleMismatch) {
-            allWeekModuleMismatches.push({
-              day: dayKey,
-              po: effectiveOrden,
-              rowNumber: r.rowNumber,
-              reportedIn: lineKey,
-              capturedIn: r.capturadoEn.trim(),
-              reportado: effectiveRep,
-            });
-            if (dayKey === selectedDay) {
-              moduleMismatchAlerts.push({
-                po: effectiveOrden,
-                rowNumber: r.rowNumber,
-                reportedIn: lineKey,
-                capturedIn: r.capturadoEn.trim(),
-                reportado: effectiveRep,
-              });
-            }
-          }
-        }
-      }
-    }
-
-    for (const lineKey of LINEAS_CUADRE_F) {
-      let count = 0;
-      const blk = linesData[lineKey];
-      if (blk) {
-        for (const r of blk.rows) {
-          const ordenKey = `${selectedDay}_${lineKey}_${r.rowNumber}_orden`;
-          const comKey = `${selectedDay}_${lineKey}_${r.rowNumber}_comentario`;
-
-          const effectiveOrden = (
-            draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
-          )
-            .trim()
-            .toUpperCase();
-          const effectiveCom =
-            draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
-
-          if (parsePriorWeekCaptureF(effectiveCom).isPrior) continue;
-          if (isOrderExcludedFromReport(lineKey, effectiveOrden)) continue;
-
-          const st = effectiveOrden ? statusByPO.get(effectiveOrden) : undefined;
-          const hasDupOrExcess = Boolean(
-            st && (st.isSameDayDuplicateInActiveDay || st.isOverPide)
-          );
-
-          const rowIsSharedComment =
-            detectsSharedCommentF(effectiveCom) || Boolean(st?.isSharedPO);
-          const capturedNorm = r.capturadoEn ? normalizeModuleCodeF(r.capturadoEn) : '';
-          const hasModuleMismatch = Boolean(
-            !rowIsSharedComment && effectiveOrden && capturedNorm && capturedNorm !== lineKey
-          );
-
-          if (hasDupOrExcess || hasModuleMismatch) count++;
-        }
-      }
-      alertCountByLine[lineKey] = count;
-    }
-
-    return {
-      statusByPO,
-      activeDayAlerts,
-      moduleMismatchAlerts,
-      allWeekAlerts,
-      allWeekModuleMismatches,
-      alertCountByLine,
-    };
-  }, [weekData, linesData, draftCells, selectedDay, isOrderExcludedFromReport]);
-
-  const parallelPoRows = useMemo(() => {
-    if (!parallelEditingPo) return [];
-    const targetPo = parallelEditingPo.trim().toUpperCase();
-    const list: { day: DiaSemana; line: LineaCuadreF; row: CuadreFLineRow }[] = [];
-
-    for (const dayKey of DIAS_SEMANA) {
-      const dBlocks = weekData[dayKey];
-      if (!dBlocks) continue;
-      for (const lineKey of LINEAS_CUADRE_F) {
-        const blk = dBlocks[lineKey];
-        if (!blk) continue;
-        for (const r of blk.rows) {
-          const ordenKey = `${dayKey}_${lineKey}_${r.rowNumber}_orden`;
-          const effOrden = (
-            draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
-          )
-            .trim()
-            .toUpperCase();
-          if (effOrden === targetPo) {
-            list.push({ day: dayKey, line: lineKey, row: r });
-          }
-        }
-      }
-    }
-    return list;
-  }, [parallelEditingPo, weekData, draftCells]);
-
-  const faltaPorCapturarByModule = useMemo(() => {
-    const orderMap = new Map<
-      string,
-      {
-        module: LineaCuadreF;
-        orden: string;
-        estilo: string;
-        color: string;
-        reportado: number;
-        capturado: number;
-        falta: number;
-        days: string[];
-        isTS: boolean;
-      }
-    >();
-
-    for (const dayKey of DIAS_SEMANA) {
-      const dayBlocks = weekData[dayKey];
-      if (!dayBlocks) continue;
-      for (const lineKey of LINEAS_CUADRE_F) {
-        const blk = dayBlocks[lineKey];
-        if (!blk) continue;
-        for (const r of blk.rows) {
-          const ordenKey = `${dayKey}_${lineKey}_${r.rowNumber}_orden`;
-          const repKey = `${dayKey}_${lineKey}_${r.rowNumber}_reportado`;
-          const comKey = `${dayKey}_${lineKey}_${r.rowNumber}_comentario`;
-
-          const effOrden = (
-            draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
-          )
-            .trim()
-            .toUpperCase();
-          if (!effOrden) continue;
-          const effCom =
-            draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
-          if (parsePriorWeekCaptureF(effCom).isPrior) continue;
-          if (isOrderExcludedFromReport(lineKey, effOrden)) continue;
-
-          const effRep =
-            draftCells[repKey] !== undefined
-              ? parseFloat(draftCells[repKey]) || 0
-              : Number(r.reportado) || 0;
-          const effCap = Number(r.capturado) || 0;
-          const isTS = detectsTeamSpiritF(effOrden, effCom, r.estilo);
-          const k = `${lineKey}::${effOrden}`;
-
-          if (!orderMap.has(k)) {
-            orderMap.set(k, {
-              module: lineKey,
-              orden: effOrden,
-              estilo: r.estilo || '',
-              color: r.color || '',
-              reportado: 0,
-              capturado: 0,
-              falta: 0,
-              days: [],
-              isTS,
-            });
-          }
-          const item = orderMap.get(k)!;
-          item.reportado = roundCleanF(item.reportado + effRep);
-          item.capturado = roundCleanF(item.capturado + effCap);
-          if (!item.days.includes(dayKey.slice(0, 3))) item.days.push(dayKey.slice(0, 3));
-        }
-      }
-    }
-
-    const byModule: Record<
-      LineaCuadreF,
-      {
-        module: LineaCuadreF;
-        items: {
-          orden: string;
-          estilo: string;
-          color: string;
-          reportado: number;
-          capturado: number;
-          falta: number;
-          days: string[];
-        }[];
-        totalFalta: number;
-      }
-    > = {} as any;
-
-    for (const m of LINEAS_CUADRE_F) {
-      byModule[m] = { module: m, items: [], totalFalta: 0 };
-    }
-
-    let grandFaltaPcs = 0;
-    let grandFaltaOrders = 0;
-
-    orderMap.forEach((item) => {
-      if (item.isTS && item.capturado > 0) return;
-      const gap = roundCleanF(item.reportado - item.capturado);
-      if (gap > 0 || (item.reportado > 0 && item.capturado === 0)) {
-        const pendingPcs = gap > 0 ? gap : item.reportado;
-        byModule[item.module].items.push({
-          orden: item.orden,
-          estilo: item.estilo,
-          color: item.color,
-          reportado: item.reportado,
-          capturado: item.capturado,
-          falta: pendingPcs,
-          days: item.days,
-        });
-        byModule[item.module].totalFalta = roundCleanF(
-          byModule[item.module].totalFalta + pendingPcs
-        );
-        grandFaltaPcs = roundCleanF(grandFaltaPcs + pendingPcs);
-        grandFaltaOrders++;
-      }
-    });
-
-    return {
-      modules: LINEAS_CUADRE_F.map((m) => byModule[m]),
-      grandFaltaPcs,
-      grandFaltaOrders,
-    };
-  }, [weekData, draftCells, isOrderExcludedFromReport]);
+  const faltaPorCapturarByModule = useMemo(
+    () =>
+      computeFaltaPorCapturarF({
+        weekData,
+        draftCells,
+        isOrderExcludedFromReport,
+      }),
+    [weekData, draftCells, isOrderExcludedFromReport]
+  );
 
   const effectiveSumReportadoByLine = useMemo(() => {
     const sums: Record<string, number> = {};
@@ -3006,15 +1955,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     if (lastNonEmpty) return lastNonEmpty.rowNumber;
     return insertAnchorRow;
   }, [selectedRowNumbers, linesData, selectedLine, insertAnchorRow]);
-
-  const filteredSummaryRows = useMemo(() => {
-    const q = summarySearchTerm.trim().toLowerCase();
-    if (!q) return summaryRows;
-    return summaryRows.filter((rowVals, rIdx) => {
-      if (rIdx < 2) return true;
-      return rowVals.some((cell) => String(cell || '').toLowerCase().includes(q));
-    });
-  }, [summaryRows, summarySearchTerm]);
 
   const activeWeekBadgeLabel = useMemo(() => {
     if (selectedFileId === '') return 'Semana Actual (Activa)';
@@ -3325,7 +2265,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         ))}
       </div>
 
-      {/* PANTALLA COMPLETA: MODO DIGITACIÓN */}
       {isModoDigitacionOpen && (
         <CuadreFModoDigitacionView
           weekData={weekData}
@@ -3356,7 +2295,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         />
       )}
 
-      {/* VISTA ESPECIAL EN PANTALLA COMPLETA: MODO CUADRE */}
       {activeView === 'MODO_CUADRE' && (
         <CuadreFModoCuadreView
           weekData={weekData}
@@ -3391,1052 +2329,70 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         />
       )}
 
-      {/* VISTA 1: INICIO / AVISOS */}
       {activeView === 'DIAS_LINEAS' && (
-        <div className="space-y-4">
-          <div
-            className={`grid grid-cols-1 ${
-              parallelEditingPo ? 'xl:grid-cols-12 gap-4 items-start' : ''
-            }`}
-          >
-            <div className={parallelEditingPo ? 'xl:col-span-6 space-y-3' : 'space-y-3'}>
-              {weeklyValidation.allWeekAlerts.length > 0 && (
-                <div className="p-3.5 rounded-2xl bg-rose-500/20 border border-rose-500/60 text-rose-100 text-xs space-y-2 shadow-[0_0_20px_rgba(244,63,94,0.2)]">
-                  <div className="flex items-center justify-between gap-2 font-black uppercase text-rose-300">
-                    <div className="flex items-center gap-2">
-                      <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 animate-pulse" />
-                      <span>
-                        ¡Revisar y Corregir PO en Toda la Semana ({weeklyValidation.allWeekAlerts.length})!
-                      </span>
-                    </div>
-                    <span className="text-[10px] font-normal text-rose-200">
-                      Haz clic en un aviso para editarlo en paralelo
-                    </span>
-                  </div>
-
-                  <div className="space-y-1.5 max-h-64 overflow-y-auto custom-scrollbar pr-1">
-                    {weeklyValidation.allWeekAlerts.map((alert) => {
-                      const locationsText = alert.occurrences
-                        .map((o) => `${o.day} [${o.line} #${o.rowNumber}: ${o.reportado} pcs]`)
-                        .join(' + ');
-                      const isEditingThis = parallelEditingPo === alert.po;
-
-                      return (
-                        <button
-                          key={alert.po}
-                          type="button"
-                          onClick={() => setParallelEditingPo(alert.po)}
-                          className={`w-full text-left flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border transition-all cursor-pointer ${
-                            isEditingThis
-                              ? 'bg-rose-600/45 border-white ring-2 ring-white/60'
-                              : 'bg-rose-950/65 hover:bg-rose-900/70 border-rose-500/40'
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono font-black text-white bg-rose-600 px-2 py-0.5 rounded">
-                              {alert.po}
-                            </span>
-
-                            {alert.isOverPide && (
-                              <span className="font-bold text-rose-200">
-                                Excede Pide{alert.isSharedPO ? ' (Compartido)' : ''}:{' '}
-                                <strong className="text-white">{alert.totalReportadoWeek}</strong> vs{' '}
-                                <strong className="text-amber-300">{alert.maxPide}</strong> (
-                                <strong className="text-rose-300">+{alert.excessAmount}</strong>)
-                              </span>
-                            )}
-
-                            {alert.sameDayDuplicateDays.length > 0 && !alert.isOverPide && (
-                              <span className="font-bold text-rose-200">
-                                Repetido en {alert.sameDayDuplicateDays.join(', ')}
-                              </span>
-                            )}
-
-                            <span className="text-gray-300 font-mono text-[11px]">
-                              → <strong>{locationsText}</strong>
-                            </span>
-                          </div>
-
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/15 text-white text-[10px] font-black shrink-0">
-                            <Edit3 className="w-3 h-3" />
-                            <span>{isEditingThis ? 'Editando' : 'Editar'}</span>
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {weeklyValidation.allWeekModuleMismatches.length > 0 && (
-                <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-400/60 text-amber-100 text-xs space-y-2 shadow-[0_0_20px_rgba(245,158,11,0.15)]">
-                  <div className="flex items-center justify-between gap-2 font-black uppercase text-amber-300">
-                    <div className="flex items-center gap-2">
-                      <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
-                      <span>
-                        ¡Diferencias de Módulo en Toda la Semana ({weeklyValidation.allWeekModuleMismatches.length})!
-                      </span>
-                    </div>
-                    <span className="text-[10px] font-normal text-amber-200">
-                      Clic para editar en paralelo
-                    </span>
-                  </div>
-
-                  <div className="space-y-1.5 max-h-64 overflow-y-auto custom-scrollbar pr-1">
-                    {weeklyValidation.allWeekModuleMismatches.map((m, idx) => {
-                      const isEditingThis = parallelEditingPo === m.po;
-                      return (
-                        <button
-                          key={`${m.day}_${m.po}_${m.reportedIn}_${m.rowNumber}_${idx}`}
-                          type="button"
-                          onClick={() => setParallelEditingPo(m.po)}
-                          className={`w-full text-left flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border transition-all cursor-pointer ${
-                            isEditingThis
-                              ? 'bg-amber-500/35 border-white ring-2 ring-white/60'
-                              : 'bg-amber-950/65 hover:bg-amber-900/70 border-amber-500/40'
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="px-2 py-0.5 rounded bg-slate-900 text-amber-300 font-mono text-[10px] font-black">
-                              {m.day}
-                            </span>
-                            <span className="font-mono font-black text-black bg-amber-400 px-2 py-0.5 rounded">
-                              {m.po}
-                            </span>
-                            <span>
-                              Reportado en <strong className="text-[#00f2fe]">{m.reportedIn}</strong>{' '}
-                              (Fila <strong>#{m.rowNumber}</strong>, {m.reportado} pcs), capturado en{' '}
-                              <strong className="text-amber-300">{m.capturedIn}</strong>.
-                            </span>
-                          </div>
-
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/15 text-white text-[10px] font-black shrink-0">
-                            <Edit3 className="w-3 h-3" />
-                            <span>{isEditingThis ? 'Editando' : 'Editar'}</span>
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {weeklyValidation.allWeekAlerts.length === 0 &&
-                weeklyValidation.allWeekModuleMismatches.length === 0 && (
-                  <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2 font-bold">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>
-                      Sin errores de PO ni diferencias de módulo en toda la semana. Todo cuadrado.
-                    </span>
-                  </div>
-                )}
-            </div>
-
-            {parallelEditingPo && (
-              <div className="xl:col-span-6 bg-[#12161f] border-2 border-[#00f2fe]/60 rounded-2xl p-4 shadow-2xl space-y-3">
-                <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2.5">
-                  <div className="flex items-center gap-2">
-                    <div className="p-1.5 rounded-lg bg-[#00f2fe]/20 text-[#00f2fe]">
-                      <Edit3 className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <h3 className="text-xs font-black uppercase text-white flex items-center gap-2">
-                        <span>Edición en Paralelo • PO</span>
-                        <span className="px-2 py-0.5 rounded bg-[#00f2fe] text-black font-mono">
-                          {parallelEditingPo}
-                        </span>
-                      </h3>
-                      <p className="text-[11px] text-gray-400">
-                        {parallelPoRows.length} aparición(es) en toda la semana • Edita directo y presiona Enter
-                      </p>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setParallelEditingPo(null)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-rose-600 text-gray-200 hover:text-white text-xs font-black cursor-pointer transition-colors"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                    <span>Cerrar</span>
-                  </button>
-                </div>
-
-                {parallelPoRows.length === 0 ? (
-                  <div className="py-8 text-center text-xs text-emerald-300 font-bold">
-                    ✓ Este PO ya fue corregido o no tiene filas pendientes.
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto max-h-[340px] custom-scrollbar border border-white/10 rounded-xl bg-[#0d1017]">
-                    <table className="w-full text-left text-xs border-collapse">
-                      <thead className="sticky top-0 bg-[#161b26] text-[10px] font-black uppercase text-gray-400 border-b border-white/10">
-                        <tr>
-                          <th className="py-2 px-2.5">Día / Mód</th>
-                          <th className="py-2 px-2">Cap. PO_NS</th>
-                          <th className="py-2 px-2 text-[#00f2fe]">Orden</th>
-                          <th className="py-2 px-2 text-right text-emerald-400">Reportado</th>
-                          <th className="py-2 px-2 text-right">Pide / Cap</th>
-                          <th className="py-2 px-2 text-purple-300">Comentario</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-white/10">
-                        {parallelPoRows.map(({ day, line, row }) => {
-                          const ordenKey = `${day}_${line}_${row.rowNumber}_orden`;
-                          const repKey = `${day}_${line}_${row.rowNumber}_reportado`;
-                          const comKey = `${day}_${line}_${row.rowNumber}_comentario`;
-
-                          const ordenVal =
-                            draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : row.orden;
-                          const repVal =
-                            draftCells[repKey] !== undefined
-                              ? draftCells[repKey]
-                              : String(row.reportado);
-                          const comVal =
-                            draftCells[comKey] !== undefined ? draftCells[comKey] : row.comentario;
-
-                          return (
-                            <tr
-                              key={`${day}_${line}_${row.rowNumber}`}
-                              className="hover:bg-white/5"
-                            >
-                              <td className="py-2 px-2.5 whitespace-nowrap">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedDay(day);
-                                    setSelectedLine(line);
-                                    setIsModoDigitacionOpen(true);
-                                  }}
-                                  title="Abrir esta fila en Modo Digitación"
-                                  className="px-2 py-1 rounded bg-slate-800 hover:bg-[#00f2fe] text-amber-300 hover:text-black font-mono text-[10px] font-black transition-colors cursor-pointer"
-                                >
-                                  {day.slice(0, 3)} • {line} #{row.rowNumber}
-                                </button>
-                              </td>
-
-                              <td className="py-2 px-2 font-mono text-[11px] font-bold text-amber-300">
-                                {row.capturadoEn || '—'}
-                              </td>
-
-                              <td className="py-2 px-2">
-                                <input
-                                  type="text"
-                                  disabled={isReadOnlyBackup}
-                                  value={ordenVal}
-                                  onChange={(e) =>
-                                    setDraftCells((prev) => ({
-                                      ...prev,
-                                      [ordenKey]: e.target.value.toUpperCase(),
-                                    }))
-                                  }
-                                  onBlur={(e) => {
-                                    const val = e.target.value.toUpperCase();
-                                    if (val.trim() !== String(row.orden || '').trim().toUpperCase()) {
-                                      commitCellChange(row, 'orden', val, line, day);
-                                    }
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') e.currentTarget.blur();
-                                  }}
-                                  className="w-28 px-2 py-1 rounded bg-[#12161f] border border-white/15 focus:border-[#00f2fe] font-mono text-xs font-bold text-[#00f2fe] uppercase outline-none"
-                                />
-                              </td>
-
-                              <td className="py-2 px-2 text-right">
-                                <input
-                                  type="number"
-                                  disabled={isReadOnlyBackup}
-                                  value={repVal}
-                                  onChange={(e) =>
-                                    setDraftCells((prev) => ({
-                                      ...prev,
-                                      [repKey]: e.target.value,
-                                    }))
-                                  }
-                                  onBlur={(e) => {
-                                    const val = e.target.value;
-                                    if (
-                                      roundCleanF(Number(val) || 0) !==
-                                      roundCleanF(Number(row.reportado) || 0)
-                                    ) {
-                                      commitCellChange(row, 'reportado', val, line, day);
-                                    }
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') e.currentTarget.blur();
-                                  }}
-                                  className="w-20 px-2 py-1 text-right rounded bg-[#12161f] border border-emerald-500/40 focus:border-emerald-400 font-mono text-xs font-black text-emerald-300 outline-none"
-                                />
-                              </td>
-
-                              <td className="py-2 px-2 text-right font-mono text-[11px] whitespace-nowrap">
-                                <span className="text-amber-300">{row.pide}</span> /{' '}
-                                <span className="text-white font-bold">{row.capturado}</span>
-                              </td>
-
-                              <td className="py-2 px-2">
-                                <input
-                                  type="text"
-                                  disabled={isReadOnlyBackup}
-                                  value={comVal}
-                                  placeholder="Nota..."
-                                  onChange={(e) =>
-                                    setDraftCells((prev) => ({
-                                      ...prev,
-                                      [comKey]: e.target.value,
-                                    }))
-                                  }
-                                  onBlur={(e) => {
-                                    const val = e.target.value;
-                                    if (val.trim() !== String(row.comentario || '').trim()) {
-                                      commitCellChange(row, 'comentario', val, line, day);
-                                    }
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') e.currentTarget.blur();
-                                  }}
-                                  className="w-32 px-2 py-1 rounded bg-[#12161f] border border-white/15 focus:border-purple-400 text-[11px] text-gray-200 outline-none"
-                                />
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="bg-[#12161f] border border-white/10 rounded-2xl p-3.5">
-              <div className="text-[10px] font-bold uppercase text-gray-400">
-                Total Reportado ({selectedDay})
-              </div>
-              <div className="text-xl font-black font-mono text-pink-400 mt-1">
-                {dayTotals.reportado.toLocaleString()}
-              </div>
-            </div>
-            <div className="bg-[#12161f] border border-white/10 rounded-2xl p-3.5">
-              <div className="text-[10px] font-bold uppercase text-gray-400">
-                Total Pide ({selectedDay})
-              </div>
-              <div className="text-xl font-black font-mono text-amber-300 mt-1">
-                {dayTotals.pide.toLocaleString()}
-              </div>
-            </div>
-            <div className="bg-[#12161f] border border-white/10 rounded-2xl p-3.5">
-              <div className="text-[10px] font-bold uppercase text-gray-400">
-                Total Capturado N/S ({selectedDay})
-              </div>
-              <div className="text-xl font-black font-mono text-emerald-400 mt-1">
-                {dayTotals.capturado.toLocaleString()}
-              </div>
-            </div>
-            <div className="bg-[#12161f] border border-white/10 rounded-2xl p-3.5">
-              <div className="text-[10px] font-bold uppercase text-gray-400">
-                Diferencia (Capturado - Reportado)
-              </div>
-              <div
-                className={`text-xl font-black font-mono mt-1 ${
-                  dayTotals.diferencia === 0
-                    ? 'text-emerald-400'
-                    : dayTotals.diferencia > 0
-                    ? 'text-[#00f2fe]'
-                    : 'text-rose-400'
-                }`}
-              >
-                {dayTotals.diferencia > 0 ? `+${dayTotals.diferencia}` : dayTotals.diferencia}
-              </div>
-            </div>
-          </div>
-
-          <div className="bg-[#12161f] border border-white/10 rounded-2xl p-4 space-y-3 shadow-lg">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center bg-[#0d1017] p-1 rounded-xl border border-white/10 gap-1">
-                {DIAS_SEMANA.map((dia) => (
-                  <button
-                    key={dia}
-                    type="button"
-                    onClick={() => setSelectedDay(dia)}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                      selectedDay === dia
-                        ? 'bg-[#00f2fe] text-[#0b0e14]'
-                        : 'text-gray-400 hover:text-white'
-                    }`}
-                  >
-                    {dia}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsSupervisorModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-black border border-amber-400/50 text-xs font-black transition-all cursor-pointer"
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  <span>Hoja Supervisor ({supervisorTabName})</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setIsPrintModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#00f2fe]/15 hover:bg-[#00f2fe] text-[#00f2fe] hover:text-[#0b0e14] border border-[#00f2fe]/40 text-xs font-black transition-all cursor-pointer"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>Imprimir {supervisorTabName}</span>
-                </button>
-
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    placeholder="Buscar PO en todos los módulos..."
-                    value={searchTerm}
-                    onChange={(e) => setSearchTerm(e.target.value)}
-                    className={`pl-8 pr-7 py-1.5 rounded-xl bg-[#0d1017] border text-xs text-white placeholder-gray-500 outline-none w-64 transition-colors ${
-                      isGlobalSearchActive
-                        ? 'border-[#00f2fe] shadow-[0_0_12px_rgba(0,242,254,0.2)]'
-                        : 'border-white/10 focus:border-[#00f2fe]'
-                    }`}
-                  />
-                  {isGlobalSearchActive && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchTerm('')}
-                      title="Limpiar búsqueda"
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white cursor-pointer"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {!isGlobalSearchActive ? (
-              <div className="space-y-2.5 pt-2 border-t border-white/10">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="inline-flex items-center gap-1 text-[11px] font-black uppercase text-gray-400 mr-1">
-                      <Layers className="w-3.5 h-3.5 text-[#39ff14]" />
-                      <span>Módulo:</span>
-                    </div>
-
-                    {LINEAS_CUADRE_F.map((lineKey) => {
-                      const blk = linesData[lineKey];
-                      const totalCap = blk ? Number(blk.sumCapturado) || 0 : 0;
-                      const totalRep = effectiveSumReportadoByLine[lineKey] || 0;
-                      const isSelected = selectedLine === lineKey;
-                      const lineAlertCount = weeklyValidation.alertCountByLine[lineKey] || 0;
-
-                      return (
-                        <button
-                          key={lineKey}
-                          type="button"
-                          onClick={() => setSelectedLine(lineKey)}
-                          className={`px-3.5 py-2 rounded-xl border text-xs font-black transition-all flex items-center gap-2 cursor-pointer ${
-                            lineAlertCount > 0
-                              ? isSelected
-                                ? 'bg-rose-500/25 border-rose-400 text-rose-200'
-                                : 'bg-rose-500/15 border-rose-500/50 text-rose-300 hover:border-rose-400'
-                              : isSelected
-                              ? 'bg-[#39ff14]/20 border-[#39ff14]/60 text-[#39ff14]'
-                              : 'bg-[#0d1017] border-white/10 text-gray-300 hover:border-white/30'
-                          }`}
-                        >
-                          <span>{lineKey}</span>
-                          <span className="px-1.5 py-0.5 rounded bg-black/40 font-mono text-[10px] text-white">
-                            Cap: {totalCap} / Rep: {totalRep}
-                          </span>
-                          {lineAlertCount > 0 && (
-                            <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white font-mono text-[9px] font-black">
-                              {lineAlertCount} REV
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {!isReadOnlyBackup && moduleSubMode === 'CAPTURA' && (
-                    <div className="flex flex-wrap items-center gap-2 bg-[#0d1017] px-3 py-1.5 rounded-xl border border-white/10">
-                      <span className="text-[10px] font-bold uppercase text-gray-400">Insertar</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={20}
-                        value={insertCount}
-                        onChange={(e) =>
-                          setInsertCount(Math.max(1, Math.min(20, Number(e.target.value) || 1)))
-                        }
-                        className="w-11 px-1.5 py-0.5 text-center rounded bg-[#12161f] border border-white/15 text-xs font-mono font-bold text-[#00f2fe] outline-none"
-                      />
-
-                      <select
-                        value={insertPosition}
-                        onChange={(e) => setInsertPosition(e.target.value as 'above' | 'below')}
-                        className="px-2 py-0.5 rounded bg-[#12161f] border border-white/15 text-[11px] font-bold text-amber-300 outline-none cursor-pointer"
-                      >
-                        <option value="below">Abajo de</option>
-                        <option value="above">Arriba de</option>
-                      </select>
-
-                      <span className="text-[10px] font-bold uppercase text-gray-400">fila #</span>
-                      <input
-                        type="number"
-                        min={2}
-                        max={500}
-                        value={effectiveAnchorRow}
-                        onChange={(e) => {
-                          const val = Math.max(2, Math.min(500, Number(e.target.value) || 2));
-                          setInsertAnchorRow(val);
-                          setSelectedRowNumbers([]);
-                        }}
-                        className="w-12 px-1.5 py-0.5 text-center rounded bg-[#12161f] border border-white/15 text-xs font-mono font-bold text-white outline-none"
-                      />
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleInsertRows(effectiveAnchorRow, insertPosition, insertCount)
-                        }
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#00f2fe]/20 hover:bg-[#00f2fe] text-[#00f2fe] hover:text-[#0b0e14] border border-[#00f2fe]/40 text-[11px] font-black transition-all cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Agregar</span>
-                      </button>
-
-                      {selectedRowNumbers.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteRows(selectedRowNumbers)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-black transition-all cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Eliminar ({selectedRowNumbers.length})</span>
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={handleClearAllInLine}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
-                          confirmClearAllArmed
-                            ? 'bg-rose-600 hover:bg-rose-500 text-white border border-rose-300 animate-pulse'
-                            : 'bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40'
-                        }`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>
-                          {confirmClearAllArmed
-                            ? `¿Confirmar Borrar Todo ${selectedLine}?`
-                            : 'Borrar Todo'}
-                        </span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0d1017] p-1.5 rounded-xl border border-white/10">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setModuleSubMode('CAPTURA');
-                        setIsModoDigitacionOpen(true);
-                      }}
-                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                        moduleSubMode === 'CAPTURA'
-                          ? 'bg-emerald-500 text-slate-950 shadow-[0_0_12px_rgba(16,185,129,0.35)]'
-                          : 'bg-emerald-500/15 hover:bg-emerald-400 text-emerald-300 hover:text-slate-950 border border-emerald-400/35'
-                      }`}
-                    >
-                      <Keyboard className="w-3.5 h-3.5" />
-                      <span>Modo Digitación ({selectedLine})</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setModuleSubMode('MATCH')}
-                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                        moduleSubMode === 'MATCH'
-                          ? 'bg-[#00f2fe] text-[#0b0e14] shadow-[0_0_12px_rgba(0,242,254,0.3)]'
-                          : 'text-emerald-300/80 hover:text-emerald-200 hover:bg-emerald-500/10 border border-emerald-500/25'
-                      }`}
-                    >
-                      <GitCompare className="w-3.5 h-3.5" />
-                      <span>
-                        Auditoría / Match ({supervisorTabName}: Capturado vs Reportado)
-                      </span>
-                    </button>
-                  </div>
-
-                  <span className="text-[11px] text-gray-400 px-2">
-                    Módulo activo: <strong className="text-[#00f2fe]">{selectedLine}</strong> (Hoja{' '}
-                    <strong className="text-white">{supervisorTabName}</strong>)
-                  </span>
-                </div>
-              </div>
-            ) : (
-              <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2 text-[#00f2fe] font-black">
-                  <Search className="w-4 h-4" />
-                  <span>
-                    Búsqueda Global en todos los módulos de {selectedDay} ({visibleLineRows.length}{' '}
-                    coincidencias)
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {isGlobalSearchActive && (
-              <div className="overflow-x-auto max-h-[52vh] custom-scrollbar border border-white/10 rounded-xl">
-                {loadingDay ? (
-                  <div className="py-16 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
-                    <RefreshCw className="w-4 h-4 animate-spin text-[#00f2fe]" />
-                    <span>Buscando en Cuadre F...</span>
-                  </div>
-                ) : (
-                  <table className="w-full text-left text-xs border-collapse">
-                    <thead className="sticky top-0 bg-[#0d1017] z-10">
-                      <tr className="border-b border-white/10 text-gray-400 font-bold uppercase text-[10px]">
-                        <th className="py-3 px-2.5 text-center w-14">Fila</th>
-                        <th className="py-3 px-3">Reportado En</th>
-                        <th className="py-3 px-3 text-amber-300">Capturado En (PO_NS)</th>
-                        <th className="py-3 px-3 text-[#00f2fe]">Orden</th>
-                        <th className="py-3 px-3">Estilo</th>
-                        <th className="py-3 px-3">Color</th>
-                        <th className="py-3 px-3 text-right text-emerald-400">Reportado</th>
-                        <th className="py-3 px-3 text-right">Pide</th>
-                        <th className="py-3 px-3 text-right">Capturado</th>
-                        <th className="py-3 px-3 text-purple-300">Comentario</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-white/5">
-                      {visibleLineRows.length === 0 ? (
-                        <tr>
-                          <td colSpan={10} className="py-12 text-center text-xs text-gray-500">
-                            No se encontró "{searchTerm}" en ninguno de los 7 módulos de {selectedDay}.
-                          </td>
-                        </tr>
-                      ) : (
-                        visibleLineRows.map((row, rowIndex) => {
-                          const rowModule = row.moduleKey;
-                          const ordenKey = `${selectedDay}_${rowModule}_${row.rowNumber}_orden`;
-                          const repKey = `${selectedDay}_${rowModule}_${row.rowNumber}_reportado`;
-                          const comKey = `${selectedDay}_${rowModule}_${row.rowNumber}_comentario`;
-
-                          const ordenDisplay =
-                            draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : row.orden;
-                          const repDisplay =
-                            draftCells[repKey] !== undefined
-                              ? draftCells[repKey]
-                              : row.reportado === 0 && row.orden === ''
-                              ? ''
-                              : String(row.reportado);
-                          const comDisplay =
-                            draftCells[comKey] !== undefined ? draftCells[comKey] : row.comentario;
-
-                          const priorWeekInfo = parsePriorWeekCaptureF(comDisplay);
-                          const normalizedOrden = ordenDisplay.trim().toUpperCase();
-                          const isExcludedInCuadre = isOrderExcludedFromReport(
-                            rowModule,
-                            normalizedOrden
-                          );
-                          const poStatus = normalizedOrden
-                            ? weeklyValidation.statusByPO.get(normalizedOrden)
-                            : undefined;
-
-                          const isRowTS = Boolean(
-                            poStatus?.isTeamSpirit ||
-                              detectsTeamSpiritF(ordenDisplay, comDisplay, row.estilo)
-                          );
-                          const isRowSharedPO = Boolean(
-                            detectsSharedCommentF(comDisplay) || poStatus?.isSharedPO
-                          );
-
-                          const missingInContractsDb = Boolean(
-                            normalizedOrden &&
-                              !priorWeekInfo.isPrior &&
-                              !isExcludedInCuadre &&
-                              !isRowTS &&
-                              Number(row.pide) === 0
-                          );
-
-                          const capturedNorm = row.capturadoEn
-                            ? normalizeModuleCodeF(row.capturadoEn)
-                            : '';
-                          const hasModuleMismatch = Boolean(
-                            !priorWeekInfo.isPrior &&
-                              !isExcludedInCuadre &&
-                              !isRowSharedPO &&
-                              normalizedOrden &&
-                              capturedNorm &&
-                              capturedNorm !== rowModule
-                          );
-
-                          const hasRedAlert = Boolean(
-                            !priorWeekInfo.isPrior &&
-                              !isExcludedInCuadre &&
-                              poStatus &&
-                              (poStatus.isSameDayDuplicateInActiveDay || poStatus.isOverPide)
-                          );
-
-                          return (
-                            <tr
-                              key={`${rowModule}_${row.rowNumber}`}
-                              className={`transition-colors ${
-                                hasRedAlert
-                                  ? 'bg-rose-500/20'
-                                  : hasModuleMismatch
-                                  ? 'bg-amber-500/15'
-                                  : 'hover:bg-white/5'
-                              }`}
-                            >
-                              <td className="py-1.5 px-2.5 text-center font-mono text-gray-400">
-                                #{row.rowNumber}
-                              </td>
-                              <td className="py-1.5 px-3 font-mono font-black">
-                                <span className="px-2 py-0.5 rounded bg-[#00f2fe]/15 border border-[#00f2fe]/35 text-[#00f2fe] text-[10px]">
-                                  {rowModule}
-                                </span>
-                              </td>
-                              <td className="py-1.5 px-3 font-mono font-bold">
-                                {row.capturadoEn || '—'}
-                              </td>
-                              <td className="py-1.5 px-3 font-mono font-bold">
-                                <input
-                                  ref={(el) => {
-                                    inputRefs.current[`${rowModule}_${row.rowNumber}_orden`] = el;
-                                  }}
-                                  type="text"
-                                  disabled={isReadOnlyBackup}
-                                  value={ordenDisplay}
-                                  onChange={(e) =>
-                                    setDraftCells((prev) => ({
-                                      ...prev,
-                                      [ordenKey]: e.target.value.toUpperCase(),
-                                    }))
-                                  }
-                                  onBlur={(e) => {
-                                    if (skipGlobalBlurKeyRef.current === ordenKey) {
-                                      skipGlobalBlurKeyRef.current = null;
-                                      return;
-                                    }
-                                    const val = e.target.value.toUpperCase();
-                                    if (val.trim() !== String(row.orden || '').trim().toUpperCase()) {
-                                      setDraftCells((prev) => ({ ...prev, [ordenKey]: val }));
-                                      commitCellChange(row, 'orden', val, rowModule);
-                                    } else {
-                                      setDraftCells((prev) => {
-                                        const next = { ...prev };
-                                        delete next[ordenKey];
-                                        return next;
-                                      });
-                                    }
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      skipGlobalBlurKeyRef.current = ordenKey;
-                                      const val = (e.target as HTMLInputElement).value.toUpperCase();
-                                      if (val.trim() !== String(row.orden || '').trim().toUpperCase()) {
-                                        setDraftCells((prev) => ({ ...prev, [ordenKey]: val }));
-                                        commitCellChange(row, 'orden', val, rowModule);
-                                      } else {
-                                        setDraftCells((prev) => {
-                                          const next = { ...prev };
-                                          delete next[ordenKey];
-                                          return next;
-                                        });
-                                      }
-                                      focusNextField(rowIndex, 'orden', visibleLineRows);
-                                    }
-                                  }}
-                                  className="w-32 px-2.5 py-1 rounded-lg border bg-[#0d1017]/80 border-white/10 focus:border-[#00f2fe] text-[#00f2fe] font-mono font-bold uppercase outline-none"
-                                />
-                              </td>
-                              <td className="py-1.5 px-3 font-bold text-white">
-                                {row.estilo || '—'}
-                              </td>
-                              <td className="py-1.5 px-3 font-mono text-gray-300">
-                                {row.color || '—'}
-                              </td>
-                              <td className="py-1.5 px-3 text-right font-mono font-bold">
-                                <input
-                                  ref={(el) => {
-                                    inputRefs.current[`${rowModule}_${row.rowNumber}_reportado`] =
-                                      el;
-                                  }}
-                                  type="number"
-                                  disabled={isReadOnlyBackup}
-                                  value={repDisplay}
-                                  onChange={(e) =>
-                                    setDraftCells((prev) => ({ ...prev, [repKey]: e.target.value }))
-                                  }
-                                  onBlur={(e) => {
-                                    if (skipGlobalBlurKeyRef.current === repKey) {
-                                      skipGlobalBlurKeyRef.current = null;
-                                      return;
-                                    }
-                                    const val = e.target.value;
-                                    if (roundCleanF(Number(val) || 0) !== roundCleanF(Number(row.reportado) || 0)) {
-                                      setDraftCells((prev) => ({ ...prev, [repKey]: val }));
-                                      commitCellChange(row, 'reportado', val, rowModule);
-                                    } else {
-                                      setDraftCells((prev) => {
-                                        const next = { ...prev };
-                                        delete next[repKey];
-                                        return next;
-                                      });
-                                    }
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      skipGlobalBlurKeyRef.current = repKey;
-                                      const val = (e.target as HTMLInputElement).value;
-                                      if (roundCleanF(Number(val) || 0) !== roundCleanF(Number(row.reportado) || 0)) {
-                                        setDraftCells((prev) => ({ ...prev, [repKey]: val }));
-                                        commitCellChange(row, 'reportado', val, rowModule);
-                                      } else {
-                                        setDraftCells((prev) => {
-                                          const next = { ...prev };
-                                          delete next[repKey];
-                                          return next;
-                                        });
-                                      }
-                                      focusNextField(rowIndex, 'reportado', visibleLineRows);
-                                    }
-                                  }}
-                                  className="w-20 px-2 py-1 text-right rounded-lg border bg-[#0d1017]/80 border-white/10 focus:border-emerald-400 text-emerald-300 font-mono font-bold outline-none"
-                                />
-                              </td>
-                              <td className="py-1.5 px-3 text-right font-mono text-gray-300">
-                                {missingInContractsDb ? (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[9px] font-black uppercase">
-                                    <Database className="w-3 h-3" />
-                                    <span>Actualizar DATABASE</span>
-                                  </span>
-                                ) : (
-                                  row.pide.toLocaleString()
-                                )}
-                              </td>
-                              <td className="py-1.5 px-3 text-right font-mono font-black text-white">
-                                {row.capturado.toLocaleString()}
-                              </td>
-                              <td className="py-1.5 px-3">
-                                <input
-                                  ref={(el) => {
-                                    inputRefs.current[`${rowModule}_${row.rowNumber}_comentario`] =
-                                      el;
-                                  }}
-                                  type="text"
-                                  disabled={isReadOnlyBackup}
-                                  value={comDisplay}
-                                  onChange={(e) =>
-                                    setDraftCells((prev) => ({ ...prev, [comKey]: e.target.value }))
-                                  }
-                                  onBlur={(e) => {
-                                    if (skipGlobalBlurKeyRef.current === comKey) {
-                                      skipGlobalBlurKeyRef.current = null;
-                                      return;
-                                    }
-                                    const val = e.target.value;
-                                    if (val.trim() !== String(row.comentario || '').trim()) {
-                                      setDraftCells((prev) => ({ ...prev, [comKey]: val }));
-                                      commitCellChange(row, 'comentario', val, rowModule);
-                                    } else {
-                                      setDraftCells((prev) => {
-                                        const next = { ...prev };
-                                        delete next[comKey];
-                                        return next;
-                                      });
-                                    }
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      skipGlobalBlurKeyRef.current = comKey;
-                                      const val = (e.target as HTMLInputElement).value;
-                                      if (val.trim() !== String(row.comentario || '').trim()) {
-                                        setDraftCells((prev) => ({ ...prev, [comKey]: val }));
-                                        commitCellChange(row, 'comentario', val, rowModule);
-                                      } else {
-                                        setDraftCells((prev) => {
-                                          const next = { ...prev };
-                                          delete next[comKey];
-                                          return next;
-                                        });
-                                      }
-                                      focusNextField(rowIndex, 'comentario', visibleLineRows);
-                                    }
-                                  }}
-                                  className="w-36 px-2.5 py-1 rounded-lg bg-[#0d1017]/80 border border-white/10 focus:border-purple-400 text-gray-200 text-[11px] outline-none"
-                                />
-                              </td>
-                            </tr>
-                          );
-                        })
-                      )}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-            )}
-
-            {!isGlobalSearchActive && moduleSubMode === 'MATCH' && (
-              <CuadreFMatchView
-                supervisorSheet={supervisorSheet}
-                supervisorTabName={supervisorTabName}
-                selectedLine={selectedLine}
-                selectedDay={selectedDay}
-                weekData={weekData}
-                loadingSupervisor={loadingSupervisor}
-                authenticatedUser={authenticatedUser}
-                onBlockedPopup={handleBlockedPopup}
-              />
-            )}
-          </div>
-        </div>
+        <CuadreFAvisosInicioView
+          weeklyValidation={weeklyValidation}
+          parallelEditingPo={parallelEditingPo}
+          setParallelEditingPo={setParallelEditingPo}
+          parallelPoRows={parallelPoRows}
+          selectedDay={selectedDay}
+          onSelectDay={setSelectedDay}
+          selectedLine={selectedLine}
+          onSelectLine={setSelectedLine}
+          moduleSubMode={moduleSubMode}
+          setModuleSubMode={setModuleSubMode}
+          onOpenModoDigitacion={() => setIsModoDigitacionOpen(true)}
+          onOpenSupervisorModal={() => setIsSupervisorModalOpen(true)}
+          onOpenPrintModal={() => setIsPrintModalOpen(true)}
+          supervisorTabName={supervisorTabName}
+          searchTerm={searchTerm}
+          setSearchTerm={setSearchTerm}
+          isGlobalSearchActive={isGlobalSearchActive}
+          dayTotals={dayTotals}
+          linesData={linesData}
+          effectiveSumReportadoByLine={effectiveSumReportadoByLine}
+          isReadOnlyBackup={isReadOnlyBackup}
+          insertCount={insertCount}
+          setInsertCount={setInsertCount}
+          insertPosition={insertPosition}
+          setInsertPosition={setInsertPosition}
+          effectiveAnchorRow={effectiveAnchorRow}
+          setInsertAnchorRow={setInsertAnchorRow}
+          setSelectedRowNumbers={setSelectedRowNumbers}
+          selectedRowNumbers={selectedRowNumbers}
+          onInsertRows={handleInsertRows}
+          onDeleteRows={handleDeleteRows}
+          confirmClearAllArmed={confirmClearAllArmed}
+          onClearAllInLine={handleClearAllInLine}
+          loadingDay={loadingDay}
+          visibleLineRows={visibleLineRows}
+          draftCells={draftCells}
+          setDraftCells={setDraftCells}
+          isOrderExcludedFromReport={isOrderExcludedFromReport}
+          commitCellChange={commitCellChange}
+          supervisorSheet={supervisorSheet}
+          weekData={weekData}
+          loadingSupervisor={loadingSupervisor}
+          authenticatedUser={authenticatedUser}
+          onBlockedPopup={handleBlockedPopup}
+        />
       )}
 
-      {/* VISTA 2: PESTAÑAS DE RESUMEN */}
       {activeView !== 'DIAS_LINEAS' && activeView !== 'MODO_CUADRE' && (
-        <div className="bg-[#12161f] border border-[#00f2fe]/25 rounded-2xl p-4 md:p-5 shadow-lg space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
-            <div className="flex items-center gap-2.5">
-              <div className="p-2 rounded-xl bg-amber-500/15 border border-amber-400/35 text-amber-300">
-                <BarChart3 className="w-4 h-4" />
-              </div>
-              <div>
-                <h3 className="text-sm font-black uppercase text-amber-300 tracking-wide">
-                  {activeView}
-                </h3>
-                <p className="text-[11px] text-gray-400">
-                  {filteredSummaryRows.filter((r) => r.some((c) => String(c || '').trim() !== '')).length}{' '}
-                  filas visibles • Vista nativa lista para impresión
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  placeholder={`Buscar en ${activeView}...`}
-                  value={summarySearchTerm}
-                  onChange={(e) => setSummarySearchTerm(e.target.value)}
-                  className="pl-8 pr-7 py-1.5 rounded-xl bg-[#0d1017] border border-white/10 focus:border-[#00f2fe] text-xs text-white placeholder-gray-500 outline-none w-56"
-                />
-                {summarySearchTerm && (
-                  <button
-                    type="button"
-                    onClick={() => setSummarySearchTerm('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={() =>
-                  printCuadreFSummaryTab({
-                    filteredSummaryRows,
-                    activeView,
-                    activeFileName,
-                    authenticatedUser,
-                    onBlockedPopup: handleBlockedPopup,
-                  })
-                }
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs transition-all cursor-pointer shadow-[0_0_12px_rgba(0,242,254,0.25)]"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>Imprimir {activeView}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => loadSummaryTab(activeView, selectedFileId)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 text-xs font-bold border border-white/10 cursor-pointer"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${
-                    loadingSummary ? 'animate-spin text-amber-400' : ''
-                  }`}
-                />
-                <span>Refrescar</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="overflow-auto max-h-[68vh] custom-scrollbar border border-white/10 rounded-xl bg-[#0d1017]">
-            {loadingSummary ? (
-              <div className="py-16 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
-                <RefreshCw className="w-4 h-4 animate-spin text-amber-400" />
-                <span>Cargando hoja {activeView}...</span>
-              </div>
-            ) : filteredSummaryRows.length > 0 ? (
-              <table className="w-full text-center text-xs border-collapse font-mono">
-                <tbody>
-                  {filteredSummaryRows.map((rowVals, rIdx) => {
-                    const hasContent = rowVals.some((cell) => String(cell || '').trim() !== '');
-                    if (!hasContent) return null;
-                    const isTotalRow = rowVals.some((cell) =>
-                      String(cell || '').toUpperCase().includes('TOTAL')
-                    );
-                    return (
-                      <tr
-                        key={rIdx}
-                        className={`border-b border-white/10 ${
-                          isTotalRow ? 'bg-white/[0.05] font-black' : 'hover:bg-white/5'
-                        }`}
-                      >
-                        {rowVals.map((cellVal, cIdx) => {
-                          const bg = (summaryBg[rIdx]?.[cIdx] || '').toLowerCase();
-                          const isGreen = bg === '#00ff00' || bg === '#d4edda' || bg === '#b7e1cd';
-                          const isRed = bg === '#ff0000' || bg === '#f8d7da' || bg === '#f4cccc';
-                          const isBlueHeader = bg === '#1155cc' || bg === '#1c4587' || rIdx < 2;
-
-                          return (
-                            <td
-                              key={cIdx}
-                              className={`py-2 px-2.5 border-r border-white/5 whitespace-nowrap ${
-                                isBlueHeader
-                                  ? 'bg-[#161c28] text-[#00f2fe] font-black uppercase text-[10px]'
-                                  : isGreen
-                                  ? 'bg-emerald-500/20 text-emerald-300 font-bold'
-                                  : isRed
-                                  ? 'bg-rose-500/20 text-rose-300 font-bold'
-                                  : 'text-gray-200'
-                              }`}
-                            >
-                              {cellVal}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            ) : (
-              <div className="py-16 text-center text-xs text-gray-500">
-                Sin datos disponibles en la pestaña {activeView}.
-              </div>
-            )}
-          </div>
-        </div>
+        <CuadreFSummaryTabView
+          activeView={activeView}
+          summaryRows={summaryRows}
+          summaryBg={summaryBg}
+          loadingSummary={loadingSummary}
+          summarySearchTerm={summarySearchTerm}
+          setSummarySearchTerm={setSummarySearchTerm}
+          activeFileName={activeFileName}
+          authenticatedUser={authenticatedUser}
+          onBlockedPopup={handleBlockedPopup}
+          onRefresh={() => loadSummaryTab(activeView, selectedFileId)}
+        />
       )}
 
-      {/* MODALES EXTRAÍDOS (SOLO SE RENDERIZAN CUANDO ESTÁN ABIERTOS) */}
       <CuadreFSupervisorModal
         isOpen={isSupervisorModalOpen}
         onClose={() => setIsSupervisorModalOpen(false)}
