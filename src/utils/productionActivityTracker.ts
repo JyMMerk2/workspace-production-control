@@ -28,6 +28,7 @@ const DEVICE_LABEL_LOCAL_KEY = 'boombah_prod_device_label_v1';
 const LAST_INTERACTION_KEY = 'boombah_prod_last_interaction_v1';
 const GITHUB_SYNC_CACHE_KEY = 'boombah_prod_github_sync_ts_v1';
 const AVATARS_SYNC_CACHE_KEY = 'boombah_avatars_last_sync_v1';
+const SHARED_SYNC_LOCK_PREFIX = 'boombah_shared_sync_lock_v1_';
 const GITHUB_COMMITS_URL =
   'https://api.github.com/repos/JyMMerk2/workspace-production-control/commits?per_page=40';
 
@@ -75,6 +76,100 @@ export function getCurrentProdTabId(): string {
   } catch {
     return 'tab_default';
   }
+}
+
+/**
+ * Programa ejecuciones alineadas al reloj global (ej. en :00 y :30 de cada minuto para intervalMs = 30000)
+ * para que todas las pestañas y usuarios se sincronicen en el mismo corte horario.
+ */
+export function subscribeAlignedSyncTick(
+  intervalMs: number,
+  callback: (slotTimestamp: number) => void
+): () => void {
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  let cancelled = false;
+
+  const scheduleNext = () => {
+    if (cancelled) return;
+    const now = Date.now();
+    const nextSlot = Math.floor(now / intervalMs) * intervalMs + intervalMs;
+    const delay = Math.max(250, nextSlot - now);
+
+    timerId = setTimeout(() => {
+      if (cancelled) return;
+      callback(nextSlot);
+      scheduleNext();
+    }, delay);
+  };
+
+  scheduleNext();
+
+  return () => {
+    cancelled = true;
+    if (timerId !== null) clearTimeout(timerId);
+  };
+}
+
+/**
+ * Candado maestro entre pestañas del mismo navegador:
+ * Garantiza que en un mismo corte horario solo 1 pestaña ejecute la petición de red
+ * para ese canal (`channelKey`), mientras las demás consumen el caché local actualizado.
+ */
+export function claimSharedSyncSlot(
+  channelKey: string,
+  slotTimestamp: number,
+  ttlMs = 20000
+): boolean {
+  if (typeof document !== 'undefined' && document.hidden) {
+    return false;
+  }
+  const tabId = getCurrentProdTabId();
+  const storageKey = `${SHARED_SYNC_LOCK_PREFIX}${channelKey}`;
+  const now = Date.now();
+
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (raw) {
+      const parsed = JSON.parse(raw) as {
+        tabId?: string;
+        slot?: number;
+        claimedAt?: number;
+      };
+      if (
+        parsed &&
+        parsed.slot === slotTimestamp &&
+        parsed.tabId !== tabId &&
+        now - (parsed.claimedAt || 0) < ttlMs
+      ) {
+        return false;
+      }
+    }
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify({ tabId, slot: slotTimestamp, claimedAt: now })
+    );
+    const verify = JSON.parse(localStorage.getItem(storageKey) || '{}');
+    return verify.tabId === tabId;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Notifica al resto de pestañas abiertas que un canal ya guardó datos frescos en localStorage.
+ */
+export function notifySharedDataUpdated(channelKey: string, fileId = ''): void {
+  try {
+    const bc = new BroadcastChannel(PROD_BROADCAST_CHANNEL);
+    bc.postMessage({
+      type: 'SHARED_DATA_SYNCED',
+      channelKey,
+      fileId,
+      fromTabId: getCurrentProdTabId(),
+      updatedAt: Date.now(),
+    });
+    bc.close();
+  } catch {}
 }
 
 export function getCurrentProdDeviceInfo(): { deviceId: string; deviceLabel: string } {
