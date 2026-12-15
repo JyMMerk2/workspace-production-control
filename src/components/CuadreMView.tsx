@@ -93,6 +93,135 @@ import { renderAvatarContent, openCollaboratorProfile } from './Header';
 
 const WEEK_DATA_CACHE_PREFIX_M = 'boombah_cuadrem_week_cache_v1_';
 const SUPERVISOR_CACHE_PREFIX_M = 'boombah_cuadrem_sup_cache_v1_';
+const WIP_BUSCAR_BP_CSV_URL =
+  'https://docs.google.com/spreadsheets/d/1w8FY2PMwmNhEi0K9BwUoSoMV-w9EMLHm4njpS3eoi1o/export?format=csv&gid=1489606763';
+
+interface WipModuleOrderM {
+  orderNo: string;
+  po: string;
+  qty: string;
+  style: string;
+  color: string;
+  contrato: string;
+  ed: string;
+  pc: string;
+}
+
+function parseCsvRowsSimpleM(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let current = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (ch === '"' && inQuotes && next === '"') {
+      current += '"';
+      i++;
+    } else if (ch === '"') {
+      inQuotes = !inQuotes;
+    } else if (ch === ',' && !inQuotes) {
+      row.push(current.trim());
+      current = '';
+    } else if ((ch === '\r' || ch === '\n') && !inQuotes) {
+      if (ch === '\r' && next === '\n') i++;
+      row.push(current.trim());
+      rows.push(row);
+      row = [];
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  if (current !== '' || row.length > 0) {
+    row.push(current.trim());
+    rows.push(row);
+  }
+  return rows;
+}
+
+function mapWipBlockHeaderToLineM(rawHeader: string): LineaProduccion | null {
+  const h = (rawHeader || '').toUpperCase().replace(/\s+/g, ' ').trim();
+  if (!h) return null;
+  if (h === 'CUSTOM' || h === 'CTM' || h.startsWith('CUSTOM ')) return 'CUSTOM';
+  if (h === 'SP1' || h.startsWith('SP1 ')) return 'SP1';
+  if (h === 'SP2' || h.startsWith('SP2 ')) return 'SP2';
+  if (h === 'BB1' || h.startsWith('BB1 ')) return 'BB1';
+  if (h === 'BB2' || h.startsWith('BB2 ')) return 'BB2';
+  if (h === 'UBL3' || h.startsWith('UBL3 ')) return 'UBL3';
+  if (h === 'UBL4' || h.startsWith('UBL4 ')) return 'UBL4';
+  return null;
+}
+
+function extractWipOrdersByLineM(csvText: string): Partial<Record<LineaProduccion, WipModuleOrderM[]>> {
+  const grid = parseCsvRowsSimpleM(csvText);
+  const result: Partial<Record<LineaProduccion, WipModuleOrderM[]>> = {};
+
+  for (let r = 0; r < Math.min(12, grid.length); r++) {
+    const row = grid[r] || [];
+    for (let c = 0; c < row.length; c++) {
+      const cell = (row[c] || '').trim();
+      const mappedLine = mapWipBlockHeaderToLineM(cell);
+      if (!mappedLine) continue;
+
+      let contratoCol = -1;
+      for (let offset = 0; offset <= 2; offset++) {
+        const subHdr = (grid[r + 1]?.[c + offset] || '').toUpperCase();
+        if (subHdr.includes('CONTRATO')) {
+          contratoCol = c + offset;
+          break;
+        }
+      }
+      if (contratoCol === -1) continue;
+
+      let poCol = -1;
+      for (let back = 1; back <= 7; back++) {
+        const leftHdr = (grid[r + 1]?.[contratoCol - back] || '').toUpperCase();
+        if (leftHdr === 'PO' || leftHdr.includes('PO')) {
+          poCol = contratoCol - back;
+          break;
+        }
+      }
+      if (poCol === -1) poCol = Math.max(0, contratoCol - 5);
+
+      const list: WipModuleOrderM[] = [];
+      for (let dataR = r + 2; dataR < grid.length; dataR++) {
+        const dRow = grid[dataR] || [];
+        const orderNo = (dRow[poCol - 1] || '').trim();
+        const po = (dRow[poCol] || '').trim();
+        const qty = (dRow[poCol + 1] || '').trim();
+        const style = (dRow[poCol + 2] || '').trim();
+        const color = (dRow[poCol + 3] || '').trim();
+        const contrato = (dRow[contratoCol] || '').trim();
+        const ed = (dRow[contratoCol + 1] || '').trim();
+        const pc = (dRow[contratoCol + 2] || '').trim();
+
+        if (!po && !contrato) {
+          if (list.length > 0) break;
+          continue;
+        }
+        if (contrato.toUpperCase().includes('CONTRATO') || po.toUpperCase() === 'PO') continue;
+
+        list.push({
+          orderNo: orderNo || String(list.length + 1),
+          po,
+          qty,
+          style,
+          color,
+          contrato: contrato || po,
+          ed,
+          pc,
+        });
+      }
+
+      if (list.length > 0) {
+        result[mappedLine] = list;
+      }
+    }
+  }
+  return result;
+}
 
 function getActiveProductionWeekMetaM(): {
   weekLabel: string;
@@ -252,6 +381,30 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [isWeeksModalOpen, setIsWeeksModalOpen] = useState<boolean>(false);
   const [isSupervisorModalOpen, setIsSupervisorModalOpen] = useState<boolean>(false);
   const [isFaltaCapturaModalOpen, setIsFaltaCapturaModalOpen] = useState<boolean>(false);
+
+  // Órdenes por módulo sincronizadas desde el WIP (BUSCAR BP)
+  const [wipOrdersByLine, setWipOrdersByLine] = useState<
+    Partial<Record<LineaProduccion, WipModuleOrderM[]>>
+  >({});
+
+  const loadWipBuscarBpOrders = useCallback(async () => {
+    try {
+      const res = await fetch(`${WIP_BUSCAR_BP_CSV_URL}&t=${Date.now()}`, {
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const csvText = await res.text();
+      if (!csvText || csvText.trim().startsWith('<')) return;
+      const parsed = extractWipOrdersByLineM(csvText);
+      if (Object.keys(parsed).length > 0) {
+        setWipOrdersByLine(parsed);
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    loadWipBuscarBpOrders();
+  }, [loadWipBuscarBpOrders]);
 
   const currentUserNorm = useMemo(() => {
     const raw =
@@ -439,6 +592,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     } catch {}
     return {};
   })());
+  const supervisorReqSeqRef = useRef<number>(0);
 
   const [supervisorSheet, setSupervisorSheet] = useState<SupervisorSheetData | null>(() => {
     const initialTab = SUPERVISOR_TAB_BY_LINE['CUSTOM'];
@@ -850,6 +1004,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
   const loadSupervisorSheet = useCallback(
     async (line: LineaProduccion, fileId: string, silent = false) => {
+      const reqId = ++supervisorReqSeqRef.current;
       const tabName = SUPERVISOR_TAB_BY_LINE[line];
       const cacheKey = `${fileId || 'active'}_${tabName}`;
       const cached = supervisorCacheRef.current[cacheKey];
@@ -863,6 +1018,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
       try {
         const res = await callCuadreMGAS({ action: 'GET_SUPERVISOR_SHEET', line, fileId });
+        if (reqId !== supervisorReqSeqRef.current) return;
+
         if (res && res.success) {
           const parsedData: SupervisorSheetData = {
             sheetName: res.sheetName || tabName,
@@ -878,24 +1035,18 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           setSupervisorCacheVersion((v) => v + 1);
           setSupervisorSheet(parsedData);
 
-          if (res.faltaAlmacen !== undefined) {
-            const key = `${ALMACEN_STORAGE_PREFIX}${fileId || 'active'}_${line}`;
-            setFaltaAlmacenByLine((prev) => {
-              if (prev[key] !== undefined && prev[key] !== '') return prev;
-              return {
-                ...prev,
-                [key]: res.faltaAlmacen ? String(res.faltaAlmacen) : '',
-              };
-            });
-          }
           if (!silent && !cached) setHiddenOrderIds({});
         } else if (!silent && !cached) {
           setSupervisorSheet(null);
         }
       } catch {
-        if (!silent && !cached) setSupervisorSheet(null);
+        if (reqId === supervisorReqSeqRef.current && !silent && !cached) {
+          setSupervisorSheet(null);
+        }
       } finally {
-        setLoadingSupervisor(false);
+        if (reqId === supervisorReqSeqRef.current) {
+          setLoadingSupervisor(false);
+        }
       }
     },
     [persistSupervisorCache]
@@ -939,7 +1090,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     [persistSupervisorCache]
   );
 
-  // Sincroniza tablas maestras (PO_NS / CAPTURA) y fuerza recarga inmediata del supervisor y la semana
+  // Sincroniza tablas maestras (PO_NS / CAPTURA), WIP (BUSCAR BP) y fuerza recarga inmediata del supervisor y la semana
   const handleSyncAndRefreshSupervisor = useCallback(
     async (targetLine: LineaProduccion = selectedLine) => {
       setLoadingSupervisor(true);
@@ -956,6 +1107,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           localStorage.removeItem(`${SUPERVISOR_CACHE_PREFIX_M}${selectedFileId || 'active'}`);
         } catch {}
         await Promise.all([
+          loadWipBuscarBpOrders(),
           loadWeekData(selectedFileId, true),
           loadSupervisorSheet(targetLine, selectedFileId, false),
         ]);
@@ -963,7 +1115,14 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         setLoadingSupervisor(false);
       }
     },
-    [selectedLine, selectedFileId, loadMasterCatalog, loadWeekData, loadSupervisorSheet]
+    [
+      selectedLine,
+      selectedFileId,
+      loadMasterCatalog,
+      loadWipBuscarBpOrders,
+      loadWeekData,
+      loadSupervisorSheet,
+    ]
   );
 
   // Escuchar cargas globales de CSV hechas desde el botón discreto del Header
@@ -1876,7 +2035,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     }
     const vals = supervisorSheet.values;
     const title = (vals[1]?.[0] || supervisorSheet.sheetName || selectedLine).trim();
-    const subtitle = (vals[3]?.[0] || 'REPORTE POR SEMANA DE PRODUCCIÓN').trim();
+    const baseSubtitle = (vals[3]?.[0] || 'REPORTE POR SEMANA DE PRODUCCIÓN').trim();
 
     const activeWeekMeta = selectedFileId === '' ? getActiveProductionWeekMetaM() : null;
     const semana = activeWeekMeta ? activeWeekMeta.weekLabel : (vals[4]?.[0] || '').trim();
@@ -1893,11 +2052,14 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     const moduleNumber = (supRow[1] || '').trim();
 
     const liveReportedByContract = new Map<string, number>();
+    const diagnosticNotes: string[] = [];
+
     const liveDaySums = DIAS_SEMANA.map((dayKey) => {
       const blk = weekData[dayKey]?.[selectedLine];
-      if (!blk) return { sup: 0, hasData: false };
+      if (!blk) return { sup: 0, ns: 0, hasData: false };
 
       let supSum = 0;
+      let nsSum = 0;
       for (const r of blk.rows) {
         const ordenKey = `${dayKey}_${selectedLine}_${r.rowNumber}_orden`;
         const repKey = `${dayKey}_${selectedLine}_${r.rowNumber}_reportado`;
@@ -1912,6 +2074,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           draftCells[repKey] !== undefined
             ? parseFloat(draftCells[repKey]) || 0
             : Number(r.reportado) || 0;
+        const effCap = Number(r.capturado) || 0;
         const effCom =
           draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
 
@@ -1919,6 +2082,15 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         if (isOrderExcludedFromReport(selectedLine, effOrden)) continue;
 
         supSum += effRep;
+        nsSum += effCap;
+
+        if (effOrden && roundCleanM(effRep) !== roundCleanM(effCap) && diagnosticNotes.length < 4) {
+          const capWhere = r.capturadoEn ? ` (Cap. en ${r.capturadoEn})` : '';
+          diagnosticNotes.push(
+            `${dayKey.slice(0, 3)} ${selectedLine} #${r.rowNumber} [${effOrden}]: Sup=${effRep} vs Cap=${effCap}${capWhere}`
+          );
+        }
+
         if (effOrden) {
           liveReportedByContract.set(
             effOrden,
@@ -1933,7 +2105,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           }
         }
       }
-      return { sup: roundCleanM(supSum), hasData: true };
+      return { sup: roundCleanM(supSum), ns: roundCleanM(nsSum), hasData: true };
     });
 
     const supervisorDayPairs = dayColStarts.map((colIdx, idx) => {
@@ -1942,7 +2114,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       const live = liveDaySums[idx];
       return {
         sup: live && live.hasData ? live.sup : sheetSup,
-        ns: sheetNs,
+        ns: live && live.hasData ? live.ns : sheetNs,
       };
     });
 
@@ -1953,7 +2125,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       const live = liveDaySums[idx];
       return {
         sup: live && live.hasData ? live.sup : sheetSup,
-        ns: sheetNs,
+        ns: live && live.hasData ? live.ns : sheetNs,
       };
     });
 
@@ -1961,6 +2133,11 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     const prodTotalNsBase = roundCleanM(supervisorDayPairs.reduce((acc, d) => acc + d.ns, 0));
     const prodTotalNs = roundCleanM(prodTotalNsBase + activeFaltaAlmacenNum);
     const diferencia = roundCleanM(prodTotalNs - prodTotalSup);
+
+    const subtitle =
+      diagnosticNotes.length > 0
+        ? `${baseSubtitle} | DIFERENCIA EN CAPTURA: ${diagnosticNotes.join(' • ')}`
+        : `${baseSubtitle} | ✓ CUADRADO CON BD CAPTURA`;
 
     const kpiBanner = (vals[13]?.[0] || '').trim();
     const hasFullWeekLoaded = DIAS_SEMANA.every((d) => Boolean(weekData[d]));
@@ -1981,59 +2158,109 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       return undefined;
     };
 
+    // Mapear datos del WIP (BUSCAR BP) por contrato/PO para preservar ED y PC reales
+    const wipListForLine = wipOrdersByLine[selectedLine] || [];
+    const wipByContract = new Map<string, WipModuleOrderM>();
+    for (const w of wipListForLine) {
+      const cKey = (w.contrato || '').trim().toUpperCase();
+      const pKey = (w.po || '').trim().toUpperCase();
+      if (cKey) wipByContract.set(cKey, w);
+      if (pKey && !wipByContract.has(pKey)) wipByContract.set(pKey, w);
+    }
+
     const orderRows: ParsedSupervisorOrderRow[] = [];
-    for (let r = 16; r < vals.length; r++) {
-      const row = vals[r] || [];
-      const orderNo = (row[0] || '').trim();
-      const shippingPo = (row[1] || '').trim();
-      const shippingQty = (row[2] || '').trim();
-      const shippingStyle = (row[3] || '').trim();
-      const shippingColor = (row[4] || '').trim();
-      const contrato = (row[6] || '').trim();
-      const reportadoSheet = (row[7] || '').trim();
-      const ed = (row[8] || '').trim();
-      const pcRawSheet = (row[9] || '').trim();
 
-      if (!shippingPo && !contrato && !shippingStyle) continue;
+    if (wipListForLine.length > 0) {
+      wipListForLine.forEach((w, idx) => {
+        const liveRepMatch = lookupLiveReported(w.contrato, w.po);
+        const effectiveRepNum = liveRepMatch !== undefined ? liveRepMatch : 0;
+        const baseWipPc = parseFloat(String(w.pc || '').replace(/,/g, ''));
+        const hasValidBasePc = !Number.isNaN(baseWipPc);
 
-      const qtyNum = parseFloat(shippingQty.replace(/,/g, '')) || 0;
-      const edNum = parseFloat(ed.replace(/,/g, '')) || 0;
-      const sheetRepNum = parseFloat(reportadoSheet.replace(/,/g, '')) || 0;
-      const liveRepMatch = lookupLiveReported(contrato, shippingPo);
+        // Si en la semana actual no se reportó nada para esta orden, conservar su PC pendiente real del WIP;
+        // si sí se reportó en la semana actual, descontar lo reportado del PC pendiente sin forzar falso 0
+        const effectivePcNum = hasValidBasePc
+          ? Math.max(0, roundCleanM(baseWipPc - effectiveRepNum))
+          : 0;
+        const effectivePcStr = hasValidBasePc ? String(effectivePcNum) : w.pc || '0';
+        const isPcZero = hasValidBasePc && effectivePcNum === 0;
 
-      const effectiveRepNum =
-        liveRepMatch !== undefined
-          ? liveRepMatch
-          : hasFullWeekLoaded
-          ? 0
-          : sheetRepNum;
-      const effectiveRepStr = String(effectiveRepNum);
-
-      let effectivePcNum = parseFloat(pcRawSheet.replace(/,/g, ''));
-      if ((liveRepMatch !== undefined || hasFullWeekLoaded) && qtyNum > 0) {
-        effectivePcNum = Math.max(0, roundCleanM(qtyNum - effectiveRepNum - edNum));
-      }
-      const effectivePcStr = Number.isNaN(effectivePcNum)
-        ? pcRawSheet
-        : String(effectivePcNum);
-      const isPcZero =
-        effectivePcStr !== '' && !Number.isNaN(effectivePcNum) && effectivePcNum === 0;
-
-      orderRows.push({
-        id: `${r}_${shippingPo}_${contrato}`,
-        sheetRowIndex: r + 1,
-        orderNo,
-        shippingPo,
-        shippingQty,
-        shippingStyle,
-        shippingColor,
-        contrato,
-        reportado: effectiveRepStr,
-        ed,
-        pcRaw: effectivePcStr,
-        pcNum: Number.isNaN(effectivePcNum) ? 0 : effectivePcNum,
-        isPcZero,
+        orderRows.push({
+          id: `wip_${idx}_${w.po}_${w.contrato}`,
+          sheetRowIndex: idx + 6,
+          orderNo: w.orderNo,
+          shippingPo: w.po,
+          shippingQty: w.qty,
+          shippingStyle: w.style,
+          shippingColor: w.color,
+          contrato: w.contrato,
+          reportado: String(effectiveRepNum),
+          ed: w.ed || '0',
+          pcRaw: effectivePcStr,
+          pcNum: effectivePcNum,
+          isPcZero,
+        });
       });
+    } else {
+      for (let r = 16; r < vals.length; r++) {
+        const row = vals[r] || [];
+        const orderNo = (row[0] || '').trim();
+        const shippingPo = (row[1] || '').trim();
+        const shippingQty = (row[2] || '').trim();
+        const shippingStyle = (row[3] || '').trim();
+        const shippingColor = (row[4] || '').trim();
+        const contrato = (row[6] || '').trim();
+        const reportadoSheet = (row[7] || '').trim();
+        const edSheet = (row[8] || '').trim();
+        const pcRawSheet = (row[9] || '').trim();
+
+        if (!shippingPo && !contrato && !shippingStyle) continue;
+
+        const wipMatch =
+          wipByContract.get(contrato.toUpperCase()) ||
+          wipByContract.get(shippingPo.toUpperCase());
+
+        const sheetRepNum = parseFloat(reportadoSheet.replace(/,/g, '')) || 0;
+        const liveRepMatch = lookupLiveReported(contrato, shippingPo);
+
+        const effectiveRepNum =
+          liveRepMatch !== undefined
+            ? liveRepMatch
+            : hasFullWeekLoaded
+            ? 0
+            : sheetRepNum;
+        const effectiveRepStr = String(effectiveRepNum);
+
+        const rawPcSource = wipMatch ? wipMatch.pc : pcRawSheet;
+        const parsedBasePc = parseFloat(String(rawPcSource || '').replace(/,/g, ''));
+        const hasValidBasePc = !Number.isNaN(parsedBasePc);
+
+        // Conservar el PC real de la hoja/WIP cuando la orden aún no está completa;
+        // si se digitó producción en la semana actual, descontar solo lo nuevo sin falsos 0
+        let effectivePcNum = hasValidBasePc ? parsedBasePc : 0;
+        if (hasValidBasePc && liveRepMatch !== undefined && parsedBasePc > 0) {
+          effectivePcNum = Math.max(0, roundCleanM(parsedBasePc - liveRepMatch));
+        }
+
+        const effectivePcStr = hasValidBasePc ? String(effectivePcNum) : pcRawSheet;
+        const isPcZero = hasValidBasePc && effectivePcNum === 0;
+
+        orderRows.push({
+          id: `${r}_${shippingPo}_${contrato}`,
+          sheetRowIndex: r + 1,
+          orderNo,
+          shippingPo,
+          shippingQty,
+          shippingStyle,
+          shippingColor,
+          contrato,
+          reportado: effectiveRepStr,
+          ed: wipMatch?.ed || edSheet,
+          pcRaw: effectivePcStr,
+          pcNum: effectivePcNum,
+          isPcZero,
+        });
+      }
     }
 
     return {
@@ -2059,6 +2286,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     draftCells,
     activeFaltaAlmacenNum,
     isOrderExcludedFromReport,
+    wipOrdersByLine,
   ]);
 
   const visibleSupervisorOrders = useMemo(() => {
@@ -2843,6 +3071,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               type="button"
               onClick={async () => {
                 loadMasterCatalog(true);
+                loadWipBuscarBpOrders();
                 try {
                   await callCuadreMGAS({
                     action: 'SYNC_MASTER_TABLES',
@@ -4452,6 +4681,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               localStorage.removeItem(`${SUPERVISOR_CACHE_PREFIX_M}${selectedFileId || 'active'}`);
             } catch {}
             await loadMasterCatalog(true);
+            await loadWipBuscarBpOrders();
             await loadWeekData(selectedFileId, true);
             if (activeView === 'DIAS_LINEAS') {
               loadSupervisorSheet(selectedLine, selectedFileId, false);
