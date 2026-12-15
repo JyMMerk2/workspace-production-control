@@ -7,7 +7,6 @@ import {
   AlertTriangle,
   ExternalLink,
   Search,
-  Send,
   RotateCcw,
   Trash2,
   Printer,
@@ -22,58 +21,59 @@ import {
   GitCompare,
   Sparkles,
   Keyboard,
-  ArrowUpRight,
+  Send,
   ClipboardList,
   Eye,
   Edit3,
   Radio,
 } from 'lucide-react';
 import {
-  MASTER_CUADRE_M_SHEET_URL,
-  MASTER_DB_LOCAL_CACHE_KEY_M,
-  MASTER_DB_APPS_SCRIPT_URL_M,
+  MASTER_CUADRE_F_SHEET_URL,
+  MASTER_DB_LOCAL_CACHE_KEY,
+  MASTER_DB_APPS_SCRIPT_URL,
   DIAS_SEMANA,
-  LINEAS_PRODUCCION,
-  SUPERVISOR_TAB_BY_LINE,
-  VISTAS_RESUMEN,
-  SCREENSHOT_STORAGE_PREFIX,
-  ALMACEN_STORAGE_PREFIX,
-  MODO_CUADRE_READY_PREFIX_M,
-  MODO_CUADRE_EXCLUDED_PREFIX_M,
+  LINEAS_CUADRE_F,
+  SUPERVISOR_TAB_BY_LINE_F,
+  VISTAS_RESUMEN_F,
+  SCREENSHOT_STORAGE_PREFIX_F,
+  ALMACEN_STORAGE_PREFIX_F,
+  MODO_CUADRE_READY_PREFIX_F,
+  MODO_CUADRE_EXCLUDED_PREFIX_F,
   DiaSemana,
-  LineaProduccion,
-  VistaCuadreM,
-  SubModoLineaM,
-  MasterCatalogPayloadM,
-  CuadreLineRow,
-  CuadreLineBlock,
+  LineaCuadreF,
+  VistaCuadreF,
+  SubModoModuloF,
+  MasterCatalogPayload,
+  CuadreFLineRow,
+  CuadreFLineBlock,
   BackupFileItem,
-  PendingCellMutation,
-  POOccurrenceDetail,
-  POValidationStatus,
-  ModuleMismatchAlert,
-  SupervisorSheetData,
-  ParsedSupervisorOrderRow,
-  ParsedSupervisorView,
+  PendingCellMutationF,
+  POOccurrenceDetailF,
+  POValidationStatusF,
+  ModuleMismatchAlertF,
+  SupervisorSheetDataF,
+  SupervisorSubRowF,
+  ParsedSupervisorOrderRowF,
+  ParsedSupervisorViewF,
   ScreenshotItem,
-  buildModoCuadreOrderKeyM,
-  roundCleanM,
-  detectsTeamSpirit,
-  detectsSharedComment,
-  parsePriorWeekCapture,
-  normalizeModuleCode,
-  evaluateMasterPoNsM,
-  callMasterDbWebAppM,
-  callCuadreMGAS,
-} from './cuadreM/cuadreMTypes';
+  buildModoCuadreOrderKeyF,
+  roundCleanF,
+  detectsTeamSpiritF,
+  detectsSharedCommentF,
+  parsePriorWeekCaptureF,
+  normalizeModuleCodeF,
+  evaluateMasterPoNsF,
+  callMasterDbGAS,
+  callCuadreFGAS,
+} from './cuadreF/cuadreFTypes';
 import {
-  printCuadreMSupervisor,
-  printCuadreMSummaryTab,
-} from './cuadreM/cuadreMPrintUtils';
-import { CuadreMModoCuadreView } from './cuadreM/CuadreMModoCuadreView';
-import { CuadreMModoDigitacionView } from './cuadreM/CuadreMModoDigitacionView';
-import { CuadreMMatchView } from './cuadreM/CuadreMMatchView';
-import { CuadreMSupervisorPanel } from './cuadreM/CuadreMSupervisorPanel';
+  printCuadreFSupervisor,
+  printCuadreFSummaryTab,
+} from './cuadreF/cuadreFPrintUtils';
+import { CuadreFModoCuadreView } from './cuadreF/CuadreFModoCuadreView';
+import { CuadreFModoDigitacionView } from './cuadreF/CuadreFModoDigitacionView';
+import { CuadreFMatchView } from './cuadreF/CuadreFMatchView';
+import { CuadreFSupervisorPanel } from './cuadreF/CuadreFSupervisorPanel';
 import { MasterDbCsvDropdown, MasterDbCsvModal } from './MasterDbCsvModal';
 import { supabase } from '../data/supabaseClient';
 import {
@@ -81,26 +81,53 @@ import {
   PROD_PRESENCE_LOCAL_CACHE,
   PROD_BROADCAST_CHANNEL,
   PROD_INACTIVITY_THRESHOLD_MS,
+  PROD_PRESENCE_RETENTION_MS,
   ExtendedProductionPresence,
-  logProductionActivity,
-  publishProductionPresence,
   normalizeProdUser,
   getProdUserFullName,
   getStoredUserProfile,
+  publishProductionPresence,
+  logProductionActivity,
 } from '../utils/productionActivityTracker';
 import { renderAvatarContent, openCollaboratorProfile } from './Header';
 
-const WEEK_DATA_CACHE_PREFIX_M = 'boombah_cuadrem_week_cache_v1_';
-const SUPERVISOR_CACHE_PREFIX_M = 'boombah_cuadrem_sup_cache_v1_';
+const WEEK_DATA_CACHE_PREFIX_F = 'boombah_cuadref_week_cache_v1_';
+const SUPERVISOR_CACHE_PREFIX_F = 'boombah_cuadref_sup_cache_v1_';
 
-function enrichDayBlocksWithMasterCatalogM(
-  dayBlocks: Record<string, CuadreLineBlock>,
-  catalog: MasterCatalogPayloadM | null
-): Record<string, CuadreLineBlock> {
+function getActiveProductionWeekMeta(): {
+  weekLabel: string;
+  dayDates: string[];
+} {
+  const now = new Date();
+  const dow = now.getDay();
+  const diffToMon = dow === 0 ? 6 : dow - 1;
+  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - diffToMon);
+  const saturday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 5);
+
+  const fmt = (d: Date) => `${d.getMonth() + 1}/${d.getDate()}/${d.getFullYear()}`;
+  const dayDates = Array.from({ length: 6 }, (_, i) => {
+    const dt = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+    return fmt(dt);
+  });
+
+  const jan1 = new Date(monday.getFullYear(), 0, 1);
+  const daysSinceJan1 = Math.floor((monday.getTime() - jan1.getTime()) / 86400000);
+  const weekNum = Math.ceil((daysSinceJan1 + jan1.getDay() + 1) / 7);
+
+  return {
+    weekLabel: `SEMANA ${weekNum} (${fmt(monday)} - ${fmt(saturday)})`,
+    dayDates,
+  };
+}
+
+function enrichDayBlocksWithMasterCatalogF(
+  dayBlocks: Record<string, CuadreFLineBlock>,
+  catalog: MasterCatalogPayload | null
+): Record<string, CuadreFLineBlock> {
   if (!catalog) return dayBlocks;
-  const nextBlocks: Record<string, CuadreLineBlock> = {};
+  const nextBlocks: Record<string, CuadreFLineBlock> = {};
 
-  for (const lineKey of LINEAS_PRODUCCION) {
+  for (const lineKey of LINEAS_CUADRE_F) {
     const blk = dayBlocks[lineKey];
     if (!blk) continue;
 
@@ -108,9 +135,8 @@ function enrichDayBlocksWithMasterCatalogM(
     let sumPide = 0;
     const nextRows = blk.rows.map((r) => {
       const cleanOrd = (r.orden || '').trim().toUpperCase();
-      if (!cleanOrd || blk.isLegacyUbl4) {
+      if (!cleanOrd) {
         sumPide += Number(r.pide) || 0;
-        sumCapReal += Number(r.capturado) || 0;
         return r;
       }
       const contractInfo = catalog.contracts[cleanOrd];
@@ -121,8 +147,8 @@ function enrichDayBlocksWithMasterCatalogM(
           ? Number(contractInfo[2])
           : Number(r.pide) || 0;
 
-      const poEval = evaluateMasterPoNsM(cleanOrd, lineKey, r.comentario, catalog);
-      const existsInMasterPoNs = Boolean(catalog.poNsM && catalog.poNsM[cleanOrd]);
+      const poEval = evaluateMasterPoNsF(cleanOrd, lineKey, r.comentario, catalog);
+      const existsInMasterPoNs = Boolean(catalog.poNsF && catalog.poNsF[cleanOrd]);
 
       const capturadoEn = existsInMasterPoNs
         ? poEval.capturadoEn || r.capturadoEn
@@ -152,45 +178,69 @@ function enrichDayBlocksWithMasterCatalogM(
     nextBlocks[lineKey] = {
       ...blk,
       rows: nextRows,
-      sumPide: roundCleanM(sumPide),
-      sumCapturado: roundCleanM(sumCapReal),
+      sumPide: roundCleanF(sumPide),
+      sumCapturado: roundCleanF(sumCapReal),
     };
   }
   return nextBlocks;
 }
 
-function enrichWeekDataWithMasterCatalogM(
-  rawWeek: Partial<Record<DiaSemana, Record<string, CuadreLineBlock>>>,
-  catalog: MasterCatalogPayloadM | null
-): Partial<Record<DiaSemana, Record<string, CuadreLineBlock>>> {
+function enrichWeekDataWithMasterCatalogF(
+  rawWeek: Partial<Record<DiaSemana, Record<string, CuadreFLineBlock>>>,
+  catalog: MasterCatalogPayload | null
+): Partial<Record<DiaSemana, Record<string, CuadreFLineBlock>>> {
   if (!catalog) return rawWeek;
-  const nextWeek: Partial<Record<DiaSemana, Record<string, CuadreLineBlock>>> = {};
+  const nextWeek: Partial<Record<DiaSemana, Record<string, CuadreFLineBlock>>> = {};
 
   for (const dayKey of DIAS_SEMANA) {
     const dayBlocks = rawWeek[dayKey];
     if (!dayBlocks) continue;
-    nextWeek[dayKey] = enrichDayBlocksWithMasterCatalogM(dayBlocks, catalog);
+    nextWeek[dayKey] = enrichDayBlocksWithMasterCatalogF(dayBlocks, catalog);
   }
   return nextWeek;
 }
 
-interface CuadreMViewProps {
+interface CuadreFViewProps {
   authenticatedUser?: string | null;
 }
 
-export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) => {
-  const [activeView, setActiveView] = useState<VistaCuadreM>('DIAS_LINEAS');
+export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) => {
+  const [activeView, setActiveView] = useState<VistaCuadreF>('DIAS_LINEAS');
   const [isModoDigitacionOpen, setIsModoDigitacionOpen] = useState<boolean>(false);
   const [selectedDay, setSelectedDay] = useState<DiaSemana>('LUNES');
-  const [selectedLine, setSelectedLine] = useState<LineaProduccion>('CUSTOM');
-  const [lineSubMode, setLineSubMode] = useState<SubModoLineaM>('CAPTURA');
-  const [collaborators, setCollaborators] = useState<ExtendedProductionPresence[]>([]);
+  const [selectedLine, setSelectedLine] = useState<LineaCuadreF>('CELDA 1');
+  const [moduleSubMode, setModuleSubMode] = useState<SubModoModuloF>('CAPTURA');
   const [avatarVersion, setAvatarVersion] = useState<number>(0);
 
   useEffect(() => {
     const onAvatarsUpdated = () => setAvatarVersion((v) => v + 1);
     window.addEventListener('boombah_avatars_updated', onAvatarsUpdated);
     return () => window.removeEventListener('boombah_avatars_updated', onAvatarsUpdated);
+  }, []);
+
+  // Escuchar navegación directa desde KPIs (ej. "CUADRE F • LUNES • CELDA 2 (Fila #5)")
+  useEffect(() => {
+    const handleNavigateDetail = (e: Event) => {
+      const customEv = e as CustomEvent<{ module?: string; sectionText?: string }>;
+      if (customEv.detail?.module !== 'CUADRE_F') return;
+      const raw = String(customEv.detail.sectionText || '').toUpperCase();
+
+      const foundDay = DIAS_SEMANA.find((d) => raw.includes(d));
+      if (foundDay) setSelectedDay(foundDay);
+
+      const foundLine = [...LINEAS_CUADRE_F]
+        .sort((a, b) => b.length - a.length)
+        .find((l) => raw.includes(l));
+      if (foundLine) setSelectedLine(foundLine);
+
+      setActiveView('DIAS_LINEAS');
+      if (foundDay || foundLine) {
+        setModuleSubMode('CAPTURA');
+        setIsModoDigitacionOpen(true);
+      }
+    };
+    window.addEventListener('boombah_navigate_cuadre_detail', handleNavigateDetail);
+    return () => window.removeEventListener('boombah_navigate_cuadre_detail', handleNavigateDetail);
   }, []);
 
   // PO seleccionado desde los avisos semanales para edición rápida en paralelo
@@ -201,160 +251,62 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [isSupervisorModalOpen, setIsSupervisorModalOpen] = useState<boolean>(false);
   const [isFaltaCapturaModalOpen, setIsFaltaCapturaModalOpen] = useState<boolean>(false);
 
-  const currentUserNorm = useMemo(
-    () => normalizeProdUser(authenticatedUser || sessionStorage.getItem('authenticated_user')),
-    [authenticatedUser]
-  );
-
-  const supervisorTabName = SUPERVISOR_TAB_BY_LINE[selectedLine];
-
-  // Publicar presencia en tiempo real en Cuadre M y filtrar SOLO usuarios conectados en CUADRE_M
-  useEffect(() => {
-    const locationLabel = isModoDigitacionOpen
-      ? `Modo Digitación • ${selectedLine}`
-      : activeView === 'MODO_CUADRE'
-      ? 'Modo Cuadre'
-      : isSupervisorModalOpen
-      ? `Hoja Supervisor (${supervisorTabName})`
-      : activeView === 'DIAS_LINEAS' && lineSubMode === 'MATCH'
-      ? `Auditoría / Match (${supervisorTabName})`
-      : activeView === 'DIAS_LINEAS'
-      ? `Inicio / Avisos (${selectedDay})`
-      : `Vista ${activeView}`;
-
-    publishProductionPresence(currentUserNorm, 'CUADRE_M', selectedDay, locationLabel);
-
-    const fetchOnlyCuadreMPeers = async () => {
-      const now = Date.now();
-      const mapByUser = new Map<string, ExtendedProductionPresence>();
-
-      try {
-        const saved = localStorage.getItem(PROD_PRESENCE_LOCAL_CACHE);
-        if (saved) {
-          const parsed = JSON.parse(saved) as Record<string, ExtendedProductionPresence>;
-          Object.values(parsed).forEach((p) => {
-            if (
-              p &&
-              String(p.module || '').toUpperCase() === 'CUADRE_M' &&
-              now - p.updatedAt <= 35000 &&
-              now - (p.lastInteractionAt || p.updatedAt) <= PROD_INACTIVITY_THRESHOLD_MS
-            ) {
-              const u = normalizeProdUser(p.user);
-              mapByUser.set(u, { ...p, user: u });
-            }
-          });
-        }
-      } catch {}
-
-      try {
-        if (supabase) {
-          const { data } = await supabase
-            .from('boombah_announcements')
-            .select('message, updated_at')
-            .like('id', `${PROD_PRESENCE_PREFIX}%`)
-            .eq('active', true);
-
-          if (Array.isArray(data)) {
-            for (const r of data) {
-              try {
-                const parsed = JSON.parse(r.message) as ExtendedProductionPresence;
-                const ts = r.updated_at ? new Date(r.updated_at).getTime() : parsed.updatedAt;
-                if (
-                  parsed &&
-                  String(parsed.module || '').toUpperCase() === 'CUADRE_M' &&
-                  now - ts <= 35000 &&
-                  now - (parsed.lastInteractionAt || ts) <= PROD_INACTIVITY_THRESHOLD_MS
-                ) {
-                  const u = normalizeProdUser(parsed.user);
-                  mapByUser.set(u, { ...parsed, user: u, updatedAt: ts });
-                }
-              } catch {}
-            }
-          }
-        }
-      } catch {}
-
-      setCollaborators(
-        Array.from(mapByUser.values()).sort((a, b) =>
-          getProdUserFullName(a.user).localeCompare(getProdUserFullName(b.user))
-        )
-      );
-    };
-
-    fetchOnlyCuadreMPeers();
-    const iv = setInterval(() => {
-      if (document.hidden) return;
-      publishProductionPresence(currentUserNorm, 'CUADRE_M', selectedDay, locationLabel);
-      fetchOnlyCuadreMPeers();
-    }, 5000);
-
-    let bc: BroadcastChannel | null = null;
-    try {
-      bc = new BroadcastChannel(PROD_BROADCAST_CHANNEL);
-      bc.onmessage = (ev) => {
-        if (ev?.data?.type === 'PRESENCE_PING') {
-          fetchOnlyCuadreMPeers();
-        }
-      };
-    } catch {}
-
-    return () => {
-      clearInterval(iv);
-      if (bc) bc.close();
-    };
-  }, [
-    currentUserNorm,
-    activeView,
-    selectedDay,
-    selectedLine,
-    lineSubMode,
-    isSupervisorModalOpen,
-    supervisorTabName,
-    isModoDigitacionOpen,
-  ]);
-
-  const peersOnlyInCuadreM = useMemo(
-    () => collaborators.filter((p) => normalizeProdUser(p.user) !== currentUserNorm),
-    [collaborators, currentUserNorm]
-  );
-
   const [loadingAllSupervisors, setLoadingAllSupervisors] = useState<boolean>(false);
   const [supervisorCacheVersion, setSupervisorCacheVersion] = useState<number>(0);
   const [readyOrderKeys, setReadyOrderKeys] = useState<Record<string, boolean>>({});
   const [excludedOrderKeys, setExcludedOrderKeys] = useState<Record<string, boolean>>({});
 
+  // Presencia en vivo filtrada exclusivamente para usuarios dentro de CUADRE_F
+  const [cuadreFLiveUsers, setCuadreFLiveUsers] = useState<ExtendedProductionPresence[]>(() => {
+    try {
+      const saved = localStorage.getItem(PROD_PRESENCE_LOCAL_CACHE);
+      if (saved) {
+        const parsed = JSON.parse(saved) as Record<string, ExtendedProductionPresence>;
+        const now = Date.now();
+        return Object.values(parsed).filter(
+          (p) =>
+            p &&
+            String(p.module || '').toUpperCase() === 'CUADRE_F' &&
+            now - p.updatedAt <= PROD_PRESENCE_RETENTION_MS &&
+            now - (p.lastInteractionAt || p.updatedAt) <= PROD_INACTIVITY_THRESHOLD_MS
+        );
+      }
+    } catch {}
+    return [];
+  });
+
   const [searchTerm, setSearchTerm] = useState<string>('');
 
   const [selectedFileId, setSelectedFileId] = useState<string>('');
-  const [activeFileName, setActiveFileName] = useState<string>('7.0 CUADRE M - SEMANA ACTUAL');
-  const [activeFileUrl, setActiveFileUrl] = useState<string>(MASTER_CUADRE_M_SHEET_URL);
+  const [activeFileName, setActiveFileName] = useState<string>('6.1 CUADRE F - SEMANA ACTUAL');
+  const [activeFileUrl, setActiveFileUrl] = useState<string>(MASTER_CUADRE_F_SHEET_URL);
   const [isReadOnlyBackup, setIsReadOnlyBackup] = useState<boolean>(false);
   const [backups, setBackups] = useState<BackupFileItem[]>([]);
 
-  const [masterCatalogState, setMasterCatalogState] = useState<MasterCatalogPayloadM | null>(() => {
+  const [masterCatalogState, setMasterCatalogState] = useState<MasterCatalogPayload | null>(() => {
     try {
-      const raw = localStorage.getItem(MASTER_DB_LOCAL_CACHE_KEY_M);
+      const raw = localStorage.getItem(MASTER_DB_LOCAL_CACHE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as MasterCatalogPayloadM;
+        const parsed = JSON.parse(raw) as MasterCatalogPayload;
         if (parsed && parsed.contracts) return parsed;
       }
     } catch {}
     return null;
   });
-  const masterCatalogRef = useRef<MasterCatalogPayloadM | null>(masterCatalogState);
+  const masterCatalogRef = useRef<MasterCatalogPayload | null>(masterCatalogState);
   useEffect(() => {
     masterCatalogRef.current = masterCatalogState;
   }, [masterCatalogState]);
 
   const [weekData, setWeekData] = useState<
-    Partial<Record<DiaSemana, Record<string, CuadreLineBlock>>>
+    Partial<Record<DiaSemana, Record<string, CuadreFLineBlock>>>
   >(() => {
     try {
-      const raw = localStorage.getItem(`${WEEK_DATA_CACHE_PREFIX_M}active`);
+      const raw = localStorage.getItem(`${WEEK_DATA_CACHE_PREFIX_F}active`);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
-          return enrichWeekDataWithMasterCatalogM(parsed, masterCatalogRef.current);
+          return enrichWeekDataWithMasterCatalogF(parsed, masterCatalogRef.current);
         }
       }
     } catch {}
@@ -368,9 +320,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [loadingDay, setLoadingDay] = useState<boolean>(false);
   const [lastSync, setLastSync] = useState<string>('');
 
-  const supervisorCacheRef = useRef<Record<string, SupervisorSheetData>>((() => {
+  const supervisorCacheRef = useRef<Record<string, SupervisorSheetDataF>>((() => {
     try {
-      const raw = localStorage.getItem(`${SUPERVISOR_CACHE_PREFIX_M}active`);
+      const raw = localStorage.getItem(`${SUPERVISOR_CACHE_PREFIX_F}active`);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') return parsed;
@@ -379,8 +331,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     return {};
   })());
 
-  const [supervisorSheet, setSupervisorSheet] = useState<SupervisorSheetData | null>(() => {
-    const initialTab = SUPERVISOR_TAB_BY_LINE['CUSTOM'];
+  const [supervisorSheet, setSupervisorSheet] = useState<SupervisorSheetDataF | null>(() => {
+    const initialTab = SUPERVISOR_TAB_BY_LINE_F['CELDA 1'];
     return supervisorCacheRef.current[`active_${initialTab}`] || null;
   });
   const [loadingSupervisor, setLoadingSupervisor] = useState<boolean>(false);
@@ -396,8 +348,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const [summaryBg, setSummaryBg] = useState<string[][]>([]);
   const [loadingSummary, setLoadingSummary] = useState<boolean>(false);
   const [summarySearchTerm, setSummarySearchTerm] = useState<string>('');
-  const [summaryDraftCells, setSummaryDraftCells] = useState<Record<string, string>>({});
-  const [savingSummaryCell, setSavingSummaryCell] = useState<boolean>(false);
 
   const [selectedRowNumbers, setSelectedRowNumbers] = useState<number[]>([]);
   const [insertCount, setInsertCount] = useState<number>(1);
@@ -408,7 +358,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
   const [draftCells, setDraftCells] = useState<Record<string, string>>({});
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
-  const mutationQueueRef = useRef<PendingCellMutation[]>([]);
+  const mutationQueueRef = useRef<PendingCellMutationF[]>([]);
   const isProcessingQueueRef = useRef<boolean>(false);
   const inFlightMutationKeysRef = useRef<Set<string>>(new Set());
   const inFlightRowOpsCountRef = useRef<number>(0);
@@ -416,30 +366,126 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const skipGlobalBlurKeyRef = useRef<string | null>(null);
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
-  const [isReportModalOpen, setIsReportModalOpen] = useState<boolean>(false);
-  const [reportDia, setReportDia] = useState<string>('lunes');
-  const [reportTema, setReportTema] = useState<'neon' | 'clasico'>('neon');
-  const [reportNota, setReportNota] = useState<string>('');
-  const [reportEsPrueba, setReportEsPrueba] = useState<boolean>(false);
-  const [sendingReport, setSendingReport] = useState<boolean>(false);
-
   const [isRestartModalOpen, setIsRestartModalOpen] = useState<boolean>(false);
   const [restartingWeek, setRestartingWeek] = useState<boolean>(false);
   const [deletingClosed, setDeletingClosed] = useState<boolean>(false);
   const [sendingToWip, setSendingToWip] = useState<boolean>(false);
 
   const [isCsvModalOpen, setIsCsvModalOpen] = useState<boolean>(false);
-  const [csvTargetSheet, setCsvTargetSheet] = useState<string>('PO_NS Mochilas');
+  const [csvTargetSheet, setCsvTargetSheet] = useState<string>('PO_NS FullDye & Apparel');
 
   const [notification, setNotification] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
 
-  const persistWeekCache = useCallback(
-    (fileId: string, data: Partial<Record<DiaSemana, Record<string, CuadreLineBlock>>>) => {
+  // Publicar presencia granular en CUADRE_F y escuchar SOLO a los operadores que están en CUADRE_F
+  useEffect(() => {
+    if (!authenticatedUser) return;
+    const sectionLabel = isModoDigitacionOpen
+      ? `Modo Digitación • ${selectedLine}`
+      : activeView === 'MODO_CUADRE'
+      ? 'Modo Cuadre'
+      : activeView === 'DIAS_LINEAS'
+      ? `Inicio / Avisos (${selectedDay})`
+      : String(activeView);
+
+    publishProductionPresence(authenticatedUser, 'CUADRE_F', selectedDay, sectionLabel);
+
+    const pulseIv = setInterval(() => {
+      publishProductionPresence(authenticatedUser, 'CUADRE_F', selectedDay, sectionLabel);
+    }, 8000);
+
+    return () => clearInterval(pulseIv);
+  }, [authenticatedUser, activeView, isModoDigitacionOpen, selectedDay, selectedLine]);
+
+  useEffect(() => {
+    const syncOnlyCuadreFUsers = async () => {
+      const now = Date.now();
+      const mapByUser = new Map<string, ExtendedProductionPresence>();
+
       try {
-        localStorage.setItem(`${WEEK_DATA_CACHE_PREFIX_M}${fileId || 'active'}`, JSON.stringify(data));
+        const saved = localStorage.getItem(PROD_PRESENCE_LOCAL_CACHE);
+        if (saved) {
+          const parsed = JSON.parse(saved) as Record<string, ExtendedProductionPresence>;
+          Object.values(parsed).forEach((p) => {
+            if (
+              p &&
+              String(p.module || '').toUpperCase() === 'CUADRE_F' &&
+              now - p.updatedAt <= PROD_PRESENCE_RETENTION_MS &&
+              now - (p.lastInteractionAt || p.updatedAt) <= PROD_INACTIVITY_THRESHOLD_MS
+            ) {
+              const u = normalizeProdUser(p.user);
+              if (u !== 'OPERADOR') mapByUser.set(u, { ...p, user: u });
+            }
+          });
+        }
+      } catch {}
+
+      try {
+        if (supabase) {
+          const { data: presRows } = await supabase
+            .from('boombah_announcements')
+            .select('id, message, updated_at')
+            .like('id', `${PROD_PRESENCE_PREFIX}%`)
+            .eq('active', true);
+
+          if (Array.isArray(presRows)) {
+            for (const row of presRows) {
+              try {
+                const parsed = JSON.parse(row.message) as ExtendedProductionPresence;
+                const updatedMs = row.updated_at
+                  ? new Date(row.updated_at).getTime()
+                  : parsed.updatedAt;
+                if (
+                  parsed &&
+                  String(parsed.module || '').toUpperCase() === 'CUADRE_F' &&
+                  now - updatedMs <= PROD_PRESENCE_RETENTION_MS &&
+                  now - (parsed.lastInteractionAt || updatedMs) <= PROD_INACTIVITY_THRESHOLD_MS
+                ) {
+                  const u = normalizeProdUser(parsed.user);
+                  if (u !== 'OPERADOR') {
+                    mapByUser.set(u, { ...parsed, user: u, updatedAt: updatedMs });
+                  }
+                }
+              } catch {}
+            }
+          }
+        }
+      } catch {}
+
+      setCuadreFLiveUsers(
+        Array.from(mapByUser.values()).sort((a, b) =>
+          getProdUserFullName(a.user).localeCompare(getProdUserFullName(b.user))
+        )
+      );
+    };
+
+    syncOnlyCuadreFUsers();
+    let bc: BroadcastChannel | null = null;
+    try {
+      bc = new BroadcastChannel(PROD_BROADCAST_CHANNEL);
+      bc.onmessage = (ev) => {
+        if (ev?.data?.type === 'PRESENCE_PING') {
+          syncOnlyCuadreFUsers();
+        }
+      };
+    } catch {}
+
+    const iv = setInterval(() => {
+      syncOnlyCuadreFUsers();
+    }, 6000);
+
+    return () => {
+      clearInterval(iv);
+      if (bc) bc.close();
+    };
+  }, []);
+
+  const persistWeekCache = useCallback(
+    (fileId: string, data: Partial<Record<DiaSemana, Record<string, CuadreFLineBlock>>>) => {
+      try {
+        localStorage.setItem(`${WEEK_DATA_CACHE_PREFIX_F}${fileId || 'active'}`, JSON.stringify(data));
       } catch {}
     },
     []
@@ -448,22 +494,22 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const persistSupervisorCache = useCallback((fileId: string) => {
     try {
       const prefix = `${fileId || 'active'}_`;
-      const subset: Record<string, SupervisorSheetData> = {};
+      const subset: Record<string, SupervisorSheetDataF> = {};
       Object.entries(supervisorCacheRef.current).forEach(([k, v]) => {
         if (k.startsWith(prefix)) subset[k] = v;
       });
-      localStorage.setItem(`${SUPERVISOR_CACHE_PREFIX_M}${fileId || 'active'}`, JSON.stringify(subset));
+      localStorage.setItem(`${SUPERVISOR_CACHE_PREFIX_F}${fileId || 'active'}`, JSON.stringify(subset));
     } catch {}
   }, []);
 
   const loadMasterCatalog = useCallback(async (forceRefresh = false) => {
     try {
-      const res = await callMasterDbWebAppM({
+      const res = await callMasterDbGAS({
         action: 'GET_MASTER_CATALOG',
         forceRefresh: forceRefresh ? 'true' : 'false',
       });
       if (res && res.success && res.contracts) {
-        const payload: MasterCatalogPayloadM = {
+        const payload: MasterCatalogPayload = {
           updatedAt: res.updatedAt || Date.now(),
           contracts: res.contracts || {},
           poNsF: res.poNsF || {},
@@ -471,9 +517,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         };
         masterCatalogRef.current = payload;
         setMasterCatalogState(payload);
-        setWeekData((prev) => enrichWeekDataWithMasterCatalogM(prev, payload));
+        setWeekData((prev) => enrichWeekDataWithMasterCatalogF(prev, payload));
         try {
-          localStorage.setItem(MASTER_DB_LOCAL_CACHE_KEY_M, JSON.stringify(payload));
+          localStorage.setItem(MASTER_DB_LOCAL_CACHE_KEY, JSON.stringify(payload));
         } catch {}
       }
     } catch {}
@@ -489,22 +535,14 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   }, [loadMasterCatalog]);
 
   const linesData = useMemo(() => weekData[selectedDay] || {}, [weekData, selectedDay]);
-
+  const supervisorTabName = SUPERVISOR_TAB_BY_LINE_F[selectedLine];
   const screenshotKey = useMemo(
-    () => `${SCREENSHOT_STORAGE_PREFIX}${selectedFileId || 'active'}_${supervisorTabName}`,
+    () => `${SCREENSHOT_STORAGE_PREFIX_F}${selectedFileId || 'active'}_${supervisorTabName}`,
     [selectedFileId, supervisorTabName]
   );
 
-  const almacenKey = useMemo(
-    () => `${ALMACEN_STORAGE_PREFIX}${selectedFileId || 'active'}_${selectedLine}`,
-    [selectedFileId, selectedLine]
-  );
-
-  const activeFaltaAlmacenStr = faltaAlmacenByLine[almacenKey] ?? '';
-  const activeFaltaAlmacenNum = parseFloat(activeFaltaAlmacenStr) || 0;
-
-  const readyStorageKey = `${MODO_CUADRE_READY_PREFIX_M}${selectedFileId || 'active'}`;
-  const excludedStorageKey = `${MODO_CUADRE_EXCLUDED_PREFIX_M}${selectedFileId || 'active'}`;
+  const readyStorageKey = `${MODO_CUADRE_READY_PREFIX_F}${selectedFileId || 'active'}`;
+  const excludedStorageKey = `${MODO_CUADRE_EXCLUDED_PREFIX_F}${selectedFileId || 'active'}`;
 
   useEffect(() => {
     try {
@@ -549,12 +587,17 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   );
 
   const isOrderExcludedFromReport = useCallback(
-    (lineKey: LineaProduccion, ordenRaw: string) => {
+    (lineKey: LineaCuadreF, ordenRaw: string) => {
       const clean = ordenRaw.trim().toUpperCase();
       if (!clean) return false;
-      return Boolean(excludedOrderKeys[buildModoCuadreOrderKeyM(lineKey, clean)]);
+      return Boolean(excludedOrderKeys[buildModoCuadreOrderKeyF(lineKey, clean)]);
     },
     [excludedOrderKeys]
+  );
+
+  const getAlmacenKeyForLine = useCallback(
+    (line: LineaCuadreF) => `${ALMACEN_STORAGE_PREFIX_F}${selectedFileId || 'active'}_${line}`,
+    [selectedFileId]
   );
 
   useEffect(() => {
@@ -566,45 +609,62 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           setPastedScreenshotsMap((prev) => ({ ...prev, [screenshotKey]: parsed }));
         }
       }
-      const savedAlmacen = localStorage.getItem(almacenKey);
-      if (savedAlmacen !== null) {
-        setFaltaAlmacenByLine((prev) => ({ ...prev, [almacenKey]: savedAlmacen }));
+      const nextAlmacen: Record<string, string> = {};
+      LINEAS_CUADRE_F.forEach((l) => {
+        const k = getAlmacenKeyForLine(l);
+        const v = localStorage.getItem(k);
+        if (v !== null) nextAlmacen[k] = v;
+      });
+      if (Object.keys(nextAlmacen).length > 0) {
+        setFaltaAlmacenByLine((prev) => ({ ...prev, ...nextAlmacen }));
       }
     } catch {}
-  }, [screenshotKey, almacenKey]);
+  }, [screenshotKey, getAlmacenKeyForLine]);
 
-  const commitFaltaAlmacen = useCallback(
-    async (rawVal: string) => {
+  const commitFaltaAlmacenForLine = useCallback(
+    async (targetLine: LineaCuadreF, rawVal: string) => {
       const clean = rawVal.trim();
-      setFaltaAlmacenByLine((prev) => ({ ...prev, [almacenKey]: clean }));
+      const k = getAlmacenKeyForLine(targetLine);
+      setFaltaAlmacenByLine((prev) => ({ ...prev, [k]: clean }));
       try {
-        localStorage.setItem(almacenKey, clean);
+        localStorage.setItem(k, clean);
       } catch {}
       if (isReadOnlyBackup) return;
       try {
-        await callCuadreMGAS({
+        await callCuadreFGAS({
           action: 'UPDATE_SUPERVISOR_ALMACEN',
           fileId: selectedFileId,
-          line: selectedLine,
+          line: targetLine,
           value: clean === '' ? '0' : clean,
         });
       } catch {}
     },
-    [almacenKey, isReadOnlyBackup, selectedFileId, selectedLine]
+    [getAlmacenKeyForLine, isReadOnlyBackup, selectedFileId]
   );
 
   const addScreenshotItem = useCallback(
-    (dataUrl: string) => {
+    (dataUrl: string, customLabel?: string) => {
       setPastedScreenshotsMap((prev) => {
         const currentList = prev[screenshotKey] || [];
+        const defaultLabel =
+          customLabel ||
+          (supervisorTabName === 'C1 y C2'
+            ? currentList.length === 0
+              ? 'CELDA 1'
+              : currentList.length === 1
+              ? 'CELDA 2'
+              : `${selectedLine} #${currentList.length + 1}`
+            : `${supervisorTabName} #${currentList.length + 1}`);
+
         const nextList: ScreenshotItem[] = [
           ...currentList,
           {
             id: `img_${Date.now()}_${Math.round(Math.random() * 10000)}`,
-            label: `${supervisorTabName} #${currentList.length + 1}`,
+            label: defaultLabel,
             dataUrl,
           },
         ];
+
         try {
           localStorage.setItem(screenshotKey, JSON.stringify(nextList));
         } catch {
@@ -613,10 +673,11 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             text: 'Las imágenes superan el límite de caché local, pero se muestran y se imprimen correctamente.',
           });
         }
+
         return { ...prev, [screenshotKey]: nextList };
       });
     },
-    [screenshotKey, supervisorTabName]
+    [screenshotKey, supervisorTabName, selectedLine]
   );
 
   const updateScreenshotLabel = useCallback(
@@ -701,10 +762,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
   const loadBootstrap = useCallback(async (targetFileId = '') => {
     try {
-      const res = await callCuadreMGAS({ action: 'GET_BOOTSTRAP', fileId: targetFileId });
+      const res = await callCuadreFGAS({ action: 'GET_BOOTSTRAP', fileId: targetFileId });
       if (res && res.success) {
-        setActiveFileName(res.activeFileName || '7.0 CUADRE M');
-        setActiveFileUrl(res.activeFileUrl || MASTER_CUADRE_M_SHEET_URL);
+        setActiveFileName(res.activeFileName || '6.1 CUADRE F');
+        setActiveFileUrl(res.activeFileUrl || MASTER_CUADRE_F_SHEET_URL);
         setIsReadOnlyBackup(Boolean(res.isReadOnlyBackup));
         if (Array.isArray(res.backups)) setBackups(res.backups);
       }
@@ -716,7 +777,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       const hasCached = Object.keys(weekDataRef.current).length > 0;
       if (!silent && !hasCached) setLoadingDay(true);
       try {
-        const res = await callCuadreMGAS({ action: 'GET_DAY_DATA', fileId, day: dayKey });
+        const res = await callCuadreFGAS({ action: 'GET_DAY_DATA', fileId, day: dayKey });
         if (res && res.success && res.lines) {
           if (
             Date.now() - lastLocalEditAtRef.current < 5000 ||
@@ -726,7 +787,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           ) {
             return;
           }
-          const enrichedDay = enrichDayBlocksWithMasterCatalogM(
+          const enrichedDay = enrichDayBlocksWithMasterCatalogF(
             res.lines,
             masterCatalogRef.current
           );
@@ -753,7 +814,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       const hasCached = Object.keys(weekDataRef.current).length > 0;
       if (!silent && !hasCached) setLoadingDay(true);
       try {
-        const res = await callCuadreMGAS({ action: 'GET_WEEK_DATA', fileId });
+        const res = await callCuadreFGAS({ action: 'GET_WEEK_DATA', fileId });
         if (res && res.success && res.weekLines) {
           if (
             silent &&
@@ -764,7 +825,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           ) {
             return;
           }
-          const enriched = enrichWeekDataWithMasterCatalogM(
+          const enriched = enrichWeekDataWithMasterCatalogF(
             res.weekLines,
             masterCatalogRef.current
           );
@@ -788,8 +849,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   );
 
   const loadSupervisorSheet = useCallback(
-    async (line: LineaProduccion, fileId: string, silent = false) => {
-      const tabName = SUPERVISOR_TAB_BY_LINE[line];
+    async (line: LineaCuadreF, fileId: string, silent = false) => {
+      const tabName = SUPERVISOR_TAB_BY_LINE_F[line];
       const cacheKey = `${fileId || 'active'}_${tabName}`;
       const cached = supervisorCacheRef.current[cacheKey];
 
@@ -801,11 +862,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       }
 
       try {
-        const res = await callCuadreMGAS({ action: 'GET_SUPERVISOR_SHEET', line, fileId });
+        const res = await callCuadreFGAS({ action: 'GET_SUPERVISOR_SHEET', line, fileId });
         if (res && res.success) {
-          const parsedData: SupervisorSheetData = {
+          const parsedData: SupervisorSheetDataF = {
             sheetName: res.sheetName || tabName,
             faltaAlmacen: Number(res.faltaAlmacen) || 0,
+            faltaAlmacenC1: Number(res.faltaAlmacenC1) || 0,
+            faltaAlmacenC2: Number(res.faltaAlmacenC2) || 0,
             values: res.values || [],
             backgrounds: res.backgrounds || [],
             fontColors: res.fontColors || [],
@@ -817,16 +880,23 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           setSupervisorCacheVersion((v) => v + 1);
           setSupervisorSheet(parsedData);
 
-          if (res.faltaAlmacen !== undefined) {
-            const key = `${ALMACEN_STORAGE_PREFIX}${fileId || 'active'}_${line}`;
-            setFaltaAlmacenByLine((prev) => {
-              if (prev[key] !== undefined && prev[key] !== '') return prev;
-              return {
-                ...prev,
-                [key]: res.faltaAlmacen ? String(res.faltaAlmacen) : '',
-              };
-            });
-          }
+          setFaltaAlmacenByLine((prev) => {
+            const next = { ...prev };
+            if (res.faltaAlmacenC1 !== undefined) {
+              const k1 = `${ALMACEN_STORAGE_PREFIX_F}${fileId || 'active'}_CELDA 1`;
+              if (!next[k1]) next[k1] = res.faltaAlmacenC1 ? String(res.faltaAlmacenC1) : '';
+            }
+            if (res.faltaAlmacenC2 !== undefined) {
+              const k2 = `${ALMACEN_STORAGE_PREFIX_F}${fileId || 'active'}_CELDA 2`;
+              if (!next[k2]) next[k2] = res.faltaAlmacenC2 ? String(res.faltaAlmacenC2) : '';
+            }
+            if (res.faltaAlmacen !== undefined) {
+              const k = `${ALMACEN_STORAGE_PREFIX_F}${fileId || 'active'}_${line}`;
+              if (!next[k]) next[k] = res.faltaAlmacen ? String(res.faltaAlmacen) : '';
+            }
+            return next;
+          });
+
           if (!silent && !cached) setHiddenOrderIds({});
         } else if (!silent && !cached) {
           setSupervisorSheet(null);
@@ -842,15 +912,16 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
   const loadAllSupervisorSheetsForCuadre = useCallback(
     async (fileId: string, forceRefresh = false) => {
+      const representativeLines: LineaCuadreF[] = ['CELDA 1', 'C3', 'C4', 'P1', 'P2', 'H'];
       setLoadingAllSupervisors(true);
       try {
         await Promise.all(
-          LINEAS_PRODUCCION.map(async (lineKey) => {
-            const tabName = SUPERVISOR_TAB_BY_LINE[lineKey];
+          representativeLines.map(async (lineKey) => {
+            const tabName = SUPERVISOR_TAB_BY_LINE_F[lineKey];
             const cacheKey = `${fileId || 'active'}_${tabName}`;
             if (!forceRefresh && supervisorCacheRef.current[cacheKey]) return;
             try {
-              const res = await callCuadreMGAS({
+              const res = await callCuadreFGAS({
                 action: 'GET_SUPERVISOR_SHEET',
                 line: lineKey,
                 fileId,
@@ -859,6 +930,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 supervisorCacheRef.current[cacheKey] = {
                   sheetName: res.sheetName || tabName,
                   faltaAlmacen: Number(res.faltaAlmacen) || 0,
+                  faltaAlmacenC1: Number(res.faltaAlmacenC1) || 0,
+                  faltaAlmacenC2: Number(res.faltaAlmacenC2) || 0,
                   values: res.values || [],
                   backgrounds: res.backgrounds || [],
                   fontColors: res.fontColors || [],
@@ -880,19 +953,19 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
   // Sincroniza tablas maestras (PO_NS / CAPTURA) y fuerza recarga inmediata del supervisor y la semana
   const handleSyncAndRefreshSupervisor = useCallback(
-    async (targetLine: LineaProduccion = selectedLine) => {
+    async (targetLine: LineaCuadreF = selectedLine) => {
       setLoadingSupervisor(true);
       try {
         await loadMasterCatalog(true);
         try {
-          await callCuadreMGAS({
+          await callCuadreFGAS({
             action: 'SYNC_MASTER_TABLES',
             syncLocalTabs: selectedFileId === '' ? 'true' : 'false',
           });
         } catch {}
         supervisorCacheRef.current = {};
         try {
-          localStorage.removeItem(`${SUPERVISOR_CACHE_PREFIX_M}${selectedFileId || 'active'}`);
+          localStorage.removeItem(`${SUPERVISOR_CACHE_PREFIX_F}${selectedFileId || 'active'}`);
         } catch {}
         await Promise.all([
           loadWeekData(selectedFileId, true),
@@ -916,90 +989,38 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     };
   }, [handleSyncAndRefreshSupervisor, selectedLine]);
 
-  const loadSummaryTab = useCallback(async (sheetName: string, fileId: string, silent = false) => {
-    if (!silent) {
-      setLoadingSummary(true);
-      setSummarySearchTerm('');
-      setSummaryDraftCells({});
-    }
+  const loadSummaryTab = useCallback(async (sheetName: string, fileId: string) => {
+    setLoadingSummary(true);
+    setSummarySearchTerm('');
     try {
-      const res = await callCuadreMGAS({ action: 'GET_TAB_DATA', sheetName, fileId });
+      const res = await callCuadreFGAS({ action: 'GET_TAB_DATA', sheetName, fileId });
       if (res && res.success) {
         setSummaryRows(res.rows || []);
         setSummaryBg(res.backgrounds || []);
         setLastSync(new Date().toLocaleTimeString());
-      } else if (!silent && res?.error) {
+      } else if (res?.error) {
         setNotification({ type: 'error', text: res.error });
       }
     } catch (err: any) {
-      if (!silent) setNotification({ type: 'error', text: err.message });
+      setNotification({ type: 'error', text: err.message });
     } finally {
-      if (!silent) setLoadingSummary(false);
+      setLoadingSummary(false);
     }
   }, []);
 
-  const commitSummaryCellChange = useCallback(
-    async (rIdx: number, cIdx: number, rawInputValue: string) => {
-      if (isReadOnlyBackup || activeView !== 'IMPORTE DE META') return;
-
-      const currentVal = String(summaryRows[rIdx]?.[cIdx] ?? '').trim();
-      const cleanVal = rawInputValue.trim();
-      if (cleanVal === currentVal) return;
-
-      setSummaryRows((prev) =>
-        prev.map((row, idx) =>
-          idx === rIdx ? row.map((cell, col) => (col === cIdx ? cleanVal : cell)) : row
-        )
-      );
-
-      setSavingSummaryCell(true);
-      try {
-        const res = await callCuadreMGAS({
-          action: 'UPDATE_TAB_CELL',
-          fileId: selectedFileId,
-          sheetName: activeView,
-          rowNumber: String(rIdx + 1),
-          colNumber: String(cIdx + 1),
-          value: cleanVal,
-        });
-
-        if (res && res.success && Array.isArray(res.rows)) {
-          setSummaryRows(res.rows);
-          if (Array.isArray(res.backgrounds)) setSummaryBg(res.backgrounds);
-          setLastSync(new Date().toLocaleTimeString());
-          supervisorCacheRef.current = {};
-          logProductionActivity({
-            user: authenticatedUser,
-            module: 'CUADRE_M',
-            action: 'EDICION_META',
-            details: `Importe de Meta fila #${rIdx + 1}: ${cleanVal}`,
-          });
-        } else if (res?.error) {
-          setNotification({ type: 'error', text: res.error });
-          await loadSummaryTab(activeView, selectedFileId, true);
-        }
-      } catch (err: any) {
-        setNotification({ type: 'error', text: 'Error al guardar meta: ' + err.message });
-      } finally {
-        setSavingSummaryCell(false);
-      }
-    },
-    [isReadOnlyBackup, activeView, summaryRows, selectedFileId, loadSummaryTab, authenticatedUser]
-  );
-
   useEffect(() => {
     try {
-      const rawWeek = localStorage.getItem(`${WEEK_DATA_CACHE_PREFIX_M}${selectedFileId || 'active'}`);
+      const rawWeek = localStorage.getItem(`${WEEK_DATA_CACHE_PREFIX_F}${selectedFileId || 'active'}`);
       if (rawWeek) {
         const parsed = JSON.parse(rawWeek);
         if (parsed && typeof parsed === 'object') {
-          setWeekData(enrichWeekDataWithMasterCatalogM(parsed, masterCatalogRef.current));
+          setWeekData(enrichWeekDataWithMasterCatalogF(parsed, masterCatalogRef.current));
         }
       } else if (selectedFileId !== '') {
         setWeekData({});
       }
 
-      const rawSup = localStorage.getItem(`${SUPERVISOR_CACHE_PREFIX_M}${selectedFileId || 'active'}`);
+      const rawSup = localStorage.getItem(`${SUPERVISOR_CACHE_PREFIX_F}${selectedFileId || 'active'}`);
       if (rawSup) {
         const parsedSup = JSON.parse(rawSup);
         if (parsedSup && typeof parsedSup === 'object') {
@@ -1028,7 +1049,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       loadWeekData(selectedFileId, false);
       loadAllSupervisorSheetsForCuadre(selectedFileId, false);
     } else {
-      loadSummaryTab(activeView, selectedFileId, false);
+      loadSummaryTab(activeView, selectedFileId);
     }
   }, [
     activeView,
@@ -1055,8 +1076,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     const interval = setInterval(() => {
       if (document.hidden) return;
       if (Date.now() - lastLocalEditAtRef.current < 5000) return;
-      if (pendingSyncCount > 0 || isRowActionLoading || inFlightRowOpsCountRef.current > 0 || savingSummaryCell) return;
-      if (Object.keys(draftCells).length > 0 || Object.keys(summaryDraftCells).length > 0) return;
+      if (pendingSyncCount > 0 || isRowActionLoading || inFlightRowOpsCountRef.current > 0) return;
+      if (Object.keys(draftCells).length > 0) return;
 
       if (activeView === 'DIAS_LINEAS') {
         loadWeekData(selectedFileId, true);
@@ -1074,9 +1095,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     selectedLine,
     pendingSyncCount,
     isRowActionLoading,
-    savingSummaryCell,
     draftCells,
-    summaryDraftCells,
     loadWeekData,
     loadSupervisorSheet,
     loadAllSupervisorSheetsForCuadre,
@@ -1107,7 +1126,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       lastLocalEditAtRef.current = Date.now();
 
       try {
-        const res = await callCuadreMGAS({
+        const res = await callCuadreFGAS({
           action: 'UPDATE_CELL',
           fileId: task.fileId,
           day: task.day,
@@ -1138,18 +1157,21 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               if (task.field === 'orden') merged.orden = task.value;
               else if (task.field === 'comentario') merged.comentario = task.value;
               else if (task.field === 'reportado') merged.reportado = parseFloat(task.value) || 0;
+              else if (task.field === 'rev') merged.rev = parseFloat(task.value) || 0;
+              else if (task.field === 'fbRev') merged.fbRev = parseFloat(task.value) || 0;
+              else if (task.field === 'falditas') merged.falditas = parseFloat(task.value) || 0;
 
               const cleanOrd = (merged.orden || '').trim().toUpperCase();
-              if (cleanOrd && !currentBlock.isLegacyUbl4 && catalog) {
+              if (cleanOrd && catalog) {
                 const cHit = catalog.contracts[cleanOrd];
                 if (cHit) {
                   if (cHit[0]) merged.estilo = cHit[0];
                   if (cHit[1]) merged.color = cHit[1];
                   if (Number(cHit[2]) > 0) merged.pide = Number(cHit[2]);
                 }
-                const existsInMasterPoNs = Boolean(catalog.poNsM && catalog.poNsM[cleanOrd]);
+                const existsInMasterPoNs = Boolean(catalog.poNsF && catalog.poNsF[cleanOrd]);
                 if (existsInMasterPoNs) {
-                  const poHit = evaluateMasterPoNsM(cleanOrd, task.line, merged.comentario, catalog);
+                  const poHit = evaluateMasterPoNsF(cleanOrd, task.line, merged.comentario, catalog);
                   merged.capturadoEn = poHit.capturadoEn || merged.capturadoEn;
                   merged.capturado = poHit.capturado;
                 }
@@ -1157,27 +1179,35 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               return merged;
             });
 
-            const sumReportado = roundCleanM(
+            const sumReportado = roundCleanF(
               nextRows.reduce((acc, r) => {
-                if (parsePriorWeekCapture(r.comentario).isPrior) return acc;
+                if (parsePriorWeekCaptureF(r.comentario).isPrior) return acc;
                 return acc + (Number(r.reportado) || 0);
               }, 0)
             );
-            const sumPide = roundCleanM(
+            const sumPide = roundCleanF(
               nextRows.reduce((acc, r) => acc + (Number(r.pide) || 0), 0)
             );
-            const sumCapturado = roundCleanM(
+            const sumCapturado = roundCleanF(
               nextRows.reduce((acc, r) => {
-                if (currentBlock.isLegacyUbl4) return acc + (Number(r.capturado) || 0);
                 const ord = (r.orden || '').trim().toUpperCase();
                 if (!ord) return acc;
-                const existsInMasterPoNs = Boolean(catalog && catalog.poNsM && catalog.poNsM[ord]);
+                const existsInMasterPoNs = Boolean(catalog && catalog.poNsF && catalog.poNsF[ord]);
                 if (existsInMasterPoNs) {
-                  const poHit = evaluateMasterPoNsM(ord, task.line, r.comentario, catalog);
+                  const poHit = evaluateMasterPoNsF(ord, task.line, r.comentario, catalog);
                   return acc + poHit.capturadoRealPoNs;
                 }
                 return acc + (Number(r.capturado) || 0);
               }, 0)
+            );
+            const sumRev = roundCleanF(
+              nextRows.reduce((acc, r) => acc + (Number(r.rev) || 0), 0)
+            );
+            const sumFbRev = roundCleanF(
+              nextRows.reduce((acc, r) => acc + (Number(r.fbRev) || 0), 0)
+            );
+            const sumFalditas = roundCleanF(
+              nextRows.reduce((acc, r) => acc + (Number(r.falditas) || 0), 0)
             );
             const nextState = {
               ...prev,
@@ -1189,6 +1219,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                   sumReportado,
                   sumPide,
                   sumCapturado,
+                  sumRev,
+                  sumFbRev,
+                  sumFalditas,
                 },
               },
             };
@@ -1217,10 +1250,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
   const commitCellChange = useCallback(
     (
-      row: CuadreLineRow,
-      field: 'orden' | 'reportado' | 'comentario',
+      row: CuadreFLineRow,
+      field: 'orden' | 'reportado' | 'rev' | 'fbRev' | 'falditas' | 'comentario',
       rawInputValue: string,
-      targetLine: LineaProduccion = selectedLine,
+      targetLine: LineaCuadreF = selectedLine,
       targetDay: DiaSemana = selectedDay
     ) => {
       if (isReadOnlyBackup) return;
@@ -1230,9 +1263,15 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
       if (field === 'orden' && cleanVal === row.orden) return;
       if (field === 'comentario' && cleanVal === row.comentario) return;
-      if (field === 'reportado') {
+      if (
+        field === 'reportado' ||
+        field === 'rev' ||
+        field === 'fbRev' ||
+        field === 'falditas'
+      ) {
         const numNew = cleanVal === '' ? 0 : parseFloat(cleanVal) || 0;
-        if (numNew === row.reportado && !(cleanVal === '' && row.reportado !== 0)) return;
+        const prevVal = Number(row[field]) || 0;
+        if (numNew === prevVal && !(cleanVal === '' && prevVal !== 0)) return;
       }
 
       lastLocalEditAtRef.current = Date.now();
@@ -1251,6 +1290,24 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 ? 0
                 : parseFloat(cleanVal) || 0
               : r.reportado;
+          const updatedRev =
+            field === 'rev'
+              ? cleanVal === ''
+                ? 0
+                : parseFloat(cleanVal) || 0
+              : r.rev;
+          const updatedFbRev =
+            field === 'fbRev'
+              ? cleanVal === ''
+                ? 0
+                : parseFloat(cleanVal) || 0
+              : r.fbRev;
+          const updatedFalditas =
+            field === 'falditas'
+              ? cleanVal === ''
+                ? 0
+                : parseFloat(cleanVal) || 0
+              : r.falditas;
           const updatedCom = field === 'comentario' ? cleanVal : r.comentario;
 
           let instantEstilo = r.estilo;
@@ -1259,30 +1316,28 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           let instantCapEn = r.capturadoEn;
           let instantCap = r.capturado;
 
-          if (!currentBlock.isLegacyUbl4) {
-            if (field === 'orden') {
-              if (updatedOrden === '') {
-                instantEstilo = '';
-                instantColor = '';
-                instantPide = 0;
-                instantCapEn = '';
-                instantCap = 0;
-              } else if (catalog) {
-                const cHit = catalog.contracts[updatedOrden];
-                if (cHit) {
-                  instantEstilo = cHit[0] || '';
-                  instantColor = cHit[1] || '';
-                  instantPide = Number(cHit[2]) || 0;
-                }
-                const poHit = evaluateMasterPoNsM(updatedOrden, targetLine, updatedCom, catalog);
-                instantCapEn = poHit.capturadoEn;
-                instantCap = poHit.capturado;
+          if (field === 'orden') {
+            if (updatedOrden === '') {
+              instantEstilo = '';
+              instantColor = '';
+              instantPide = 0;
+              instantCapEn = '';
+              instantCap = 0;
+            } else if (catalog) {
+              const cHit = catalog.contracts[updatedOrden];
+              if (cHit) {
+                instantEstilo = cHit[0] || '';
+                instantColor = cHit[1] || '';
+                instantPide = Number(cHit[2]) || 0;
               }
-            } else if (field === 'comentario' && updatedOrden !== '' && catalog) {
-              const poHit = evaluateMasterPoNsM(updatedOrden, targetLine, updatedCom, catalog);
-              instantCapEn = poHit.capturadoEn || instantCapEn;
+              const poHit = evaluateMasterPoNsF(updatedOrden, targetLine, updatedCom, catalog);
+              instantCapEn = poHit.capturadoEn;
               instantCap = poHit.capturado;
             }
+          } else if (field === 'comentario' && updatedOrden !== '' && catalog) {
+            const poHit = evaluateMasterPoNsF(updatedOrden, targetLine, updatedCom, catalog);
+            instantCapEn = poHit.capturadoEn || instantCapEn;
+            instantCap = poHit.capturado;
           }
 
           return {
@@ -1294,37 +1349,51 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             capturadoEn: instantCapEn,
             capturado: instantCap,
             reportado: updatedRep,
+            rev: updatedRev,
+            fbRev: updatedFbRev,
+            falditas: updatedFalditas,
             comentario: updatedCom,
             isEmpty:
               updatedOrden === '' &&
               updatedRep === 0 &&
               instantPide === 0 &&
               instantCap === 0 &&
+              updatedRev === 0 &&
+              updatedFbRev === 0 &&
+              updatedFalditas === 0 &&
               updatedCom === '',
           };
         });
 
-        const sumReportado = roundCleanM(
+        const sumReportado = roundCleanF(
           nextRows.reduce((acc, r) => {
-            if (parsePriorWeekCapture(r.comentario).isPrior) return acc;
+            if (parsePriorWeekCaptureF(r.comentario).isPrior) return acc;
             return acc + (Number(r.reportado) || 0);
           }, 0)
         );
-        const sumPide = roundCleanM(
+        const sumPide = roundCleanF(
           nextRows.reduce((acc, r) => acc + (Number(r.pide) || 0), 0)
         );
-        const sumCapturado = roundCleanM(
+        const sumCapturado = roundCleanF(
           nextRows.reduce((acc, r) => {
-            if (currentBlock.isLegacyUbl4) return acc + (Number(r.capturado) || 0);
             const ord = (r.orden || '').trim().toUpperCase();
             if (!ord) return acc;
-            const existsInMasterPoNs = Boolean(catalog && catalog.poNsM && catalog.poNsM[ord]);
+            const existsInMasterPoNs = Boolean(catalog && catalog.poNsF && catalog.poNsF[ord]);
             if (existsInMasterPoNs) {
-              const poHit = evaluateMasterPoNsM(ord, targetLine, r.comentario, catalog);
+              const poHit = evaluateMasterPoNsF(ord, targetLine, r.comentario, catalog);
               return acc + poHit.capturadoRealPoNs;
             }
             return acc + (Number(r.capturado) || 0);
           }, 0)
+        );
+        const sumRev = roundCleanF(
+          nextRows.reduce((acc, r) => acc + (Number(r.rev) || 0), 0)
+        );
+        const sumFbRev = roundCleanF(
+          nextRows.reduce((acc, r) => acc + (Number(r.fbRev) || 0), 0)
+        );
+        const sumFalditas = roundCleanF(
+          nextRows.reduce((acc, r) => acc + (Number(r.falditas) || 0), 0)
         );
 
         const nextState = {
@@ -1337,6 +1406,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               sumReportado,
               sumPide,
               sumCapturado,
+              sumRev,
+              sumFbRev,
+              sumFalditas,
             },
           },
         };
@@ -1371,7 +1443,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const focusNextField = (
     rowIndex: number,
     currentField: 'orden' | 'reportado' | 'comentario',
-    visibleRows: (CuadreLineRow & { moduleKey: LineaProduccion })[]
+    visibleRows: (CuadreFLineRow & { moduleKey: LineaCuadreF })[]
   ) => {
     const currentRow = visibleRows[rowIndex];
     if (!currentRow) return;
@@ -1425,7 +1497,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         const insertIdx = existingRows.findIndex((r) => r.rowNumber >= targetStartRow);
         const actualIdx = insertIdx === -1 ? existingRows.length : insertIdx;
 
-        const blankRows: CuadreLineRow[] = Array.from({ length: safeCount }, (_, i) => ({
+        const blankRows: CuadreFLineRow[] = Array.from({ length: safeCount }, (_, i) => ({
           rowNumber: targetStartRow + i,
           orden: '',
           estilo: '',
@@ -1434,6 +1506,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           capturadoEn: '',
           capturado: 0,
           reportado: 0,
+          rev: 0,
+          fbRev: 0,
+          falditas: 0,
           comentario: '',
           isEmpty: true,
         }));
@@ -1486,7 +1561,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       setIsRowActionLoading(true);
 
       try {
-        const res = await callCuadreMGAS({
+        const res = await callCuadreFGAS({
           action: 'INSERT_ROWS',
           fileId: selectedFileId,
           day: selectedDay,
@@ -1498,7 +1573,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         if (res && res.success && res.lines) {
           if (inFlightRowOpsCountRef.current === 1) {
             setWeekData((prev) => {
-              const next = enrichWeekDataWithMasterCatalogM(
+              const next = enrichWeekDataWithMasterCatalogF(
                 { ...prev, [selectedDay]: res.lines },
                 masterCatalogRef.current
               );
@@ -1548,27 +1623,35 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             return shiftedCount > 0 ? { ...r, rowNumber: r.rowNumber - shiftedCount } : r;
           });
 
-        const sumReportado = roundCleanM(
+        const sumReportado = roundCleanF(
           remaining.reduce((acc, r) => {
-            if (parsePriorWeekCapture(r.comentario).isPrior) return acc;
+            if (parsePriorWeekCaptureF(r.comentario).isPrior) return acc;
             return acc + (Number(r.reportado) || 0);
           }, 0)
         );
-        const sumPide = roundCleanM(
+        const sumPide = roundCleanF(
           remaining.reduce((acc, r) => acc + (Number(r.pide) || 0), 0)
         );
-        const sumCapturado = roundCleanM(
+        const sumCapturado = roundCleanF(
           remaining.reduce((acc, r) => {
-            if (currentBlock.isLegacyUbl4) return acc + (Number(r.capturado) || 0);
             const ord = (r.orden || '').trim().toUpperCase();
             if (!ord) return acc;
-            const existsInMasterPoNs = Boolean(catalog && catalog.poNsM && catalog.poNsM[ord]);
+            const existsInMasterPoNs = Boolean(catalog && catalog.poNsF && catalog.poNsF[ord]);
             if (existsInMasterPoNs) {
-              const poHit = evaluateMasterPoNsM(ord, selectedLine, r.comentario, catalog);
+              const poHit = evaluateMasterPoNsF(ord, selectedLine, r.comentario, catalog);
               return acc + poHit.capturadoRealPoNs;
             }
             return acc + (Number(r.capturado) || 0);
           }, 0)
+        );
+        const sumRev = roundCleanF(
+          remaining.reduce((acc, r) => acc + (Number(r.rev) || 0), 0)
+        );
+        const sumFbRev = roundCleanF(
+          remaining.reduce((acc, r) => acc + (Number(r.fbRev) || 0), 0)
+        );
+        const sumFalditas = roundCleanF(
+          remaining.reduce((acc, r) => acc + (Number(r.falditas) || 0), 0)
         );
 
         const nextState = {
@@ -1581,6 +1664,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               sumReportado,
               sumPide,
               sumCapturado,
+              sumRev,
+              sumFbRev,
+              sumFalditas,
             },
           },
         };
@@ -1617,7 +1703,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       setIsRowActionLoading(true);
 
       try {
-        const res = await callCuadreMGAS({
+        const res = await callCuadreFGAS({
           action: 'DELETE_ROWS',
           fileId: selectedFileId,
           day: selectedDay,
@@ -1628,7 +1714,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         if (res && res.success && res.lines) {
           if (inFlightRowOpsCountRef.current === 1) {
             setWeekData((prev) => {
-              const next = enrichWeekDataWithMasterCatalogM(
+              const next = enrichWeekDataWithMasterCatalogF(
                 { ...prev, [selectedDay]: res.lines },
                 masterCatalogRef.current
               );
@@ -1684,49 +1770,17 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     await handleDeleteRows(allRowNumbers);
   };
 
-  const handleSendReport = async () => {
-    setSendingReport(true);
-    setNotification(null);
-    try {
-      const res = await callCuadreMGAS({
-        action: 'SEND_REPORT',
-        dia: reportDia,
-        tema: reportTema,
-        esPrueba: String(reportEsPrueba),
-        nota: reportNota,
-      });
-      if (res && res.success) {
-        setIsReportModalOpen(false);
-        setReportNota('');
-        logProductionActivity({
-          user: authenticatedUser,
-          module: 'REPORTE',
-          action: 'REPORTE',
-          day: reportDia.toUpperCase(),
-          details: `Reporte Mochilas (${reportDia}) enviado`,
-        });
-        setNotification({ type: 'success', text: res.message || 'Reporte enviado correctamente.' });
-      } else {
-        setNotification({ type: 'error', text: res?.error || 'No se pudo enviar el reporte.' });
-      }
-    } catch (err: any) {
-      setNotification({ type: 'error', text: err.message });
-    } finally {
-      setSendingReport(false);
-    }
-  };
-
   const handleRestartWeek = async () => {
     setRestartingWeek(true);
     setNotification(null);
     try {
-      const res = await callCuadreMGAS({ action: 'RESTART_WEEK' });
+      const res = await callCuadreFGAS({ action: 'RESTART_WEEK' });
       if (res && res.success) {
         setIsRestartModalOpen(false);
         supervisorCacheRef.current = {};
         try {
-          localStorage.removeItem(`${WEEK_DATA_CACHE_PREFIX_M}active`);
-          localStorage.removeItem(`${SUPERVISOR_CACHE_PREFIX_M}active`);
+          localStorage.removeItem(`${WEEK_DATA_CACHE_PREFIX_F}active`);
+          localStorage.removeItem(`${SUPERVISOR_CACHE_PREFIX_F}active`);
         } catch {}
         if (Array.isArray(res.backups)) setBackups(res.backups);
         else await loadBootstrap('');
@@ -1755,7 +1809,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     setDeletingClosed(true);
     setNotification(null);
     try {
-      const res = await callMasterDbWebAppM({ action: 'DELETE_CLOSED_CONTRACTS' });
+      const res = await callMasterDbGAS({ action: 'DELETE_CLOSED_CONTRACTS' });
       if (res && res.success) {
         setNotification({
           type: 'success',
@@ -1781,7 +1835,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     setSendingToWip(true);
     setNotification(null);
     try {
-      const res = await callCuadreMGAS({
+      const res = await callCuadreFGAS({
         action: 'SEND_TO_WIP',
         fileId: selectedFileId,
       });
@@ -1790,11 +1844,11 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           user: authenticatedUser,
           module: 'WIP',
           action: 'ENVIO_WIP',
-          details: 'Órdenes en 0 enviadas al WIP (BUSCAR BP)',
+          details: 'Órdenes en 0 enviadas al WIP (BUSCAR FD)',
         });
         setNotification({
           type: 'success',
-          text: res.message || 'Órdenes en 0 enviadas al WIP (BUSCAR BP).',
+          text: res.message || 'Órdenes en 0 enviadas al WIP (BUSCAR FD).',
         });
       } else {
         setNotification({
@@ -1809,180 +1863,591 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     }
   };
 
-  const parsedSupervisor = useMemo<ParsedSupervisorView | null>(() => {
+  const parsedSupervisor = useMemo<ParsedSupervisorViewF | null>(() => {
     if (!supervisorSheet || !supervisorSheet.values || supervisorSheet.values.length < 18) {
       return null;
     }
     const vals = supervisorSheet.values;
-    const title = (vals[1]?.[0] || supervisorSheet.sheetName || selectedLine).trim();
+    const isDualC1C2 = selectedLine === 'CELDA 1' || selectedLine === 'CELDA 2';
+    const title = isDualC1C2
+      ? 'CELDA 1 / CELDA 2'
+      : (vals[1]?.[0] || supervisorSheet.sheetName || selectedLine).trim();
     const subtitle = (vals[3]?.[0] || 'REPORTE POR SEMANA DE PRODUCCIÓN').trim();
-    const semana = (vals[4]?.[0] || '').trim();
+
+    const activeWeekMeta = selectedFileId === '' ? getActiveProductionWeekMeta() : null;
+    const semana = activeWeekMeta ? activeWeekMeta.weekLabel : (vals[4]?.[0] || '').trim();
 
     const dayColStarts = [2, 4, 6, 8, 10, 12];
     const dayLabels = ['LUNES', 'MARTES', 'MIÉRCOLES', 'JUEVES', 'VIERNES', 'SÁBADO'];
     const dayHeaders = dayColStarts.map((colIdx, idx) => ({
       day: (vals[5]?.[colIdx] || dayLabels[idx]).trim(),
-      date: (vals[6]?.[colIdx] || '').trim(),
+      date: activeWeekMeta ? activeWeekMeta.dayDates[idx] : (vals[6]?.[colIdx] || '').trim(),
     }));
 
-    const supRow = vals[9] || [];
-    const supervisorName = (supRow[0] || '').trim();
-    const moduleNumber = (supRow[1] || '').trim();
-
     const liveReportedByContract = new Map<string, number>();
-    const liveDaySums = DIAS_SEMANA.map((dayKey) => {
-      const blk = weekData[dayKey]?.[selectedLine];
-      if (!blk) return { sup: 0, hasData: false };
+    const calcLineMetrics = (targetL: LineaCuadreF) => {
+      return DIAS_SEMANA.map((dayKey) => {
+        const blk = weekData[dayKey]?.[targetL];
+        if (!blk) return { sup: 0, rev: 0, fbRev: 0, falditas: 0, hasData: false };
+        let supSum = 0;
+        let revSum = 0;
+        let fbRevSum = 0;
+        let falditasSum = 0;
 
-      let supSum = 0;
-      for (const r of blk.rows) {
-        const ordenKey = `${dayKey}_${selectedLine}_${r.rowNumber}_orden`;
-        const repKey = `${dayKey}_${selectedLine}_${r.rowNumber}_reportado`;
-        const comKey = `${dayKey}_${selectedLine}_${r.rowNumber}_comentario`;
+        for (const r of blk.rows) {
+          const ordenKey = `${dayKey}_${targetL}_${r.rowNumber}_orden`;
+          const repKey = `${dayKey}_${targetL}_${r.rowNumber}_reportado`;
+          const revKey = `${dayKey}_${targetL}_${r.rowNumber}_rev`;
+          const fbRevKey = `${dayKey}_${targetL}_${r.rowNumber}_fbRev`;
+          const falditasKey = `${dayKey}_${targetL}_${r.rowNumber}_falditas`;
+          const comKey = `${dayKey}_${targetL}_${r.rowNumber}_comentario`;
 
-        const effOrden = (
-          draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
-        )
-          .trim()
-          .toUpperCase();
-        const effRep =
-          draftCells[repKey] !== undefined
-            ? parseFloat(draftCells[repKey]) || 0
-            : Number(r.reportado) || 0;
-        const effCom =
-          draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
+          const effOrden = (
+            draftCells[ordenKey] !== undefined ? draftCells[ordenKey] : r.orden
+          )
+            .trim()
+            .toUpperCase();
+          const effRep =
+            draftCells[repKey] !== undefined
+              ? parseFloat(draftCells[repKey]) || 0
+              : Number(r.reportado) || 0;
+          const effRev =
+            draftCells[revKey] !== undefined
+              ? parseFloat(draftCells[revKey]) || 0
+              : Number(r.rev) || 0;
+          const effFbRev =
+            draftCells[fbRevKey] !== undefined
+              ? parseFloat(draftCells[fbRevKey]) || 0
+              : Number(r.fbRev) || 0;
+          const effFalditas =
+            draftCells[falditasKey] !== undefined
+              ? parseFloat(draftCells[falditasKey]) || 0
+              : Number(r.falditas) || 0;
+          const effCom =
+            draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
 
-        if (parsePriorWeekCapture(effCom).isPrior) continue;
-        if (isOrderExcludedFromReport(selectedLine, effOrden)) continue;
+          if (parsePriorWeekCaptureF(effCom).isPrior) continue;
+          if (isOrderExcludedFromReport(targetL, effOrden)) continue;
 
-        supSum += effRep;
-        if (effOrden) {
-          liveReportedByContract.set(
-            effOrden,
-            roundCleanM((liveReportedByContract.get(effOrden) || 0) + effRep)
-          );
+          supSum += effRep;
+          revSum += effRev;
+          fbRevSum += effFbRev;
+          falditasSum += effFalditas;
+
+          if (effOrden) {
+            liveReportedByContract.set(
+              effOrden,
+              roundCleanF((liveReportedByContract.get(effOrden) || 0) + effRep)
+            );
+            const basePo = effOrden.replace(/[A-Z]+$/, '');
+            if (basePo && basePo !== effOrden) {
+              liveReportedByContract.set(
+                basePo,
+                roundCleanF((liveReportedByContract.get(basePo) || 0) + effRep)
+              );
+            }
+          }
+        }
+        return {
+          sup: roundCleanF(supSum),
+          rev: roundCleanF(revSum),
+          fbRev: roundCleanF(fbRevSum),
+          falditas: roundCleanF(falditasSum),
+          hasData: true,
+        };
+      });
+    };
+
+    const summaryRowsList: SupervisorSubRowF[] = [];
+    const totalPlusRevHeaderTop = (vals[6]?.[18] || 'TOTAL + REVERSIBLES').trim();
+    const sheetS8Raw = (vals[7]?.[18] || '').trim();
+    let totalPlusRevHeaderValue = sheetS8Raw !== '' ? sheetS8Raw : '0';
+
+    if (isDualC1C2) {
+      const c1Days = calcLineMetrics('CELDA 1');
+      const c2Days = calcLineMetrics('CELDA 2');
+
+      const almacenC1 = roundCleanF(
+        parseFloat(faltaAlmacenByLine[getAlmacenKeyForLine('CELDA 1')] || '0') || 0
+      );
+      const almacenC2 = roundCleanF(
+        parseFloat(faltaAlmacenByLine[getAlmacenKeyForLine('CELDA 2')] || '0') || 0
+      );
+
+      const r9 = vals[8] || [];
+      const r10 = vals[9] || [];
+      const r11 = vals[10] || [];
+      const r13 = vals[12] || [];
+      const r14 = vals[13] || [];
+      const r15 = vals[14] || [];
+      const r16 = vals[15] || [];
+
+      const supNameC1 = (r9[0] || 'ELVIS').trim();
+      const supNameC2 = (r13[0] || supNameC1).trim();
+
+      const metaC1 = roundCleanF(parseFloat(String(r9[14] || '1705').replace(/,/g, '')) || 0);
+      const metaC2 = roundCleanF(parseFloat(String(r13[14] || '780').replace(/,/g, '')) || 0);
+
+      const c1Pairs = dayColStarts.map((colIdx, idx) => {
+        const live = c1Days[idx];
+        return {
+          sup: roundCleanF(
+            live.hasData ? live.sup : parseFloat(String(r9[colIdx] || '0').replace(/,/g, '')) || 0
+          ),
+          ns: roundCleanF(parseFloat(String(r9[colIdx + 1] || '0').replace(/,/g, '')) || 0),
+        };
+      });
+      const c1TotSup = roundCleanF(c1Pairs.reduce((a, b) => a + b.sup, 0));
+      const c1TotNs = roundCleanF(c1Pairs.reduce((a, b) => a + b.ns, 0) + almacenC1);
+
+      const revPairs = dayColStarts.map((colIdx, idx) => {
+        const live = c1Days[idx];
+        return {
+          sup: roundCleanF(
+            live.hasData ? live.rev : parseFloat(String(r10[colIdx] || '0').replace(/,/g, '')) || 0
+          ),
+          ns: roundCleanF(parseFloat(String(r10[colIdx + 1] || '0').replace(/,/g, '')) || 0),
+        };
+      });
+      const revTotSup = roundCleanF(revPairs.reduce((a, b) => a + b.sup, 0));
+
+      const fbRevPairs = dayColStarts.map((colIdx, idx) => {
+        const live = c1Days[idx];
+        return {
+          sup: roundCleanF(
+            live.hasData
+              ? live.fbRev
+              : parseFloat(String(r11[colIdx] || '0').replace(/,/g, '')) || 0
+          ),
+          ns: roundCleanF(parseFloat(String(r11[colIdx + 1] || '0').replace(/,/g, '')) || 0),
+        };
+      });
+      const fbRevTotSup = roundCleanF(fbRevPairs.reduce((a, b) => a + b.sup, 0));
+
+      const c2Pairs = dayColStarts.map((colIdx, idx) => {
+        const live = c2Days[idx];
+        return {
+          sup: roundCleanF(
+            live.hasData
+              ? live.sup
+              : parseFloat(String(r13[colIdx] || '0').replace(/,/g, '')) || 0
+          ),
+          ns: roundCleanF(parseFloat(String(r13[colIdx + 1] || '0').replace(/,/g, '')) || 0),
+        };
+      });
+      const c2TotSup = roundCleanF(c2Pairs.reduce((a, b) => a + b.sup, 0));
+      const c2TotNs = roundCleanF(c2Pairs.reduce((a, b) => a + b.ns, 0) + almacenC2);
+
+      const faldPairs = dayColStarts.map((colIdx, idx) => {
+        const live = c2Days[idx];
+        return {
+          sup: roundCleanF(
+            live.hasData
+              ? live.falditas
+              : parseFloat(String(r14[colIdx] || '0').replace(/,/g, '')) || 0
+          ),
+          ns: roundCleanF(parseFloat(String(r14[colIdx + 1] || '0').replace(/,/g, '')) || 0),
+        };
+      });
+      const faldTotSup = roundCleanF(faldPairs.reduce((a, b) => a + b.sup, 0));
+
+      const totalRevCelda1 = roundCleanF(revTotSup + fbRevTotSup);
+      const totalPlusRevC1 = roundCleanF(c1TotNs + totalRevCelda1);
+      totalPlusRevHeaderValue = String(totalPlusRevC1);
+
+      const s9Val = (r9[18] || '').trim();
+      const s10Val = String(revTotSup);
+      const s11Val = String(fbRevTotSup);
+      const s12Val = String(totalRevCelda1);
+      const s13Val = (r13[18] || '').trim() || 'REVERSIBLES C2';
+      const s14Val = String(faldTotSup);
+      const s15Val = (r15[18] || '').trim();
+      const s16Val = (r16[18] || '').trim() || '0';
+
+      summaryRowsList.push(
+        {
+          id: 'c1_main',
+          lineKey: 'CELDA 1',
+          supervisorName: supNameC1,
+          moduleLabel: (r9[1] || 'CELDA 1 - APPAREL').trim(),
+          dayPairs: c1Pairs,
+          meta: metaC1,
+          prodTotalSup: c1TotSup,
+          prodTotalNs: c1TotNs,
+          diferencia: roundCleanF(c1TotNs - c1TotSup),
+          faltaAlmacen: almacenC1,
+          extraSVal: s9Val,
+        },
+        {
+          id: 'c1_rev',
+          supervisorName: '',
+          moduleLabel: 'REVERSIBLE',
+          isSubMetric: true,
+          dayPairs: revPairs,
+          meta: 0,
+          prodTotalSup: revTotSup,
+          prodTotalNs: 0,
+          diferencia: 0,
+          faltaAlmacen: 0,
+          extraSVal: s10Val,
+        },
+        {
+          id: 'c1_fbrev',
+          supervisorName: '',
+          moduleLabel: 'FB. REV.',
+          isSubMetric: true,
+          dayPairs: fbRevPairs,
+          meta: 0,
+          prodTotalSup: fbRevTotSup,
+          prodTotalNs: 0,
+          diferencia: 0,
+          faltaAlmacen: 0,
+          extraSVal: s11Val,
+        },
+        {
+          id: 'c1_subtotal',
+          supervisorName: '',
+          moduleLabel: 'TOTAL CELDA 1',
+          isSubTotal: true,
+          dayPairs: c1Pairs,
+          meta: metaC1,
+          prodTotalSup: c1TotSup,
+          prodTotalNs: c1TotNs,
+          diferencia: roundCleanF(c1TotNs - c1TotSup),
+          faltaAlmacen: almacenC1,
+          extraSVal: s12Val,
+        },
+        {
+          id: 'c2_main',
+          lineKey: 'CELDA 2',
+          supervisorName: supNameC2,
+          moduleLabel: (r13[1] || 'CELDA 2 - APPAREL').trim(),
+          dayPairs: c2Pairs,
+          meta: metaC2,
+          prodTotalSup: c2TotSup,
+          prodTotalNs: c2TotNs,
+          diferencia: roundCleanF(c2TotNs - c2TotSup),
+          faltaAlmacen: almacenC2,
+          extraSVal: s13Val,
+        },
+        {
+          id: 'c2_falditas',
+          supervisorName: '',
+          moduleLabel: 'FALDITAS',
+          isSubMetric: true,
+          dayPairs: faldPairs,
+          meta: 0,
+          prodTotalSup: faldTotSup,
+          prodTotalNs: 0,
+          diferencia: 0,
+          faltaAlmacen: 0,
+          extraSVal: s14Val,
+        },
+        {
+          id: 'c2_subtotal',
+          supervisorName: '',
+          moduleLabel: 'TOTAL CELDA 2',
+          isSubTotal: true,
+          dayPairs: c2Pairs,
+          meta: metaC2,
+          prodTotalSup: c2TotSup,
+          prodTotalNs: c2TotNs,
+          diferencia: roundCleanF(c2TotNs - c2TotSup),
+          faltaAlmacen: almacenC2,
+          extraSVal: s15Val,
+        }
+      );
+
+      const grandPairs = dayColStarts.map((_, idx) => ({
+        sup: roundCleanF(c1Pairs[idx].sup + c2Pairs[idx].sup),
+        ns: roundCleanF(c1Pairs[idx].ns + c2Pairs[idx].ns),
+      }));
+      const grandSup = roundCleanF(c1TotSup + c2TotSup);
+      const grandNs = roundCleanF(c1TotNs + c2TotNs);
+      summaryRowsList.push({
+        id: 'c1c2_grand_total',
+        supervisorName: 'TOTAL',
+        moduleLabel: 'C1 + C2',
+        isGrandTotal: true,
+        dayPairs: grandPairs,
+        meta: roundCleanF(metaC1 + metaC2),
+        prodTotalSup: grandSup,
+        prodTotalNs: grandNs,
+        diferencia: roundCleanF(grandNs - grandSup),
+        faltaAlmacen: roundCleanF(almacenC1 + almacenC2),
+        extraSVal: s16Val,
+      });
+    } else {
+      const lineDays = calcLineMetrics(selectedLine);
+      const almacenSingle = roundCleanF(
+        parseFloat(faltaAlmacenByLine[getAlmacenKeyForLine(selectedLine)] || '0') || 0
+      );
+      const supRow = vals[9] || [];
+      const supName = (supRow[0] || '').trim();
+      const modNum = (supRow[1] || selectedLine).trim();
+      const metaVal = roundCleanF(parseFloat(String(supRow[14] || '0').replace(/,/g, '')) || 0);
+
+      const pairs = dayColStarts.map((colIdx, idx) => {
+        const live = lineDays[idx];
+        return {
+          sup: roundCleanF(
+            live.hasData
+              ? live.sup
+              : parseFloat(String(supRow[colIdx] || '0').replace(/,/g, '')) || 0
+          ),
+          ns: roundCleanF(parseFloat(String(supRow[colIdx + 1] || '0').replace(/,/g, '')) || 0),
+        };
+      });
+      const totSup = roundCleanF(pairs.reduce((a, b) => a + b.sup, 0));
+      const totNs = roundCleanF(pairs.reduce((a, b) => a + b.ns, 0) + almacenSingle);
+
+      summaryRowsList.push(
+        {
+          id: 'single_main',
+          lineKey: selectedLine,
+          supervisorName: supName,
+          moduleLabel: modNum,
+          dayPairs: pairs,
+          meta: metaVal,
+          prodTotalSup: totSup,
+          prodTotalNs: totNs,
+          diferencia: roundCleanF(totNs - totSup),
+          faltaAlmacen: almacenSingle,
+        },
+        {
+          id: 'single_total',
+          supervisorName: 'TOTAL',
+          moduleLabel: modNum,
+          isGrandTotal: true,
+          dayPairs: pairs,
+          meta: metaVal,
+          prodTotalSup: totSup,
+          prodTotalNs: totNs,
+          diferencia: roundCleanF(totNs - totSup),
+          faltaAlmacen: almacenSingle,
+        }
+      );
+    }
+
+    const c1OrdersList: ParsedSupervisorOrderRowF[] = [];
+    const c2OrdersList: ParsedSupervisorOrderRowF[] = [];
+    const singleOrdersList: ParsedSupervisorOrderRowF[] = [];
+    const hasFullWeekLoaded = DIAS_SEMANA.every((d) => Boolean(weekData[d]));
+
+    const lookupLiveReported = (contractRaw: string, poRaw = '') => {
+      const cUpper = contractRaw.trim().toUpperCase();
+      const pUpper = poRaw.trim().toUpperCase();
+      if (cUpper && liveReportedByContract.has(cUpper)) {
+        return liveReportedByContract.get(cUpper)!;
+      }
+      if (pUpper && liveReportedByContract.has(pUpper)) {
+        return liveReportedByContract.get(pUpper)!;
+      }
+      const baseFromContract = cUpper.replace(/[A-Z]+$/, '');
+      if (baseFromContract && liveReportedByContract.has(baseFromContract)) {
+        return liveReportedByContract.get(baseFromContract)!;
+      }
+      return undefined;
+    };
+
+    if (isDualC1C2) {
+      for (let r = 19; r < vals.length; r++) {
+        const row = vals[r] || [];
+        const c1Ord = (row[0] || '').trim();
+        const c1Cont = (row[1] || '').trim();
+        const c1RepSheet = (row[2] || '').trim();
+        const c1Ed = (row[3] || '').trim();
+        const c1PcSheet = (row[4] || '').trim();
+
+        if (c1Cont && c1Cont.toUpperCase() !== 'CONTRATO.') {
+          const liveRep = lookupLiveReported(c1Cont);
+          const sheetRepNum = parseFloat(c1RepSheet.replace(/,/g, '')) || 0;
+          const resolvedRep =
+            liveRep !== undefined
+              ? liveRep
+              : hasFullWeekLoaded
+              ? 0
+              : sheetRepNum;
+          const repStr = String(resolvedRep);
+          const pcNum = parseFloat(c1PcSheet.replace(/,/g, ''));
+          const isZero = c1PcSheet !== '' && !Number.isNaN(pcNum) && pcNum === 0;
+          c1OrdersList.push({
+            id: `c1_${r}_${c1Cont}`,
+            orderNo: c1Ord,
+            shippingPo: '',
+            shippingQty: '',
+            shippingStyle: '',
+            shippingColor: '',
+            contrato: c1Cont,
+            reportado: repStr,
+            ed: c1Ed,
+            pcRaw: c1PcSheet,
+            pcNum: Number.isNaN(pcNum) ? 0 : pcNum,
+            isPcZero: isZero,
+          });
+        }
+
+        const c2Ord = (row[6] || '').trim();
+        const c2Cont = (row[7] || '').trim();
+        const c2RepSheet = (row[8] || '').trim();
+        const c2Ed = (row[9] || '').trim();
+        const c2PcSheet = (row[10] || '').trim();
+
+        if (c2Cont && c2Cont.toUpperCase() !== 'CONTRATO.') {
+          const liveRep = lookupLiveReported(c2Cont);
+          const sheetRepNum = parseFloat(c2RepSheet.replace(/,/g, '')) || 0;
+          const resolvedRep =
+            liveRep !== undefined
+              ? liveRep
+              : hasFullWeekLoaded
+              ? 0
+              : sheetRepNum;
+          const repStr = String(resolvedRep);
+          const pcNum = parseFloat(c2PcSheet.replace(/,/g, ''));
+          const isZero = c2PcSheet !== '' && !Number.isNaN(pcNum) && pcNum === 0;
+          c2OrdersList.push({
+            id: `c2_${r}_${c2Cont}`,
+            orderNo: c2Ord,
+            shippingPo: '',
+            shippingQty: '',
+            shippingStyle: '',
+            shippingColor: '',
+            contrato: c2Cont,
+            reportado: repStr,
+            ed: c2Ed,
+            pcRaw: c2PcSheet,
+            pcNum: Number.isNaN(pcNum) ? 0 : pcNum,
+            isPcZero: isZero,
+          });
         }
       }
-      return { sup: roundCleanM(supSum), hasData: true };
-    });
+    } else {
+      for (let r = 16; r < vals.length; r++) {
+        const row = vals[r] || [];
+        const orderNo = (row[0] || '').trim();
+        const shippingPo = (row[1] || '').trim();
+        const shippingQty = (row[2] || '').trim();
+        const shippingStyle = (row[3] || '').trim();
+        const shippingColor = (row[4] || '').trim();
+        const contrato = (row[6] || '').trim();
+        const reportadoSheet = (row[7] || '').trim();
+        const ed = (row[8] || '').trim();
+        const pcRawSheet = (row[9] || '').trim();
 
-    const supervisorDayPairs = dayColStarts.map((colIdx, idx) => {
-      const sheetSup = parseFloat(String(supRow[colIdx] || '0').replace(/,/g, '')) || 0;
-      const sheetNs = parseFloat(String(supRow[colIdx + 1] || '0').replace(/,/g, '')) || 0;
-      const live = liveDaySums[idx];
-      return {
-        sup: live && live.hasData ? live.sup : sheetSup,
-        ns: sheetNs,
-      };
-    });
+        if (!shippingPo && !contrato && !shippingStyle) continue;
+        if (contrato.toUpperCase() === 'CONTRATO.') continue;
 
-    const totRow = vals[10] || [];
-    const totalsRow = dayColStarts.map((colIdx, idx) => {
-      const sheetSup = parseFloat(String(totRow[colIdx] || '0').replace(/,/g, '')) || 0;
-      const sheetNs = parseFloat(String(totRow[colIdx + 1] || '0').replace(/,/g, '')) || 0;
-      const live = liveDaySums[idx];
-      return {
-        sup: live && live.hasData ? live.sup : sheetSup,
-        ns: sheetNs,
-      };
-    });
+        const qtyNum = parseFloat(shippingQty.replace(/,/g, '')) || 0;
+        const edNum = parseFloat(ed.replace(/,/g, '')) || 0;
+        const sheetRepNum = parseFloat(reportadoSheet.replace(/,/g, '')) || 0;
+        const liveRepMatch = lookupLiveReported(contrato, shippingPo);
 
-    const prodTotalSup = roundCleanM(supervisorDayPairs.reduce((acc, d) => acc + d.sup, 0));
-    const prodTotalNsBase = roundCleanM(supervisorDayPairs.reduce((acc, d) => acc + d.ns, 0));
-    const prodTotalNs = roundCleanM(prodTotalNsBase + activeFaltaAlmacenNum);
-    const diferencia = roundCleanM(prodTotalNs - prodTotalSup);
+        const effectiveRepNum =
+          liveRepMatch !== undefined
+            ? liveRepMatch
+            : hasFullWeekLoaded
+            ? 0
+            : sheetRepNum;
+        const effectiveRepStr = String(effectiveRepNum);
 
-    const kpiBanner = (vals[13]?.[0] || '').trim();
+        let effectivePcNum = parseFloat(pcRawSheet.replace(/,/g, ''));
+        if ((liveRepMatch !== undefined || hasFullWeekLoaded) && qtyNum > 0) {
+          effectivePcNum = Math.max(0, roundCleanF(qtyNum - effectiveRepNum - edNum));
+        }
+        const effectivePcStr = Number.isNaN(effectivePcNum)
+          ? pcRawSheet
+          : String(effectivePcNum);
+        const isPcZero =
+          effectivePcStr !== '' && !Number.isNaN(effectivePcNum) && effectivePcNum === 0;
 
-    const orderRows: ParsedSupervisorOrderRow[] = [];
-    for (let r = 16; r < vals.length; r++) {
-      const row = vals[r] || [];
-      const orderNo = (row[0] || '').trim();
-      const shippingPo = (row[1] || '').trim();
-      const shippingQty = (row[2] || '').trim();
-      const shippingStyle = (row[3] || '').trim();
-      const shippingColor = (row[4] || '').trim();
-      const contrato = (row[6] || '').trim();
-      const reportadoSheet = (row[7] || '').trim();
-      const ed = (row[8] || '').trim();
-      const pcRawSheet = (row[9] || '').trim();
-
-      if (!shippingPo && !contrato && !shippingStyle) continue;
-
-      const contractUpper = contrato.toUpperCase();
-      const qtyNum = parseFloat(shippingQty.replace(/,/g, '')) || 0;
-      const edNum = parseFloat(ed.replace(/,/g, '')) || 0;
-
-      const hasWeekLoaded = Object.keys(weekData).length > 0;
-      const liveRepNum = liveReportedByContract.get(contractUpper) || 0;
-      const effectiveRepStr = hasWeekLoaded
-        ? String(liveRepNum)
-        : reportadoSheet || '0';
-
-      let effectivePcNum = parseFloat(pcRawSheet.replace(/,/g, ''));
-      if (hasWeekLoaded && qtyNum > 0) {
-        effectivePcNum = Math.max(0, roundCleanM(qtyNum - liveRepNum - edNum));
+        singleOrdersList.push({
+          id: `s_${r}_${shippingPo}_${contrato}`,
+          orderNo,
+          shippingPo,
+          shippingQty,
+          shippingStyle,
+          shippingColor,
+          contrato,
+          reportado: effectiveRepStr,
+          ed,
+          pcRaw: effectivePcStr,
+          pcNum: Number.isNaN(effectivePcNum) ? 0 : effectivePcNum,
+          isPcZero,
+        });
       }
-      const effectivePcStr = Number.isNaN(effectivePcNum)
-        ? pcRawSheet
-        : String(effectivePcNum);
-      const isPcZero =
-        effectivePcStr !== '' && !Number.isNaN(effectivePcNum) && effectivePcNum === 0;
-
-      orderRows.push({
-        id: `${r}_${shippingPo}_${contrato}`,
-        sheetRowIndex: r + 1,
-        orderNo,
-        shippingPo,
-        shippingQty,
-        shippingStyle,
-        shippingColor,
-        contrato,
-        reportado: effectiveRepStr,
-        ed,
-        pcRaw: effectivePcStr,
-        pcNum: Number.isNaN(effectivePcNum) ? 0 : effectivePcNum,
-        isPcZero,
-      });
     }
 
     return {
+      isDualC1C2,
       title,
       subtitle,
       semana,
       dayHeaders,
-      supervisorName,
-      moduleNumber,
-      supervisorDayPairs,
-      totalsRow,
-      prodTotalSup,
-      prodTotalNs,
-      diferencia,
-      kpiBanner,
-      orderRows,
+      totalPlusRevHeaderTop,
+      totalPlusRevHeaderValue,
+      summaryRows: summaryRowsList,
+      singleOrders: singleOrdersList,
+      c1Title: (vals[17]?.[1] || 'FULL DYE CELDA 1').trim(),
+      c1Orders: c1OrdersList,
+      c2Title: (vals[17]?.[7] || 'FULL DYE CELDA 2').trim(),
+      c2Orders: c2OrdersList,
     };
   }, [
     supervisorSheet,
     selectedLine,
+    selectedFileId,
     weekData,
     draftCells,
-    activeFaltaAlmacenNum,
+    faltaAlmacenByLine,
+    getAlmacenKeyForLine,
     isOrderExcludedFromReport,
   ]);
 
-  const visibleSupervisorOrders = useMemo(() => {
+  const visibleC1Orders = useMemo(() => {
     if (!parsedSupervisor) return [];
-    return parsedSupervisor.orderRows.filter((row) => {
-      if (hideZeroPcRows && row.isPcZero) return false;
-      if (hiddenOrderIds[row.id]) return false;
+    return parsedSupervisor.c1Orders.filter((r) => {
+      if (hideZeroPcRows && r.isPcZero) return false;
+      if (hiddenOrderIds[r.id]) return false;
       return true;
     });
   }, [parsedSupervisor, hideZeroPcRows, hiddenOrderIds]);
 
-  const zeroPcCount = useMemo(() => {
-    if (!parsedSupervisor) return 0;
-    return parsedSupervisor.orderRows.filter((r) => r.isPcZero).length;
-  }, [parsedSupervisor]);
+  const visibleC2Orders = useMemo(() => {
+    if (!parsedSupervisor) return [];
+    return parsedSupervisor.c2Orders.filter((r) => {
+      if (hideZeroPcRows && r.isPcZero) return false;
+      if (hiddenOrderIds[r.id]) return false;
+      return true;
+    });
+  }, [parsedSupervisor, hideZeroPcRows, hiddenOrderIds]);
+
+  const visibleSingleOrders = useMemo(() => {
+    if (!parsedSupervisor) return [];
+    return parsedSupervisor.singleOrders.filter((r) => {
+      if (hideZeroPcRows && r.isPcZero) return false;
+      if (hiddenOrderIds[r.id]) return false;
+      return true;
+    });
+  }, [parsedSupervisor, hideZeroPcRows, hiddenOrderIds]);
+
+  const totalOrdersCount = parsedSupervisor
+    ? parsedSupervisor.isDualC1C2
+      ? parsedSupervisor.c1Orders.length + parsedSupervisor.c2Orders.length
+      : parsedSupervisor.singleOrders.length
+    : 0;
+
+  const visibleOrdersCount = parsedSupervisor
+    ? parsedSupervisor.isDualC1C2
+      ? visibleC1Orders.length + visibleC2Orders.length
+      : visibleSingleOrders.length
+    : 0;
+
+  const zeroPcCount = parsedSupervisor
+    ? parsedSupervisor.isDualC1C2
+      ? parsedSupervisor.c1Orders.filter((r) => r.isPcZero).length +
+        parsedSupervisor.c2Orders.filter((r) => r.isPcZero).length
+      : parsedSupervisor.singleOrders.filter((r) => r.isPcZero).length
+    : 0;
 
   const activeScreenshotsList = pastedScreenshotsMap[screenshotKey] || [];
 
@@ -2002,7 +2467,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         maxPide: number;
         isTeamSpirit: boolean;
         isSharedPO: boolean;
-        occurrences: POOccurrenceDetail[];
+        occurrences: POOccurrenceDetailF[];
       }
     >();
 
@@ -2010,7 +2475,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       const dayBlocks = weekData[dayKey];
       if (!dayBlocks) continue;
 
-      for (const lineKey of LINEAS_PRODUCCION) {
+      for (const lineKey of LINEAS_CUADRE_F) {
         const blk = dayBlocks[lineKey];
         if (!blk) continue;
 
@@ -2036,11 +2501,11 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           const effectiveCom =
             draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
 
-          if (parsePriorWeekCapture(effectiveCom).isPrior) continue;
+          if (parsePriorWeekCaptureF(effectiveCom).isPrior) continue;
           if (isOrderExcludedFromReport(lineKey, effectiveOrden)) continue;
 
-          const rowIsTS = detectsTeamSpirit(effectiveOrden, effectiveCom, r.estilo);
-          const rowIsShared = detectsSharedComment(effectiveCom);
+          const rowIsTS = detectsTeamSpiritF(effectiveOrden, effectiveCom, r.estilo);
+          const rowIsShared = detectsSharedCommentF(effectiveCom);
 
           if (!poMap.has(effectiveOrden)) {
             poMap.set(effectiveOrden, {
@@ -2054,7 +2519,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           }
 
           const entry = poMap.get(effectiveOrden)!;
-          entry.totalReportadoWeek = roundCleanM(entry.totalReportadoWeek + effectiveRep);
+          entry.totalReportadoWeek = roundCleanF(entry.totalReportadoWeek + effectiveRep);
           if (rowIsTS) entry.isTeamSpirit = true;
           if (rowIsShared) entry.isSharedPO = true;
           if (effectivePide > entry.maxPide) entry.maxPide = effectivePide;
@@ -2072,9 +2537,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       }
     }
 
-    const statusByPO = new Map<string, POValidationStatus>();
-    const activeDayAlerts: POValidationStatus[] = [];
-    const allWeekAlerts: POValidationStatus[] = [];
+    const statusByPO = new Map<string, POValidationStatusF>();
+    const activeDayAlerts: POValidationStatusF[] = [];
+    const allWeekAlerts: POValidationStatusF[] = [];
 
     poMap.forEach((entry, po) => {
       const countByDay = new Map<DiaSemana, number>();
@@ -2093,7 +2558,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       const isOverPide =
         !entry.isTeamSpirit && entry.maxPide > 0 && entry.totalReportadoWeek > entry.maxPide;
       const excessAmount = isOverPide
-        ? roundCleanM(entry.totalReportadoWeek - entry.maxPide)
+        ? roundCleanF(entry.totalReportadoWeek - entry.maxPide)
         : 0;
 
       const isMultiDayValidPartial =
@@ -2108,10 +2573,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       for (const occ of activeDayOccs) {
         capByModule.set(
           occ.line,
-          roundCleanM((capByModule.get(occ.line) || 0) + occ.capturado)
+          roundCleanF((capByModule.get(occ.line) || 0) + occ.capturado)
         );
         if (occ.capturadoEn) {
-          const normCap = normalizeModuleCode(occ.capturadoEn);
+          const normCap = normalizeModuleCodeF(occ.capturadoEn);
           if (normCap && normCap !== occ.line && !capByModule.has(normCap)) {
             capByModule.set(normCap, 0);
           }
@@ -2122,7 +2587,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         activeDayCapturedBreakdown.push({ label, qty });
       });
 
-      const status: POValidationStatus = {
+      const status: POValidationStatusF = {
         po,
         totalReportadoWeek: entry.totalReportadoWeek,
         maxPide: entry.maxPide,
@@ -2151,14 +2616,14 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       }
     });
 
-    const moduleMismatchAlerts: ModuleMismatchAlert[] = [];
-    const allWeekModuleMismatches: (ModuleMismatchAlert & { day: DiaSemana })[] = [];
+    const moduleMismatchAlerts: ModuleMismatchAlertF[] = [];
+    const allWeekModuleMismatches: (ModuleMismatchAlertF & { day: DiaSemana })[] = [];
     const alertCountByLine: Record<string, number> = {};
 
     for (const dayKey of DIAS_SEMANA) {
       const dBlocks = weekData[dayKey];
       if (!dBlocks) continue;
-      for (const lineKey of LINEAS_PRODUCCION) {
+      for (const lineKey of LINEAS_CUADRE_F) {
         const blk = dBlocks[lineKey];
         if (!blk) continue;
         for (const r of blk.rows) {
@@ -2178,13 +2643,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           const effectiveCom =
             draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
 
-          if (parsePriorWeekCapture(effectiveCom).isPrior) continue;
+          if (parsePriorWeekCaptureF(effectiveCom).isPrior) continue;
           if (isOrderExcludedFromReport(lineKey, effectiveOrden)) continue;
 
           const st = effectiveOrden ? statusByPO.get(effectiveOrden) : undefined;
           const rowIsSharedComment =
-            detectsSharedComment(effectiveCom) || Boolean(st?.isSharedPO);
-          const capturedNorm = r.capturadoEn ? normalizeModuleCode(r.capturadoEn) : '';
+            detectsSharedCommentF(effectiveCom) || Boolean(st?.isSharedPO);
+          const capturedNorm = r.capturadoEn ? normalizeModuleCodeF(r.capturadoEn) : '';
           const hasModuleMismatch = Boolean(
             !rowIsSharedComment && effectiveOrden && capturedNorm && capturedNorm !== lineKey
           );
@@ -2212,7 +2677,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       }
     }
 
-    for (const lineKey of LINEAS_PRODUCCION) {
+    for (const lineKey of LINEAS_CUADRE_F) {
       let count = 0;
       const blk = linesData[lineKey];
       if (blk) {
@@ -2228,7 +2693,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           const effectiveCom =
             draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
 
-          if (parsePriorWeekCapture(effectiveCom).isPrior) continue;
+          if (parsePriorWeekCaptureF(effectiveCom).isPrior) continue;
           if (isOrderExcludedFromReport(lineKey, effectiveOrden)) continue;
 
           const st = effectiveOrden ? statusByPO.get(effectiveOrden) : undefined;
@@ -2237,8 +2702,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           );
 
           const rowIsSharedComment =
-            detectsSharedComment(effectiveCom) || Boolean(st?.isSharedPO);
-          const capturedNorm = r.capturadoEn ? normalizeModuleCode(r.capturadoEn) : '';
+            detectsSharedCommentF(effectiveCom) || Boolean(st?.isSharedPO);
+          const capturedNorm = r.capturadoEn ? normalizeModuleCodeF(r.capturadoEn) : '';
           const hasModuleMismatch = Boolean(
             !rowIsSharedComment && effectiveOrden && capturedNorm && capturedNorm !== lineKey
           );
@@ -2263,12 +2728,12 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
   const parallelPoRows = useMemo(() => {
     if (!parallelEditingPo) return [];
     const targetPo = parallelEditingPo.trim().toUpperCase();
-    const list: { day: DiaSemana; line: LineaProduccion; row: CuadreLineRow }[] = [];
+    const list: { day: DiaSemana; line: LineaCuadreF; row: CuadreFLineRow }[] = [];
 
     for (const dayKey of DIAS_SEMANA) {
       const dBlocks = weekData[dayKey];
       if (!dBlocks) continue;
-      for (const lineKey of LINEAS_PRODUCCION) {
+      for (const lineKey of LINEAS_CUADRE_F) {
         const blk = dBlocks[lineKey];
         if (!blk) continue;
         for (const r of blk.rows) {
@@ -2291,7 +2756,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     const orderMap = new Map<
       string,
       {
-        module: LineaProduccion;
+        module: LineaCuadreF;
         orden: string;
         estilo: string;
         color: string;
@@ -2306,7 +2771,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     for (const dayKey of DIAS_SEMANA) {
       const dayBlocks = weekData[dayKey];
       if (!dayBlocks) continue;
-      for (const lineKey of LINEAS_PRODUCCION) {
+      for (const lineKey of LINEAS_CUADRE_F) {
         const blk = dayBlocks[lineKey];
         if (!blk) continue;
         for (const r of blk.rows) {
@@ -2322,7 +2787,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           if (!effOrden) continue;
           const effCom =
             draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
-          if (parsePriorWeekCapture(effCom).isPrior) continue;
+          if (parsePriorWeekCaptureF(effCom).isPrior) continue;
           if (isOrderExcludedFromReport(lineKey, effOrden)) continue;
 
           const effRep =
@@ -2330,7 +2795,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               ? parseFloat(draftCells[repKey]) || 0
               : Number(r.reportado) || 0;
           const effCap = Number(r.capturado) || 0;
-          const isTS = detectsTeamSpirit(effOrden, effCom, r.estilo);
+          const isTS = detectsTeamSpiritF(effOrden, effCom, r.estilo);
           const k = `${lineKey}::${effOrden}`;
 
           if (!orderMap.has(k)) {
@@ -2347,17 +2812,17 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             });
           }
           const item = orderMap.get(k)!;
-          item.reportado = roundCleanM(item.reportado + effRep);
-          item.capturado = roundCleanM(item.capturado + effCap);
+          item.reportado = roundCleanF(item.reportado + effRep);
+          item.capturado = roundCleanF(item.capturado + effCap);
           if (!item.days.includes(dayKey.slice(0, 3))) item.days.push(dayKey.slice(0, 3));
         }
       }
     }
 
     const byModule: Record<
-      LineaProduccion,
+      LineaCuadreF,
       {
-        module: LineaProduccion;
+        module: LineaCuadreF;
         items: {
           orden: string;
           estilo: string;
@@ -2371,7 +2836,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       }
     > = {} as any;
 
-    for (const m of LINEAS_PRODUCCION) {
+    for (const m of LINEAS_CUADRE_F) {
       byModule[m] = { module: m, items: [], totalFalta: 0 };
     }
 
@@ -2380,7 +2845,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
     orderMap.forEach((item) => {
       if (item.isTS && item.capturado > 0) return;
-      const gap = roundCleanM(item.reportado - item.capturado);
+      const gap = roundCleanF(item.reportado - item.capturado);
       if (gap > 0 || (item.reportado > 0 && item.capturado === 0)) {
         const pendingPcs = gap > 0 ? gap : item.reportado;
         byModule[item.module].items.push({
@@ -2392,16 +2857,16 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           falta: pendingPcs,
           days: item.days,
         });
-        byModule[item.module].totalFalta = roundCleanM(
+        byModule[item.module].totalFalta = roundCleanF(
           byModule[item.module].totalFalta + pendingPcs
         );
-        grandFaltaPcs = roundCleanM(grandFaltaPcs + pendingPcs);
+        grandFaltaPcs = roundCleanF(grandFaltaPcs + pendingPcs);
         grandFaltaOrders++;
       }
     });
 
     return {
-      modules: LINEAS_PRODUCCION.map((m) => byModule[m]),
+      modules: LINEAS_CUADRE_F.map((m) => byModule[m]),
       grandFaltaPcs,
       grandFaltaOrders,
     };
@@ -2409,7 +2874,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
   const effectiveSumReportadoByLine = useMemo(() => {
     const sums: Record<string, number> = {};
-    for (const lineKey of LINEAS_PRODUCCION) {
+    for (const lineKey of LINEAS_CUADRE_F) {
       const blk = linesData[lineKey];
       if (!blk) {
         sums[lineKey] = 0;
@@ -2431,11 +2896,11 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             : Number(r.reportado) || 0;
         const effCom =
           draftCells[comKey] !== undefined ? draftCells[comKey] : r.comentario;
-        if (parsePriorWeekCapture(effCom).isPrior) continue;
+        if (parsePriorWeekCaptureF(effCom).isPrior) continue;
         if (isOrderExcludedFromReport(lineKey, effOrden)) continue;
         total += effRep;
       }
-      sums[lineKey] = roundCleanM(total);
+      sums[lineKey] = roundCleanF(total);
     }
     return sums;
   }, [linesData, draftCells, selectedDay, isOrderExcludedFromReport]);
@@ -2444,21 +2909,21 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     let reportado = 0;
     let pide = 0;
     let capturado = 0;
-    for (const lineKey of LINEAS_PRODUCCION) {
+    for (const lineKey of LINEAS_CUADRE_F) {
       const blk = linesData[lineKey];
       if (!blk) continue;
       reportado += effectiveSumReportadoByLine[lineKey] || 0;
       pide += Number(blk.sumPide) || 0;
       capturado += Number(blk.sumCapturado) || 0;
     }
-    const cleanRep = roundCleanM(reportado);
-    const cleanPide = roundCleanM(pide);
-    const cleanCap = roundCleanM(capturado);
+    const cleanRep = roundCleanF(reportado);
+    const cleanPide = roundCleanF(pide);
+    const cleanCap = roundCleanF(capturado);
     return {
       reportado: cleanRep,
       pide: cleanPide,
       capturado: cleanCap,
-      diferencia: roundCleanM(cleanCap - cleanRep),
+      diferencia: roundCleanF(cleanCap - cleanRep),
     };
   }, [linesData, effectiveSumReportadoByLine]);
 
@@ -2468,8 +2933,8 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     const q = searchTerm.trim().toLowerCase();
     if (!q) return [];
 
-    const matches: (CuadreLineRow & { moduleKey: LineaProduccion })[] = [];
-    for (const lineKey of LINEAS_PRODUCCION) {
+    const matches: (CuadreFLineRow & { moduleKey: LineaCuadreF })[] = [];
+    for (const lineKey of LINEAS_CUADRE_F) {
       const blk = linesData[lineKey];
       if (!blk) continue;
       for (const r of blk.rows) {
@@ -2518,39 +2983,14 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
     return insertAnchorRow;
   }, [selectedRowNumbers, linesData, selectedLine, insertAnchorRow]);
 
-  const filteredSummaryEntries = useMemo(() => {
+  const filteredSummaryRows = useMemo(() => {
     const q = summarySearchTerm.trim().toLowerCase();
-    return summaryRows
-      .map((rowVals, rIdx) => ({ rowVals, rIdx }))
-      .filter(({ rowVals, rIdx }) => {
-        const hasContent = rowVals.some((cell) => String(cell || '').trim() !== '');
-        if (!hasContent) return false;
-        if (!q || rIdx < 2) return true;
-        return rowVals.some((cell) => String(cell || '').toLowerCase().includes(q));
-      });
+    if (!q) return summaryRows;
+    return summaryRows.filter((rowVals, rIdx) => {
+      if (rIdx < 2) return true;
+      return rowVals.some((cell) => String(cell || '').toLowerCase().includes(q));
+    });
   }, [summaryRows, summarySearchTerm]);
-
-  const filteredSummaryRows = useMemo(
-    () => filteredSummaryEntries.map((entry) => entry.rowVals),
-    [filteredSummaryEntries]
-  );
-
-  const isEditableMetaCell = useCallback(
-    (rowVals: string[], rIdx: number, cIdx: number): boolean => {
-      if (activeView !== 'IMPORTE DE META' || isReadOnlyBackup) return false;
-      if (rIdx < 2 || cIdx === 0) return false;
-
-      const label0 = String(rowVals[0] || '').toUpperCase().trim();
-      if (!label0) return false;
-      if (label0.includes('TOTAL') || label0.includes('ENC.') || label0 === 'DEPARTAMENTOS') {
-        return false;
-      }
-
-      const editableCols = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13];
-      return editableCols.includes(cIdx);
-    },
-    [activeView, isReadOnlyBackup]
-  );
 
   const activeWeekBadgeLabel = useMemo(() => {
     if (selectedFileId === '') return 'Semana Actual (Activa)';
@@ -2595,17 +3035,17 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       <div className="bg-[#12161f] border border-white/10 rounded-2xl p-4 shadow-lg space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-[#00f2fe]/10 border border-[#00f2fe]/30 text-[#00f2fe]">
+            <div className="p-2 rounded-xl bg-[#ff007f]/15 border border-[#ff007f]/40 text-[#ff007f]">
               <FileSpreadsheet className="w-5 h-5" />
             </div>
             <div>
               <h2 className="text-base font-black uppercase text-white tracking-wide flex flex-wrap items-center gap-2">
-                <span>CUADRE M (7.0) • CONTROL DE PRODUCCIÓN</span>
+                <span>CUADRE F (6.1) • CONTROL DE PRODUCCIÓN</span>
                 {isReadOnlyBackup ? (
                   <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold text-amber-300 bg-amber-500/15 px-2 py-0.5 rounded-full border border-amber-500/35">
                     <Lock className="w-3 h-3" /> Backup Solo Lectura
                   </span>
-                ) : pendingSyncCount > 0 || isRowActionLoading || savingSummaryCell ? (
+                ) : pendingSyncCount > 0 || isRowActionLoading ? (
                   <span className="inline-flex items-center gap-1.5 text-[10px] font-mono font-bold text-amber-300 bg-amber-500/15 px-2.5 py-0.5 rounded-full border border-amber-500/35">
                     <RefreshCw className="w-3 h-3 animate-spin" />
                     Guardando{pendingSyncCount > 0 ? ` (${pendingSyncCount})` : ''}...
@@ -2613,45 +3053,38 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 ) : (
                   <span className="inline-flex items-center gap-1.5 text-[10px] font-mono font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-                    En Vivo ({collaborators.length} en Cuadre M)
+                    En Vivo ({cuadreFLiveUsers.length} en Cuadre F)
                   </span>
                 )}
 
-                {/* Solo mostrar compañeros que están conectados dentro de CUADRE M (abre ficha global al clic) */}
-                {peersOnlyInCuadreM.map((peer) => {
-                  const fullName = getProdUserFullName(peer.user);
-                  const stored = getStoredUserProfile(peer.user);
-                  const pic = stored.picture || peer.picture;
-                  const email = stored.email || peer.email;
-                  const phone = stored.phone || peer.phone;
-                  const locText =
-                    peer.day === 'INICIO' || peer.day === 'EN_LINEA'
-                      ? peer.line
-                      : `${peer.day.slice(0, 3)} ${peer.line}${
-                          peer.rowNumber ? ` #${peer.rowNumber}` : ''
-                        }`;
+                {/* Solo mostrar usuarios que están trabajando en vivo dentro de CUADRE F (abre ficha global al clic) */}
+                {cuadreFLiveUsers.map((uPres) => {
+                  const fullName = getProdUserFullName(uPres.user);
+                  const stored = getStoredUserProfile(uPres.user);
+                  const pic = stored.picture || uPres.picture;
+                  const email = stored.email || uPres.email;
+                  const phone = stored.phone || uPres.phone;
                   return (
                     <button
-                      key={peer.user}
+                      key={uPres.user}
                       type="button"
                       onClick={() =>
                         openCollaboratorProfile({
                           fullName,
-                          userId: peer.user,
+                          userId: uPres.user,
                           picture: pic,
                           email,
                           phone,
-                          location: `Cuadre M • ${locText}`,
+                          location: `Cuadre F • ${uPres.line}`,
                         })
                       }
                       title="Haz clic para abrir su ficha completa"
-                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/45 text-cyan-200 text-[10px] font-mono font-bold cursor-pointer transition-colors"
+                      className="inline-flex items-center gap-1.5 text-[10px] font-mono font-bold text-pink-200 bg-pink-500/15 hover:bg-pink-500/25 px-2 py-0.5 rounded-full border border-pink-400/40 cursor-pointer transition-colors"
                     >
                       {renderAvatarContent(pic, fullName, 'w-4 h-4 text-[8px]')}
-                      <Radio className="w-3 h-3 text-emerald-400 animate-pulse" />
-                      <span>
-                        {fullName} • {locText}
-                      </span>
+                      <Radio className="w-3 h-3 text-pink-400 animate-pulse" />
+                      <span>{fullName}</span>
+                      <span className="text-pink-300/80">• {uPres.line}</span>
                     </button>
                   );
                 })}
@@ -2700,31 +3133,19 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             </button>
 
             <MasterDbCsvDropdown
-              appsScriptUrl={MASTER_DB_APPS_SCRIPT_URL_M}
-              defaultPrioritySheet="PO_NS Mochilas"
+              appsScriptUrl={MASTER_DB_APPS_SCRIPT_URL}
+              defaultPrioritySheet="PO_NS FullDye & Apparel"
               onSelectSheet={(sheetName) => openCsvUploadModal(sheetName)}
             />
 
             <button
               type="button"
-              onClick={() => {
-                setReportDia(selectedDay.toLowerCase());
-                setIsReportModalOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs transition-all cursor-pointer shadow-[0_0_15px_rgba(0,242,254,0.25)]"
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span>Enviar Reporte</span>
-            </button>
-
-            <button
-              type="button"
               disabled={sendingToWip}
               onClick={handleSendPendingZeroToWip}
-              title="Enviar al WIP (BUSCAR BP) las órdenes con Capturado = 0 para seguimiento"
+              title="Enviar al WIP (BUSCAR FD) las órdenes con Capturado = 0 para seguimiento"
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-purple-500/20 hover:bg-purple-500 text-purple-300 hover:text-white border border-purple-500/40 font-black text-xs transition-all cursor-pointer disabled:opacity-40"
             >
-              <ArrowUpRight className={`w-3.5 h-3.5 ${sendingToWip ? 'animate-pulse' : ''}`} />
+              <Send className={`w-3.5 h-3.5 ${sendingToWip ? 'animate-pulse' : ''}`} />
               <span>{sendingToWip ? 'Enviando al WIP...' : 'Mandar al WIP (0)'}</span>
             </button>
 
@@ -2753,16 +3174,16 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               onClick={async () => {
                 loadMasterCatalog(true);
                 try {
-                  await callCuadreMGAS({
+                  await callCuadreFGAS({
                     action: 'SYNC_MASTER_TABLES',
                     syncLocalTabs: selectedFileId === '' ? 'true' : 'false',
                   });
                 } catch {}
                 logProductionActivity({
                   user: authenticatedUser,
-                  module: 'CUADRE_M',
+                  module: 'CUADRE_F',
                   action: 'ACTUALIZACION',
-                  details: 'Sincronización manual de tablas maestras y Cuadre M',
+                  details: 'Sincronización manual de tablas maestras y Cuadre F',
                 });
                 if (activeView === 'DIAS_LINEAS') {
                   loadWeekData(selectedFileId, false);
@@ -2771,7 +3192,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                   loadWeekData(selectedFileId, false);
                   loadAllSupervisorSheetsForCuadre(selectedFileId, true);
                 } else {
-                  loadSummaryTab(activeView, selectedFileId, false);
+                  loadSummaryTab(activeView, selectedFileId);
                 }
               }}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 font-bold text-xs border border-white/10 transition-all cursor-pointer"
@@ -2844,7 +3265,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         <button
           type="button"
           onClick={() => setIsModoDigitacionOpen(true)}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wide transition-all cursor-pointer bg-cyan-500/20 hover:bg-cyan-400 text-cyan-300 hover:text-slate-950 border border-cyan-400/50 shadow-[0_0_15px_rgba(0,242,254,0.2)]"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wide transition-all cursor-pointer bg-emerald-500/20 hover:bg-emerald-500 text-emerald-300 hover:text-black border border-emerald-400/50 shadow-[0_0_15px_rgba(16,185,129,0.2)]"
         >
           <Keyboard className="w-3.5 h-3.5" />
           <span>Modo Digitación</span>
@@ -2863,7 +3284,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           <span>Modo Cuadre</span>
         </button>
 
-        {VISTAS_RESUMEN.map((vista) => (
+        {VISTAS_RESUMEN_F.map((vista) => (
           <button
             key={vista}
             type="button"
@@ -2882,7 +3303,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
       {/* PANTALLA COMPLETA: MODO DIGITACIÓN */}
       {isModoDigitacionOpen && (
-        <CuadreMModoDigitacionView
+        <CuadreFModoDigitacionView
           weekData={weekData}
           masterCatalog={masterCatalogState}
           selectedDay={selectedDay}
@@ -2903,7 +3324,9 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           onInsertRows={handleInsertRows}
           onDeleteRows={handleDeleteRows}
           onRefresh={() => loadWeekData(selectedFileId, false)}
-          onOpenCsvUpload={(preselectedSheet) => openCsvUploadModal(preselectedSheet || 'PO_NS Mochilas')}
+          onOpenCsvUpload={(preselectedSheet) =>
+            openCsvUploadModal(preselectedSheet || 'PO_NS FullDye & Apparel')
+          }
           onOpenSupervisorModal={() => setIsSupervisorModalOpen(true)}
           onClose={() => setIsModoDigitacionOpen(false)}
         />
@@ -2911,7 +3334,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
       {/* VISTA ESPECIAL EN PANTALLA COMPLETA: MODO CUADRE */}
       {activeView === 'MODO_CUADRE' && (
-        <CuadreMModoCuadreView
+        <CuadreFModoCuadreView
           weekData={weekData}
           draftCells={draftCells}
           setDraftCells={setDraftCells}
@@ -2936,7 +3359,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
           onNavigateToCell={(day, line) => {
             setSelectedDay(day);
             setSelectedLine(line);
-            setLineSubMode('CAPTURA');
+            setModuleSubMode('CAPTURA');
             setIsModoDigitacionOpen(true);
             setActiveView('DIAS_LINEAS');
           }}
@@ -3212,7 +3635,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                                   }
                                   onBlur={(e) => {
                                     const val = e.target.value;
-                                    if ((Number(val) || 0) !== (Number(row.reportado) || 0)) {
+                                    if (
+                                      roundCleanF(Number(val) || 0) !==
+                                      roundCleanF(Number(row.reportado) || 0)
+                                    ) {
                                       commitCellChange(row, 'reportado', val, line, day);
                                     }
                                   }}
@@ -3384,7 +3810,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                       <span>Módulo:</span>
                     </div>
 
-                    {LINEAS_PRODUCCION.map((lineKey) => {
+                    {LINEAS_CUADRE_F.map((lineKey) => {
                       const blk = linesData[lineKey];
                       const totalCap = blk ? Number(blk.sumCapturado) || 0 : 0;
                       const totalRep = effectiveSumReportadoByLine[lineKey] || 0;
@@ -3420,7 +3846,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                     })}
                   </div>
 
-                  {!isReadOnlyBackup && lineSubMode === 'CAPTURA' && (
+                  {!isReadOnlyBackup && moduleSubMode === 'CAPTURA' && (
                     <div className="flex flex-wrap items-center gap-2 bg-[#0d1017] px-3 py-1.5 rounded-xl border border-white/10">
                       <span className="text-[10px] font-bold uppercase text-gray-400">Insertar</span>
                       <input
@@ -3504,13 +3930,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                     <button
                       type="button"
                       onClick={() => {
-                        setLineSubMode('CAPTURA');
+                        setModuleSubMode('CAPTURA');
                         setIsModoDigitacionOpen(true);
                       }}
                       className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                        lineSubMode === 'CAPTURA'
-                          ? 'bg-cyan-400 text-slate-950 shadow-[0_0_12px_rgba(0,242,254,0.35)]'
-                          : 'bg-cyan-500/15 hover:bg-cyan-400 text-cyan-300 hover:text-slate-950 border border-cyan-400/35'
+                        moduleSubMode === 'CAPTURA'
+                          ? 'bg-emerald-500 text-slate-950 shadow-[0_0_12px_rgba(16,185,129,0.35)]'
+                          : 'bg-emerald-500/15 hover:bg-emerald-400 text-emerald-300 hover:text-slate-950 border border-emerald-400/35'
                       }`}
                     >
                       <Keyboard className="w-3.5 h-3.5" />
@@ -3519,10 +3945,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
                     <button
                       type="button"
-                      onClick={() => setLineSubMode('MATCH')}
+                      onClick={() => setModuleSubMode('MATCH')}
                       className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                        lineSubMode === 'MATCH'
-                          ? 'bg-emerald-400 text-[#0b0e14] shadow-[0_0_12px_rgba(52,211,153,0.3)]'
+                        moduleSubMode === 'MATCH'
+                          ? 'bg-[#00f2fe] text-[#0b0e14] shadow-[0_0_12px_rgba(0,242,254,0.3)]'
                           : 'text-emerald-300/80 hover:text-emerald-200 hover:bg-emerald-500/10 border border-emerald-500/25'
                       }`}
                     >
@@ -3534,7 +3960,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                   </div>
 
                   <span className="text-[11px] text-gray-400 px-2">
-                    Línea activa: <strong className="text-[#00f2fe]">{selectedLine}</strong> (Hoja{' '}
+                    Módulo activo: <strong className="text-[#00f2fe]">{selectedLine}</strong> (Hoja{' '}
                     <strong className="text-white">{supervisorTabName}</strong>)
                   </span>
                 </div>
@@ -3548,10 +3974,6 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                     coincidencias)
                   </span>
                 </div>
-                <span className="text-[11px] text-gray-400">
-                  Muestra qué módulo lo reportó y en qué línea se capturó según la fórmula de{' '}
-                  <code className="text-amber-300">PO_NS</code>.
-                </span>
               </div>
             )}
 
@@ -3561,22 +3983,22 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 {loadingDay ? (
                   <div className="py-16 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
                     <RefreshCw className="w-4 h-4 animate-spin text-[#00f2fe]" />
-                    <span>Buscando en Cuadre M...</span>
+                    <span>Buscando en Cuadre F...</span>
                   </div>
                 ) : (
                   <table className="w-full text-left text-xs border-collapse">
                     <thead className="sticky top-0 bg-[#0d1017] z-10">
                       <tr className="border-b border-white/10 text-gray-400 font-bold uppercase text-[10px]">
                         <th className="py-3 px-2.5 text-center w-14">Fila</th>
-                        <th className="py-3 px-3">Reportado En (Módulo)</th>
-                        <th className="py-3 px-3 text-amber-300">Capturado En (Fórmula PO_NS)</th>
-                        <th className="py-3 px-3 text-[#00f2fe]">Orden (Col B)</th>
+                        <th className="py-3 px-3">Reportado En</th>
+                        <th className="py-3 px-3 text-amber-300">Capturado En (PO_NS)</th>
+                        <th className="py-3 px-3 text-[#00f2fe]">Orden</th>
                         <th className="py-3 px-3">Estilo</th>
                         <th className="py-3 px-3">Color</th>
-                        <th className="py-3 px-3 text-right text-emerald-400">Reportado (Col E)</th>
+                        <th className="py-3 px-3 text-right text-emerald-400">Reportado</th>
                         <th className="py-3 px-3 text-right">Pide</th>
                         <th className="py-3 px-3 text-right">Capturado</th>
-                        <th className="py-3 px-3 text-purple-300">Comentario (Col H)</th>
+                        <th className="py-3 px-3 text-purple-300">Comentario</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/5">
@@ -3604,7 +4026,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                           const comDisplay =
                             draftCells[comKey] !== undefined ? draftCells[comKey] : row.comentario;
 
-                          const priorWeekInfo = parsePriorWeekCapture(comDisplay);
+                          const priorWeekInfo = parsePriorWeekCaptureF(comDisplay);
                           const normalizedOrden = ordenDisplay.trim().toUpperCase();
                           const isExcludedInCuadre = isOrderExcludedFromReport(
                             rowModule,
@@ -3616,10 +4038,10 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
                           const isRowTS = Boolean(
                             poStatus?.isTeamSpirit ||
-                              detectsTeamSpirit(ordenDisplay, comDisplay, row.estilo)
+                              detectsTeamSpiritF(ordenDisplay, comDisplay, row.estilo)
                           );
                           const isRowSharedPO = Boolean(
-                            detectsSharedComment(comDisplay) || poStatus?.isSharedPO
+                            detectsSharedCommentF(comDisplay) || poStatus?.isSharedPO
                           );
 
                           const missingInContractsDb = Boolean(
@@ -3631,7 +4053,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                           );
 
                           const capturedNorm = row.capturadoEn
-                            ? normalizeModuleCode(row.capturadoEn)
+                            ? normalizeModuleCodeF(row.capturadoEn)
                             : '';
                           const hasModuleMismatch = Boolean(
                             !priorWeekInfo.isPrior &&
@@ -3747,7 +4169,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                                       return;
                                     }
                                     const val = e.target.value;
-                                    if ((Number(val) || 0) !== (Number(row.reportado) || 0)) {
+                                    if (roundCleanF(Number(val) || 0) !== roundCleanF(Number(row.reportado) || 0)) {
                                       setDraftCells((prev) => ({ ...prev, [repKey]: val }));
                                       commitCellChange(row, 'reportado', val, rowModule);
                                     } else {
@@ -3763,7 +4185,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                                       e.preventDefault();
                                       skipGlobalBlurKeyRef.current = repKey;
                                       const val = (e.target as HTMLInputElement).value;
-                                      if ((Number(val) || 0) !== (Number(row.reportado) || 0)) {
+                                      if (roundCleanF(Number(val) || 0) !== roundCleanF(Number(row.reportado) || 0)) {
                                         setDraftCells((prev) => ({ ...prev, [repKey]: val }));
                                         commitCellChange(row, 'reportado', val, rowModule);
                                       } else {
@@ -3776,7 +4198,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                                       focusNextField(rowIndex, 'reportado', visibleLineRows);
                                     }
                                   }}
-                                  className="w-22 px-2.5 py-1 text-right rounded-lg border bg-[#0d1017]/80 border-white/10 focus:border-emerald-400 text-emerald-300 font-mono font-bold outline-none"
+                                  className="w-20 px-2 py-1 text-right rounded-lg border bg-[#0d1017]/80 border-white/10 focus:border-emerald-400 text-emerald-300 font-mono font-bold outline-none"
                                 />
                               </td>
                               <td className="py-1.5 px-3 text-right font-mono text-gray-300">
@@ -3839,7 +4261,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                                       focusNextField(rowIndex, 'comentario', visibleLineRows);
                                     }
                                   }}
-                                  className="w-40 px-2.5 py-1 rounded-lg bg-[#0d1017]/80 border border-white/10 focus:border-purple-400 text-gray-200 text-[11px] outline-none"
+                                  className="w-36 px-2.5 py-1 rounded-lg bg-[#0d1017]/80 border border-white/10 focus:border-purple-400 text-gray-200 text-[11px] outline-none"
                                 />
                               </td>
                             </tr>
@@ -3853,14 +4275,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             )}
 
             {/* SUB-VISTA B: AUDITORÍA / MATCH */}
-            {!isGlobalSearchActive && lineSubMode === 'MATCH' && (
-              <CuadreMMatchView
+            {!isGlobalSearchActive && moduleSubMode === 'MATCH' && (
+              <CuadreFMatchView
                 supervisorSheet={supervisorSheet}
                 supervisorTabName={supervisorTabName}
                 selectedLine={selectedLine}
                 selectedDay={selectedDay}
                 weekData={weekData}
-                parsedSupervisor={parsedSupervisor}
                 loadingSupervisor={loadingSupervisor}
                 authenticatedUser={authenticatedUser}
                 onBlockedPopup={handleBlockedPopup}
@@ -3870,7 +4291,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         </div>
       )}
 
-      {/* VISTA 2: PESTAÑAS DE RESUMEN (RG, RG/DIA, IMPORTE DE META EDITABLE, VALIDACIÓN, ETC.) */}
+      {/* VISTA 2: PESTAÑAS DE RESUMEN */}
       {activeView !== 'DIAS_LINEAS' && activeView !== 'MODO_CUADRE' && (
         <div className="bg-[#12161f] border border-[#00f2fe]/25 rounded-2xl p-4 md:p-5 shadow-lg space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
@@ -3879,19 +4300,12 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 <BarChart3 className="w-4 h-4" />
               </div>
               <div>
-                <h3 className="text-sm font-black uppercase text-amber-300 tracking-wide flex items-center gap-2">
-                  <span>{activeView}</span>
-                  {activeView === 'IMPORTE DE META' && !isReadOnlyBackup && (
-                    <span className="text-[10px] font-mono font-black px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300">
-                      ✎ Celdas Editables
-                    </span>
-                  )}
+                <h3 className="text-sm font-black uppercase text-amber-300 tracking-wide">
+                  {activeView}
                 </h3>
                 <p className="text-[11px] text-gray-400">
-                  {filteredSummaryEntries.length} filas visibles •{' '}
-                  {activeView === 'IMPORTE DE META' && !isReadOnlyBackup
-                    ? 'Haz clic en cualquier valor de Lunes–Viernes, Unidades Planes, Días, V o Supervisor para editar la meta en vivo'
-                    : 'Vista nativa lista para impresión'}
+                  {filteredSummaryRows.filter((r) => r.some((c) => String(c || '').trim() !== '')).length}{' '}
+                  filas visibles • Vista nativa lista para impresión
                 </p>
               </div>
             </div>
@@ -3920,7 +4334,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               <button
                 type="button"
                 onClick={() =>
-                  printCuadreMSummaryTab({
+                  printCuadreFSummaryTab({
                     filteredSummaryRows,
                     activeView,
                     activeFileName,
@@ -3936,7 +4350,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
 
               <button
                 type="button"
-                onClick={() => loadSummaryTab(activeView, selectedFileId, false)}
+                onClick={() => loadSummaryTab(activeView, selectedFileId)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 text-xs font-bold border border-white/10 cursor-pointer"
               >
                 <RefreshCw
@@ -3955,26 +4369,20 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 <RefreshCw className="w-4 h-4 animate-spin text-amber-400" />
                 <span>Cargando hoja {activeView}...</span>
               </div>
-            ) : filteredSummaryEntries.length > 0 ? (
+            ) : filteredSummaryRows.length > 0 ? (
               <table className="w-full text-center text-xs border-collapse font-mono">
                 <tbody>
-                  {filteredSummaryEntries.map(({ rowVals, rIdx }) => {
+                  {filteredSummaryRows.map((rowVals, rIdx) => {
+                    const hasContent = rowVals.some((cell) => String(cell || '').trim() !== '');
+                    if (!hasContent) return null;
                     const isTotalRow = rowVals.some((cell) =>
                       String(cell || '').toUpperCase().includes('TOTAL')
                     );
-                    const isDeptSectionHeader =
-                      rIdx >= 2 &&
-                      String(rowVals[0] || '').toUpperCase().includes('ENC.');
-
                     return (
                       <tr
                         key={rIdx}
                         className={`border-b border-white/10 ${
-                          isTotalRow
-                            ? 'bg-white/[0.06] font-black'
-                            : isDeptSectionHeader
-                            ? 'bg-[#141b29] font-black text-amber-300'
-                            : 'hover:bg-white/5'
+                          isTotalRow ? 'bg-white/[0.05] font-black' : 'hover:bg-white/5'
                         }`}
                       >
                         {rowVals.map((cellVal, cIdx) => {
@@ -3982,61 +4390,21 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                           const isGreen = bg === '#00ff00' || bg === '#d4edda' || bg === '#b7e1cd';
                           const isRed = bg === '#ff0000' || bg === '#f8d7da' || bg === '#f4cccc';
                           const isBlueHeader = bg === '#1155cc' || bg === '#1c4587' || rIdx < 2;
-                          const canEdit = isEditableMetaCell(rowVals, rIdx, cIdx);
-                          const cellDraftKey = `${rIdx}_${cIdx}`;
-                          const displayValue =
-                            summaryDraftCells[cellDraftKey] !== undefined
-                              ? summaryDraftCells[cellDraftKey]
-                              : cellVal;
-                          const isSupervisorCol = activeView === 'IMPORTE DE META' && cIdx === 10;
 
                           return (
                             <td
                               key={cIdx}
-                              className={`py-1.5 px-2 border-r border-white/5 whitespace-nowrap ${
+                              className={`py-2 px-2.5 border-r border-white/5 whitespace-nowrap ${
                                 isBlueHeader
-                                  ? 'bg-[#161c28] text-[#00f2fe] font-black uppercase text-[10px] py-2'
+                                  ? 'bg-[#161c28] text-[#00f2fe] font-black uppercase text-[10px]'
                                   : isGreen
                                   ? 'bg-emerald-500/20 text-emerald-300 font-bold'
                                   : isRed
                                   ? 'bg-rose-500/20 text-rose-300 font-bold'
-                                  : activeView === 'IMPORTE DE META' && cIdx === 9 && !isTotalRow
-                                  ? 'text-amber-300 font-black'
                                   : 'text-gray-200'
                               }`}
                             >
-                              {canEdit ? (
-                                <input
-                                  type="text"
-                                  value={displayValue}
-                                  onChange={(e) =>
-                                    setSummaryDraftCells((prev) => ({
-                                      ...prev,
-                                      [cellDraftKey]: e.target.value,
-                                    }))
-                                  }
-                                  onBlur={(e) => {
-                                    const val = e.target.value;
-                                    setSummaryDraftCells((prev) => {
-                                      const next = { ...prev };
-                                      delete next[cellDraftKey];
-                                      return next;
-                                    });
-                                    commitSummaryCellChange(rIdx, cIdx, val);
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      (e.target as HTMLInputElement).blur();
-                                    }
-                                  }}
-                                  className={`${
-                                    isSupervisorCol ? 'w-36 text-left px-2' : 'w-16 text-center px-1'
-                                  } py-0.5 rounded bg-[#12161f]/90 border border-white/10 hover:border-[#00f2fe]/50 focus:border-[#00f2fe] focus:bg-[#0b0e14] text-white font-mono text-xs font-bold outline-none transition-colors`}
-                                />
-                              ) : (
-                                cellVal
-                              )}
+                              {cellVal}
                             </td>
                           );
                         })}
@@ -4064,7 +4432,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                   <Eye className="w-4 h-4" /> Hoja del Supervisor • {supervisorTabName}
                 </span>
                 <div className="flex flex-wrap items-center gap-1 ml-2">
-                  {LINEAS_PRODUCCION.map((lKey) => (
+                  {LINEAS_CUADRE_F.map((lKey) => (
                     <button
                       key={lKey}
                       type="button"
@@ -4090,23 +4458,27 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
               </button>
             </div>
             <div className="flex-1 overflow-y-auto p-4 custom-scrollbar">
-              <CuadreMSupervisorPanel
+              <CuadreFSupervisorPanel
                 parsedSupervisor={parsedSupervisor}
                 supervisorTabName={supervisorTabName}
                 selectedLine={selectedLine}
+                selectedFileId={selectedFileId}
                 isReadOnlyBackup={isReadOnlyBackup}
                 loadingSupervisor={loadingSupervisor}
                 hideZeroPcRows={hideZeroPcRows}
                 setHideZeroPcRows={setHideZeroPcRows}
                 hiddenOrderIds={hiddenOrderIds}
                 setHiddenOrderIds={setHiddenOrderIds}
-                visibleSupervisorOrders={visibleSupervisorOrders}
+                visibleC1Orders={visibleC1Orders}
+                visibleC2Orders={visibleC2Orders}
+                visibleSingleOrders={visibleSingleOrders}
+                totalOrdersCount={totalOrdersCount}
+                visibleOrdersCount={visibleOrdersCount}
                 zeroPcCount={zeroPcCount}
-                almacenKey={almacenKey}
-                activeFaltaAlmacenStr={activeFaltaAlmacenStr}
-                activeFaltaAlmacenNum={activeFaltaAlmacenNum}
+                faltaAlmacenByLine={faltaAlmacenByLine}
                 setFaltaAlmacenByLine={setFaltaAlmacenByLine}
-                commitFaltaAlmacen={commitFaltaAlmacen}
+                getAlmacenKeyForLine={getAlmacenKeyForLine}
+                commitFaltaAlmacenForLine={commitFaltaAlmacenForLine}
                 activeScreenshotsList={activeScreenshotsList}
                 onPasteScreenshot={handlePasteScreenshot}
                 onFileUploadScreenshot={handleFileUploadScreenshot}
@@ -4123,7 +4495,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         </div>
       )}
 
-      {/* MODAL 2: FALTA POR CAPTURAR AGRUPADO POR MÓDULO */}
+      {/* MODAL 2: FALTA POR CAPTURAR */}
       {isFaltaCapturaModalOpen && (
         <div className="fixed inset-0 z-[10025] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
           <div className="bg-white text-slate-950 border-2 border-rose-500 rounded-2xl w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden shadow-2xl">
@@ -4132,7 +4504,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 <ClipboardList className="w-5 h-5 text-rose-400" />
                 <div>
                   <h3 className="text-sm font-black uppercase tracking-wide">
-                    Falta por Capturar por Módulo • Semana Completa (Cuadre M)
+                    Falta por Capturar por Módulo • Semana Completa
                   </h3>
                   <p className="text-[11px] text-slate-300">
                     Total pendiente:{' '}
@@ -4173,7 +4545,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                       className="rounded-xl border border-slate-300 bg-white overflow-hidden shadow-xs"
                     >
                       <div className="bg-slate-900 text-white px-3.5 py-2 flex items-center justify-between text-xs font-black">
-                        <span className="text-cyan-300">{mGroup.module}</span>
+                        <span className="text-emerald-400">{mGroup.module}</span>
                         <span className="px-2 py-0.5 rounded bg-rose-600 text-white font-mono">
                           {mGroup.items.length} orden(es) • Falta: {mGroup.totalFalta.toLocaleString()} pcs
                         </span>
@@ -4225,15 +4597,15 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
       {/* MODAL 3: SEMANA ACTUAL Y HISTORIAL DE SEMANAS */}
       {isWeeksModalOpen && (
         <div className="fixed inset-0 z-[10030] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
-          <div className="bg-white text-slate-950 border-2 border-cyan-400 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
-            <div className="bg-slate-950 text-white px-5 py-3.5 flex items-center justify-between border-b-2 border-cyan-400 shrink-0">
+          <div className="bg-white text-slate-950 border-2 border-emerald-500 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="bg-slate-950 text-white px-5 py-3.5 flex items-center justify-between border-b-2 border-emerald-500 shrink-0">
               <div className="flex items-center gap-2.5">
-                <div className="p-2 rounded-xl bg-cyan-500/20 border border-cyan-400/50 text-cyan-300">
+                <div className="p-2 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-300">
                   <History className="w-5 h-5" />
                 </div>
                 <div>
                   <h3 className="text-sm font-black uppercase tracking-wide">
-                    Semanas de Producción • Cuadre M (7.0)
+                    Semanas de Producción • Cuadre F (6.1)
                   </h3>
                   <p className="text-[11px] text-slate-300">
                     Selecciona la semana activa o consulta copias cerradas en modo lectura
@@ -4259,7 +4631,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 }}
                 className={`w-full p-4 rounded-xl border-2 text-left flex items-center justify-between transition-all cursor-pointer ${
                   selectedFileId === ''
-                    ? 'bg-cyan-50 border-cyan-600 shadow-sm'
+                    ? 'bg-emerald-50 border-emerald-600 shadow-sm'
                     : 'bg-white border-slate-300 hover:border-slate-900'
                 }`}
               >
@@ -4277,7 +4649,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                   </p>
                 </div>
                 {selectedFileId === '' && (
-                  <span className="px-3 py-1 rounded-lg bg-slate-900 text-cyan-300 font-mono text-xs font-black">
+                  <span className="px-3 py-1 rounded-lg bg-slate-900 text-emerald-400 font-mono text-xs font-black">
                     ✓ Seleccionada
                   </span>
                 )}
@@ -4332,11 +4704,11 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         </div>
       )}
 
-      {/* MODAL COMPARTIDO SUBIR CSV A BASE DE DATOS MAESTRA */}
+      {/* MODAL COMPARTIDO SUBIR CSV */}
       <MasterDbCsvModal
         isOpen={isCsvModalOpen}
         initialSheet={csvTargetSheet}
-        appsScriptUrl={MASTER_DB_APPS_SCRIPT_URL_M}
+        appsScriptUrl={MASTER_DB_APPS_SCRIPT_URL}
         onClose={() => setIsCsvModalOpen(false)}
         onUploadSuccess={(uploadedSheet, message) => {
           setNotification({ type: 'success', text: message });
@@ -4344,13 +4716,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             user: authenticatedUser,
             module: 'MASTER_DB',
             action: 'CSV_UPLOAD',
-            details: `CSV cargado en ${uploadedSheet} desde Cuadre M`,
+            details: `CSV cargado en ${uploadedSheet} desde Cuadre F`,
           });
           (async () => {
             const targetUpper = uploadedSheet.toUpperCase();
-            if (targetUpper === 'PO_NS MOCHILAS' || targetUpper === 'CAPTURA') {
+            if (targetUpper === 'PO_NS FULLDYE & APPAREL' || targetUpper === 'CAPTURA') {
               try {
-                await callCuadreMGAS({
+                await callCuadreFGAS({
                   action: 'SYNC_MASTER_TABLES',
                   syncLocalTabs: selectedFileId === '' ? 'true' : 'false',
                 });
@@ -4358,7 +4730,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
             }
             supervisorCacheRef.current = {};
             try {
-              localStorage.removeItem(`${SUPERVISOR_CACHE_PREFIX_M}${selectedFileId || 'active'}`);
+              localStorage.removeItem(`${SUPERVISOR_CACHE_PREFIX_F}${selectedFileId || 'active'}`);
             } catch {}
             await loadMasterCatalog(true);
             await loadWeekData(selectedFileId, true);
@@ -4397,14 +4769,17 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 type="button"
                 onClick={() => {
                   setIsPrintModalOpen(false);
-                  printCuadreMSupervisor({
+                  printCuadreFSupervisor({
                     mode: 'filtered',
                     parsedSupervisor,
                     supervisorTabName,
                     selectedDay,
                     authenticatedUser,
-                    visibleSupervisorOrders,
-                    activeFaltaAlmacenNum,
+                    visibleC1Orders,
+                    visibleC2Orders,
+                    visibleSingleOrders,
+                    visibleOrdersCount,
+                    totalOrdersCount,
                     activeScreenshotsList,
                     onBlockedPopup: handleBlockedPopup,
                   });
@@ -4420,7 +4795,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                   </div>
                 </div>
                 <span className="px-2.5 py-1 rounded-lg bg-emerald-500 text-black font-mono font-black text-xs">
-                  {visibleSupervisorOrders.length}
+                  {visibleOrdersCount}
                 </span>
               </button>
 
@@ -4428,14 +4803,17 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                 type="button"
                 onClick={() => {
                   setIsPrintModalOpen(false);
-                  printCuadreMSupervisor({
+                  printCuadreFSupervisor({
                     mode: 'all',
                     parsedSupervisor,
                     supervisorTabName,
                     selectedDay,
                     authenticatedUser,
-                    visibleSupervisorOrders,
-                    activeFaltaAlmacenNum,
+                    visibleC1Orders,
+                    visibleC2Orders,
+                    visibleSingleOrders,
+                    visibleOrdersCount,
+                    totalOrdersCount,
                     activeScreenshotsList,
                     onBlockedPopup: handleBlockedPopup,
                   });
@@ -4451,7 +4829,7 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
                   </div>
                 </div>
                 <span className="px-2.5 py-1 rounded-lg bg-[#00f2fe] text-[#0b0e14] font-mono font-black text-xs">
-                  {parsedSupervisor.orderRows.length}
+                  {totalOrdersCount}
                 </span>
               </button>
             </div>
@@ -4469,109 +4847,13 @@ export const CuadreMView: React.FC<CuadreMViewProps> = ({ authenticatedUser }) =
         </div>
       )}
 
-      {/* Modal Enviar Reporte */}
-      {isReportModalOpen && (
-        <div className="fixed inset-0 z-[10040] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
-          <div className="bg-[#12161f] border border-[#00f2fe]/45 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-white/10 pb-3">
-              <span className="text-xs font-black uppercase text-[#00f2fe] flex items-center gap-2">
-                <Send className="w-4 h-4" /> Enviar Reporte Dashboard Mochilas
-              </span>
-              <button
-                type="button"
-                onClick={() => setIsReportModalOpen(false)}
-                className="text-gray-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="block text-[11px] font-bold text-gray-400 mb-1">
-                  Día / Tipo de Reporte
-                </label>
-                <select
-                  value={reportDia}
-                  onChange={(e) => setReportDia(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-[#0d1017] border border-white/15 text-white font-bold outline-none"
-                >
-                  <option value="lunes">Lunes</option>
-                  <option value="martes">Martes</option>
-                  <option value="miercoles">Miércoles</option>
-                  <option value="jueves">Jueves</option>
-                  <option value="viernes">Viernes</option>
-                  <option value="sabado">Sábado</option>
-                  <option value="general">General (Semana)</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-gray-400 mb-1">
-                  Tema Visual del Correo
-                </label>
-                <select
-                  value={reportTema}
-                  onChange={(e) => setReportTema(e.target.value as 'neon' | 'clasico')}
-                  className="w-full px-3 py-2 rounded-xl bg-[#0d1017] border border-white/15 text-white font-bold outline-none"
-                >
-                  <option value="neon">⚡ Estilo Neón (Oscuro)</option>
-                  <option value="clasico">📄 Estilo Clásico (Normal)</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-gray-400 mb-1">
-                  Nota / Aclaración Adicional (Opcional)
-                </label>
-                <textarea
-                  rows={3}
-                  placeholder="Comentario o nota aclaratoria para el equipo..."
-                  value={reportNota}
-                  onChange={(e) => setReportNota(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-[#0d1017] border border-white/15 text-white outline-none"
-                />
-              </div>
-
-              <label className="inline-flex items-center gap-2 cursor-pointer text-amber-300 font-bold">
-                <input
-                  type="checkbox"
-                  checked={reportEsPrueba}
-                  onChange={(e) => setReportEsPrueba(e.target.checked)}
-                  className="accent-amber-400"
-                />
-                <span>Enviar solo como prueba a Juan Mercado</span>
-              </label>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2 border-t border-white/10">
-              <button
-                type="button"
-                onClick={() => setIsReportModalOpen(false)}
-                className="px-4 py-2 rounded-xl border border-white/10 text-xs font-bold text-gray-300 cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={sendingReport}
-                onClick={handleSendReport}
-                className="px-5 py-2 rounded-xl bg-[#00f2fe] text-[#0b0e14] font-black text-xs cursor-pointer disabled:opacity-50"
-              >
-                {sendingReport ? 'Enviando...' : 'Enviar Ahora'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Modal Confirmar Reiniciar Semana */}
       {isRestartModalOpen && (
         <div className="fixed inset-0 z-[10040] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
           <div className="bg-[#12161f] border border-amber-500/50 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <span className="text-xs font-black uppercase text-amber-400 flex items-center gap-2">
-                <RotateCcw className="w-4 h-4" /> Confirmar Reinicio de Semana
+                <RotateCcw className="w-4 h-4" /> Confirmar Reinicio de Semana (Cuadre F)
               </span>
               <button
                 type="button"
