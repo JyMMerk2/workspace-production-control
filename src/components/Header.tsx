@@ -207,7 +207,7 @@ export const Header: React.FC<HeaderProps> = ({
       const rawProfiles = localStorage.getItem(USER_PROFILES_LOCAL_CACHE);
       if (rawProfiles) {
         const parsed = JSON.parse(rawProfiles);
-        if (parsed?.[norm]?.picture) return parsed[norm].picture;
+        if (parsed?.[norm]?.picture !== undefined) return parsed[norm].picture;
       }
       return (
         sessionStorage.getItem('authenticated_picture') ||
@@ -231,6 +231,18 @@ export const Header: React.FC<HeaderProps> = ({
       ''
     );
   });
+
+  // Mantener el avatar del Header sincronizado si se cambia desde la Ficha de Colaborador
+  useEffect(() => {
+    const norm = normalizeProdUser(authenticatedUser);
+    const handleAvatarsUpdated = () => {
+      const stored = getStoredUserProfile(norm);
+      setUserAvatar(stored.picture || '');
+      if (stored.phone !== undefined) setUserPhone(stored.phone);
+    };
+    window.addEventListener('boombah_avatars_updated', handleAvatarsUpdated);
+    return () => window.removeEventListener('boombah_avatars_updated', handleAvatarsUpdated);
+  }, [authenticatedUser]);
 
   // Cargar y sincronizar avatares y datos de sesión desde Supabase al iniciar
   useEffect(() => {
@@ -261,6 +273,7 @@ export const Header: React.FC<HeaderProps> = ({
         if (gPic) {
           setGoogleOriginalAvatar(gPic);
           try {
+            sessionStorage.setItem('authenticated_google_picture', gPic);
             localStorage.setItem('authenticated_google_picture', gPic);
           } catch {}
         }
@@ -294,12 +307,12 @@ export const Header: React.FC<HeaderProps> = ({
           });
 
           localStorage.setItem(USER_PROFILES_LOCAL_CACHE, JSON.stringify(localProfiles));
-          const resolvedMyPic = cloudMap[norm]?.picture || gPic;
-          if (resolvedMyPic) {
-            setUserAvatar(resolvedMyPic);
-            sessionStorage.setItem('authenticated_picture', resolvedMyPic);
-            localStorage.setItem('authenticated_picture', resolvedMyPic);
-          }
+          const resolvedMyPic =
+            cloudMap[norm]?.picture !== undefined ? cloudMap[norm].picture! : gPic;
+          setUserAvatar(resolvedMyPic);
+          sessionStorage.setItem('authenticated_picture', resolvedMyPic);
+          localStorage.setItem('authenticated_picture', resolvedMyPic);
+
           const resolvedMyPhone = cloudMap[norm]?.phone || gPhone;
           if (resolvedMyPhone) {
             setUserPhone(resolvedMyPhone);
