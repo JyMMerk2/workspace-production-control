@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createClient } from '@supabase/supabase-js';
-import { RefreshCw, Clock, Sparkles, CheckCircle2, AlertCircle, X } from 'lucide-react';
+import { RefreshCw, Clock, Sparkles, CheckCircle2, AlertCircle, X, ArrowLeft } from 'lucide-react';
 import { TabType, DashboardData, ThemeType } from './types';
 import { Header } from './components/Header';
 import { CollaboratorProfileGlobalHost } from './components/CollaboratorProfileModal';
@@ -137,6 +137,7 @@ export default function App() {
   const [activeSubTabGid, setActiveSubTabGid] = useState<string | undefined>(initialNav.subGid);
   const [currentTabTitle, setCurrentTabTitle] = useState<string>(initialNav.title);
   const [selectedUpdateTitle, setSelectedUpdateTitle] = useState<string | null>(null);
+  const [returnNavHistory, setReturnNavHistory] = useState<SavedNavState | null>(null);
 
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
   const [headerVisible, setHeaderVisible] = useState<boolean>(true);
@@ -223,14 +224,13 @@ export default function App() {
     );
 
     const iv = setInterval(() => {
-      if (document.hidden) return;
       publishProductionPresence(
         knownUser,
         'WORKSPACE' as any,
         'EN_LINEA',
         'Pantalla de Inicio / Acceso (Login)'
       );
-    }, 8000);
+    }, 10000);
 
     return () => clearInterval(iv);
   }, [isAuthChecking, authenticatedUser]);
@@ -260,7 +260,6 @@ export default function App() {
     );
 
     const iv = setInterval(() => {
-      if (document.hidden) return;
       publishProductionPresence(
         authenticatedUser,
         isEmbeddedSheet ? ('GOOGLE_SHEET' as any) : ('WORKSPACE' as any),
@@ -271,7 +270,7 @@ export default function App() {
           picture: userPicture || undefined,
         } as any
       );
-    }, 6000);
+    }, 8000);
 
     return () => clearInterval(iv);
   }, [authenticatedUser, userEmail, userPicture, activeTab, activeSubTabGid, currentTabTitle]);
@@ -511,18 +510,36 @@ export default function App() {
     }
   }, []);
 
-  // Navegar directamente al módulo o sheet donde está trabajando un colaborador al hacer clic en su nombre o área activa
+  // Navegar directamente al módulo o sheet donde está trabajando un colaborador y guardar botón Volver
   const handleNavigateToUserLocation = useCallback(
     (moduleName: string, sectionText?: string) => {
       const mod = String(moduleName || '').toUpperCase().trim();
       const sec = String(sectionText || '').toUpperCase().trim();
 
+      setReturnNavHistory({
+        tab: activeTab,
+        subGid: activeSubTabGid,
+        title: currentTabTitle,
+      });
+
+      const dispatchCuadreDetail = (targetMod: 'CUADRE_F' | 'CUADRE_M') => {
+        setTimeout(() => {
+          window.dispatchEvent(
+            new CustomEvent('boombah_navigate_cuadre_detail', {
+              detail: { module: targetMod, sectionText: sectionText || '' },
+            })
+          );
+        }, 120);
+      };
+
       if (mod === 'CUADRE_M' || sec.includes('CUADRE M')) {
         handleSelectTab('cuadre-m' as TabType, undefined, 'CUADRE M (7.0)');
+        dispatchCuadreDetail('CUADRE_M');
         return;
       }
       if (mod === 'CUADRE_F' || sec.includes('CUADRE F')) {
         handleSelectTab('cuadre-f' as TabType, undefined, 'CUADRE F (6.1)');
+        dispatchCuadreDetail('CUADRE_F');
         return;
       }
       if (mod === 'MASTER_DB' || sec.includes('BASE DE DATOS MAESTRA')) {
@@ -573,19 +590,24 @@ export default function App() {
 
       handleSelectTab('dashboard-live', undefined, 'DASHBOARD EN VIVO');
     },
-    [handleSelectTab]
+    [activeTab, activeSubTabGid, currentTabTitle, handleSelectTab]
   );
 
   // Navegar directamente desde el KPI de Inventario hacia Pase de Inventario o Desglose Operativo
   const handleNavigateInventoryOperator = useCallback(
     (target: 'PASE' | 'DESGLOSE') => {
+      setReturnNavHistory({
+        tab: activeTab,
+        subGid: activeSubTabGid,
+        title: currentTabTitle,
+      });
       if (target === 'PASE') {
         handleSelectTab('inventario-pase' as TabType, undefined, 'INVENTARIO - PASE DE INVENTARIO');
       } else {
         handleSelectTab('inventario-desglose', undefined, 'INVENTARIO - DESGLOSE OPERATIVO');
       }
     },
-    [handleSelectTab]
+    [activeTab, activeSubTabGid, currentTabTitle, handleSelectTab]
   );
 
   const handleOpenUpdatesHistory = useCallback((selectedTitle?: string) => {
@@ -734,6 +756,32 @@ export default function App() {
 
       {/* Ficha Ejecutiva Global de Colaborador (se abre al darle clic a cualquier avatar/foto en la app) */}
       <CollaboratorProfileGlobalHost onNavigateToLocation={handleNavigateToUserLocation} />
+
+      {/* Botón flotante Volver cuando se navegó desde KPIs hacia el módulo de un colaborador */}
+      {returnNavHistory && (
+        <div className="fixed bottom-4 left-4 z-[95] flex items-center gap-1.5 rounded-full bg-[#12161f]/95 border-2 border-[#00f2fe] px-3.5 py-2 shadow-[0_0_25px_rgba(0,242,254,0.45)] backdrop-blur-md no-print">
+          <button
+            type="button"
+            onClick={() => {
+              const target = returnNavHistory;
+              setReturnNavHistory(null);
+              handleSelectTab(target.tab, target.subGid, target.title);
+            }}
+            className="inline-flex items-center gap-2 text-xs font-black uppercase text-[#00f2fe] hover:text-white cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span>Volver a {returnNavHistory.title}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setReturnNavHistory(null)}
+            title="Ocultar botón volver"
+            className="ml-1 p-0.5 rounded-full text-gray-400 hover:text-white cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Modal Rápido Global para Subir CSV a la Base de Datos Maestra desde el Header */}
       <MasterDbCsvModal
@@ -900,7 +948,9 @@ export default function App() {
             )}
 
             {/* 3.3. Base de Datos Maestra Nativa */}
-            {(activeTab as string) === 'master-db' && <MasterDbView />}
+            {(activeTab as string) === 'master-db' && (
+              <MasterDbView authenticatedUser={authenticatedUser} />
+            )}
 
             {/* 3.4. KPIs del Departamento de Control de Producción */}
             {(activeTab as string) === 'production-kpi' && (
