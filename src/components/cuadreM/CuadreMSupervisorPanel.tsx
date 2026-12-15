@@ -119,6 +119,7 @@ export const CuadreMSupervisorPanel: React.FC<CuadreMSupervisorPanelProps> = ({
             appsScriptUrl={MASTER_DB_APPS_SCRIPT_URL_M}
             defaultPrioritySheet="PO_NS Mochilas"
             onSelectSheet={openCsvForSheet}
+            iconOnly
           />
 
           <button
@@ -129,6 +130,16 @@ export const CuadreMSupervisorPanel: React.FC<CuadreMSupervisorPanelProps> = ({
           >
             <Upload className="w-3.5 h-3.5" />
             <span>Subir PO_NS</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openCsvForSheet('CAPTURA')}
+            title="Subir CSV directo a CAPTURA y refrescar"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-400 text-cyan-300 hover:text-black border border-cyan-400/40 text-xs font-black transition-all cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>Subir CAPTURA</span>
           </button>
 
           <button
