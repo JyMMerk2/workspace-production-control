@@ -29,6 +29,7 @@ export const VISTAS_RESUMEN_F = [
   'VALIDACIÓN DE REPORTE SUPERVISOR',
   'RG/DIA',
   'RG',
+  'IMPORTE DE META',
   'VERIFICACION CAPTURA LINEA',
 ] as const;
 
@@ -38,6 +39,7 @@ export type VistaCuadreF =
   | 'VALIDACIÓN DE REPORTE SUPERVISOR'
   | 'RG/DIA'
   | 'RG'
+  | 'IMPORTE DE META'
   | 'VERIFICACION CAPTURA LINEA';
 
 export type SubModoModuloF = 'CAPTURA' | 'MATCH';
