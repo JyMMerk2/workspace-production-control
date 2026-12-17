@@ -755,3 +755,38 @@ export async function syncAppImprovementsForLead(force = false): Promise<number>
     return 0;
   }
 }
+
+/**
+ * Registra en los KPIs globales la carga masiva de nuevos ítems a PROGRESO (Inventario Nave 6).
+ */
+export async function logInventoryBulkUploadActivity(params: {
+  user?: string | null;
+  addedCount: number;
+  totalPieces: number;
+  initialStatus: 'UNCHECKED' | 'VALIDATED';
+  sampleCodes?: string[];
+  failedCount?: number;
+}): Promise<void> {
+  if (!params.addedCount || params.addedCount <= 0) return;
+
+  const sampleText =
+    Array.isArray(params.sampleCodes) && params.sampleCodes.length > 0
+      ? ` • Ej: ${params.sampleCodes.slice(0, 5).join(', ')}`
+      : '';
+  const statusLabel =
+    params.initialStatus === 'VALIDATED'
+      ? 'VALIDADO marcado (TRUE)'
+      : '3 casillas por marcar (FALSE)';
+  const failText =
+    params.failedCount && params.failedCount > 0
+      ? ` • Omitidos/Error: ${params.failedCount}`
+      : '';
+
+  await logProductionActivity({
+    user: params.user,
+    module: 'INVENTARIO',
+    action: 'CREACION',
+    pieces: Number(params.totalPieces) || 0,
+    details: `Carga CSV PROGRESO: +${params.addedCount} ítems nuevos (${statusLabel})${failText}${sampleText}`,
+  });
+}
