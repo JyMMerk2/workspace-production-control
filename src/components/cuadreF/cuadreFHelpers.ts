@@ -24,6 +24,7 @@ export interface WipModuleOrderF {
 }
 
 export function parseCsvRowsSimpleF(text: string): string[][] {
+  if (!text || typeof text !== 'string') return [];
   const rows: string[][] = [];
   let row: string[] = [];
   let current = '';
@@ -77,7 +78,7 @@ export function extractWipOrdersByLineF(
   const result: Partial<Record<LineaCuadreF, WipModuleOrderF[]>> = {};
 
   for (let r = 0; r < Math.min(12, grid.length); r++) {
-    const row = grid[r] || [];
+    const row = Array.isArray(grid[r]) ? grid[r] : [];
     for (let c = 0; c < row.length; c++) {
       const cell = (row[c] || '').trim();
       const mappedLine = mapWipBlockHeaderToLineF(cell);
@@ -108,7 +109,7 @@ export function extractWipOrdersByLineF(
 
       const list: WipModuleOrderF[] = [];
       for (let dataR = r + 2; dataR < grid.length; dataR++) {
-        const dRow = grid[dataR] || [];
+        const dRow = Array.isArray(grid[dataR]) ? grid[dataR] : [];
         const orderNo = (dRow[poCol - 1] || '').trim();
         const po = (dRow[poCol] || '').trim();
         const qty = (dRow[poCol + 1] || '').trim();
@@ -174,34 +175,54 @@ export function enrichDayBlocksWithMasterCatalogF(
   dayBlocks: Record<string, CuadreFLineBlock>,
   catalog: MasterCatalogPayload | null
 ): Record<string, CuadreFLineBlock> {
-  if (!catalog) return dayBlocks;
+  if (!dayBlocks || typeof dayBlocks !== 'object') return {};
+  if (!catalog || !catalog.contracts) return dayBlocks;
+
   const nextBlocks: Record<string, CuadreFLineBlock> = {};
 
   for (const lineKey of LINEAS_CUADRE_F) {
     const blk = dayBlocks[lineKey];
-    if (!blk) continue;
+    if (!blk || !Array.isArray(blk.rows)) continue;
 
     let sumCapReal = 0;
     let sumPide = 0;
     const nextRows = blk.rows.map((r) => {
-      const cleanOrd = (r.orden || '').trim().toUpperCase();
+      if (!r || typeof r !== 'object') {
+        return {
+          rowNumber: 0,
+          orden: '',
+          estilo: '',
+          color: '',
+          pide: 0,
+          capturadoEn: '',
+          capturado: 0,
+          reportado: 0,
+          rev: 0,
+          fbRev: 0,
+          falditas: 0,
+          comentario: '',
+          isEmpty: true,
+        };
+      }
+
+      const cleanOrd = String(r.orden || '').trim().toUpperCase();
       if (!cleanOrd) {
         sumPide += Number(r.pide) || 0;
         return r;
       }
       const contractInfo = catalog.contracts[cleanOrd];
-      const estilo = (contractInfo ? contractInfo[0] : '') || r.estilo;
-      const color = (contractInfo ? contractInfo[1] : '') || r.color;
+      const estilo = (contractInfo ? contractInfo[0] : '') || r.estilo || '';
+      const color = (contractInfo ? contractInfo[1] : '') || r.color || '';
       const pide =
         contractInfo && Number(contractInfo[2]) > 0
           ? Number(contractInfo[2])
           : Number(r.pide) || 0;
 
-      const poEval = evaluateMasterPoNsF(cleanOrd, lineKey, r.comentario, catalog);
+      const poEval = evaluateMasterPoNsF(cleanOrd, lineKey, r.comentario || '', catalog);
       const existsInMasterPoNs = Boolean(catalog.poNsF && catalog.poNsF[cleanOrd]);
 
       const capturadoEn = existsInMasterPoNs
-        ? poEval.capturadoEn || r.capturadoEn
+        ? poEval.capturadoEn || r.capturadoEn || ''
         : r.capturadoEn && r.capturadoEn !== '#N/A' && r.capturadoEn !== '#REF!'
         ? r.capturadoEn
         : '';
@@ -239,12 +260,14 @@ export function enrichWeekDataWithMasterCatalogF(
   rawWeek: Partial<Record<DiaSemana, Record<string, CuadreFLineBlock>>>,
   catalog: MasterCatalogPayload | null
 ): Partial<Record<DiaSemana, Record<string, CuadreFLineBlock>>> {
-  if (!catalog) return rawWeek;
+  if (!rawWeek || typeof rawWeek !== 'object') return {};
+  if (!catalog || !catalog.contracts) return rawWeek;
+
   const nextWeek: Partial<Record<DiaSemana, Record<string, CuadreFLineBlock>>> = {};
 
   for (const dayKey of DIAS_SEMANA) {
     const dayBlocks = rawWeek[dayKey];
-    if (!dayBlocks) continue;
+    if (!dayBlocks || typeof dayBlocks !== 'object') continue;
     nextWeek[dayKey] = enrichDayBlocksWithMasterCatalogF(dayBlocks, catalog);
   }
   return nextWeek;
