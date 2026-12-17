@@ -342,6 +342,9 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       prevDayBlocks?: Record<string, CuadreFLineBlock>
     ): Record<string, CuadreFLineBlock> => {
       const now = Date.now();
+      if (!recentEditsRef.current) {
+        recentEditsRef.current = new Map();
+      }
       // Limpiar ediciones expiradas de recentEditsRef
       recentEditsRef.current.forEach((entry, key) => {
         if (now - entry.ts > RECENT_EDIT_PROTECTION_MS) {
@@ -1537,6 +1540,9 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       }
 
       const editKey = `${targetDay}_${targetLine}_${row.rowNumber}_${field}`;
+      if (!recentEditsRef.current) {
+        recentEditsRef.current = new Map();
+      }
       recentEditsRef.current.set(editKey, { value: cleanVal, ts: Date.now() });
       lastLocalEditAtRef.current = Date.now();
       const catalog = masterCatalogRef.current;
@@ -2016,7 +2022,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         ]);
 
         setIsRestartModalOpen(false);
-        recentEditsRef.current.clear();
+        recentEditsRef.current?.clear();
         supervisorCacheRef.current = {};
         try {
           localStorage.removeItem(`${WEEK_DATA_CACHE_PREFIX_F}active`);
