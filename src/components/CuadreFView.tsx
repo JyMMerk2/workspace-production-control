@@ -98,6 +98,7 @@ import { renderAvatarContent, openCollaboratorProfile } from './Header';
 
 const WEEK_DATA_CACHE_PREFIX_F = 'boombah_cuadref_week_cache_v1_';
 const SUPERVISOR_CACHE_PREFIX_F = 'boombah_cuadref_sup_cache_v1_';
+const RECENT_EDIT_PROTECTION_MS = 30000;
 
 interface CuadreFViewProps {
   authenticatedUser?: string | null;
@@ -265,6 +266,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   const [summaryBg, setSummaryBg] = useState<string[][]>([]);
   const [loadingSummary, setLoadingSummary] = useState<boolean>(false);
   const [summarySearchTerm, setSummarySearchTerm] = useState<string>('');
+  const [savingSummaryCell, setSavingSummaryCell] = useState<boolean>(false);
 
   const [selectedRowNumbers, setSelectedRowNumbers] = useState<number[]>([]);
   const [insertCount, setInsertCount] = useState<number>(1);
@@ -274,10 +276,16 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   const [confirmClearAllArmed, setConfirmClearAllArmed] = useState<boolean>(false);
 
   const [draftCells, setDraftCells] = useState<Record<string, string>>({});
+  const draftCellsRef = useRef<Record<string, string>>({});
+  useEffect(() => {
+    draftCellsRef.current = draftCells;
+  }, [draftCells]);
+
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
   const mutationQueueRef = useRef<PendingCellMutationF[]>([]);
   const isProcessingQueueRef = useRef<boolean>(false);
   const inFlightMutationKeysRef = useRef<Set<string>>(new Set());
+  const recentEditsRef = useRef>(new Map());
   const inFlightRowOpsCountRef = useRef<number>(0);
   const lastLocalEditAtRef = useRef<number>(0);
 
@@ -325,6 +333,163 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       } catch {}
     }, 0);
   }, []);
+
+  // Fusiona los datos recién llegados del servidor respetando cualquier edición local reciente, en vuelo o en cola
+  const mergeServerDayWithLocalProtection = useCallback(
+    (
+      dayKey: DiaSemana,
+      serverDayBlocks: Record<string, CuadreFLineBlock>,
+      prevDayBlocks?: Record<string, CuadreFLineBlock>
+    ): Record<string, CuadreFLineBlock> => {
+      const now = Date.now();
+      // Limpiar ediciones expiradas de recentEditsRef
+      recentEditsRef.current.forEach((entry, key) => {
+        if (now - entry.ts > RECENT_EDIT_PROTECTION_MS) {
+          recentEditsRef.current.delete(key);
+        }
+      });
+
+      const mergedDay: Record<string, CuadreFLineBlock> = {};
+      const catalog = masterCatalogRef.current;
+
+      for (const lineKey of Object.keys(serverDayBlocks)) {
+        const serverBlock = serverDayBlocks[lineKey];
+        const prevBlock = prevDayBlocks?.[lineKey];
+        if (!serverBlock) continue;
+
+        let anyProtected = false;
+        const nextRows = serverBlock.rows.map((sRow) => {
+          const pRow = prevBlock?.rows.find((r) => r.rowNumber === sRow.rowNumber);
+          const fields: ('orden' | 'reportado' | 'rev' | 'fbRev' | 'falditas' | 'comentario')[] = [
+            'orden',
+            'reportado',
+            'rev',
+            'fbRev',
+            'falditas',
+            'comentario',
+          ];
+
+          let mergedRow: CuadreFLineRow = { ...sRow };
+          let rowProtected = false;
+
+          for (const field of fields) {
+            const mutKey = `${dayKey}_${lineKey}_${sRow.rowNumber}_${field}`;
+            const isQueued = mutationQueueRef.current.some(
+              (m) =>
+                m.day === dayKey &&
+                m.line === lineKey &&
+                m.rowNumber === sRow.rowNumber &&
+                m.field === field
+            );
+            const isInFlight = inFlightMutationKeysRef.current.has(mutKey);
+            const hasDraft = draftCellsRef.current[mutKey] !== undefined;
+            const recent = recentEditsRef.current.get(mutKey);
+            const isRecent = recent && now - recent.ts <= RECENT_EDIT_PROTECTION_MS;
+
+            if (isQueued || isInFlight || hasDraft || isRecent) {
+              rowProtected = true;
+              anyProtected = true;
+              if (hasDraft) {
+                const dVal = draftCellsRef.current[mutKey];
+                if (field === 'orden') mergedRow.orden = dVal.trim().toUpperCase();
+                else if (field === 'comentario') mergedRow.comentario = dVal;
+                else mergedRow[field] = parseFloat(dVal) || 0;
+              } else if (recent) {
+                if (field === 'orden') {
+                  mergedRow.orden = recent.value;
+                } else if (field === 'comentario') {
+                  mergedRow.comentario = recent.value;
+                } else {
+                  mergedRow[field] = parseFloat(recent.value) || 0;
+                }
+              } else if (pRow) {
+                if (field === 'orden') mergedRow.orden = pRow.orden;
+                else if (field === 'comentario') mergedRow.comentario = pRow.comentario;
+                else mergedRow[field] = pRow[field];
+              }
+            }
+          }
+
+          if (rowProtected && mergedRow.orden && catalog) {
+            const cleanOrd = mergedRow.orden.trim().toUpperCase();
+            const cHit = catalog.contracts[cleanOrd];
+            if (cHit) {
+              if (cHit[0]) mergedRow.estilo = cHit[0];
+              if (cHit[1]) mergedRow.color = cHit[1];
+              if (Number(cHit[2]) > 0) mergedRow.pide = Number(cHit[2]);
+            }
+            const existsInMasterPoNs = Boolean(catalog.poNsF && catalog.poNsF[cleanOrd]);
+            if (existsInMasterPoNs) {
+              const poHit = evaluateMasterPoNsF(
+                cleanOrd,
+                lineKey as LineaCuadreF,
+                mergedRow.comentario,
+                catalog
+              );
+              mergedRow.capturadoEn = poHit.capturadoEn || mergedRow.capturadoEn;
+              mergedRow.capturado = poHit.capturado;
+            }
+            mergedRow.isEmpty = false;
+          }
+
+          return mergedRow;
+        });
+
+        if (anyProtected) {
+          const sumReportado = roundCleanF(
+            nextRows.reduce((acc, r) => {
+              if (parsePriorWeekCaptureF(r.comentario).isPrior) return acc;
+              return acc + (Number(r.reportado) || 0);
+            }, 0)
+          );
+          const sumPide = roundCleanF(
+            nextRows.reduce((acc, r) => acc + (Number(r.pide) || 0), 0)
+          );
+          const sumCapturado = roundCleanF(
+            nextRows.reduce((acc, r) => {
+              const ord = (r.orden || '').trim().toUpperCase();
+              if (!ord) return acc;
+              const existsInMasterPoNs = Boolean(catalog && catalog.poNsF && catalog.poNsF[ord]);
+              if (existsInMasterPoNs) {
+                const poHit = evaluateMasterPoNsF(
+                  ord,
+                  lineKey as LineaCuadreF,
+                  r.comentario,
+                  catalog
+                );
+                return acc + poHit.capturadoRealPoNs;
+              }
+              return acc + (Number(r.capturado) || 0);
+            }, 0)
+          );
+          const sumRev = roundCleanF(
+            nextRows.reduce((acc, r) => acc + (Number(r.rev) || 0), 0)
+          );
+          const sumFbRev = roundCleanF(
+            nextRows.reduce((acc, r) => acc + (Number(r.fbRev) || 0), 0)
+          );
+          const sumFalditas = roundCleanF(
+            nextRows.reduce((acc, r) => acc + (Number(r.falditas) || 0), 0)
+          );
+          mergedDay[lineKey] = {
+            ...serverBlock,
+            rows: nextRows,
+            sumReportado,
+            sumPide,
+            sumCapturado,
+            sumRev,
+            sumFbRev,
+            sumFalditas,
+          };
+        } else {
+          mergedDay[lineKey] = serverBlock;
+        }
+      }
+
+      return mergedDay;
+    },
+    []
+  );
 
   // Presencia alineada al reloj global de 15s (solo una pestaña consulta Supabase en cada corte)
   useEffect(() => {
@@ -785,7 +950,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         const res = await callCuadreFGAS({ action: 'GET_DAY_DATA', fileId, day: dayKey });
         if (res && res.success && res.lines) {
           if (
-            Date.now() - lastLocalEditAtRef.current < 5000 ||
             inFlightRowOpsCountRef.current > 0 ||
             inFlightMutationKeysRef.current.size > 0 ||
             mutationQueueRef.current.some((m) => m.day === dayKey)
@@ -797,7 +961,12 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             masterCatalogRef.current
           );
           setWeekData((prev) => {
-            const next = { ...prev, [dayKey]: enrichedDay };
+            const safeDay = mergeServerDayWithLocalProtection(
+              dayKey,
+              enrichedDay,
+              prev[dayKey]
+            );
+            const next = { ...prev, [dayKey]: safeDay };
             persistWeekCache(fileId, next);
             return next;
           });
@@ -811,7 +980,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         if (!silent) setLoadingDay(false);
       }
     },
-    [persistWeekCache]
+    [persistWeekCache, mergeServerDayWithLocalProtection]
   );
 
   const loadWeekData = useCallback(
@@ -823,7 +992,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         if (res && res.success && res.weekLines) {
           if (
             silent &&
-            (Date.now() - lastLocalEditAtRef.current < 5000 ||
+            (Date.now() - lastLocalEditAtRef.current < 10000 ||
               inFlightRowOpsCountRef.current > 0 ||
               inFlightMutationKeysRef.current.size > 0 ||
               mutationQueueRef.current.length > 0)
@@ -834,10 +1003,24 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             res.weekLines,
             masterCatalogRef.current
           );
-          setWeekData(enriched);
-          persistWeekCache(fileId, enriched);
+          setWeekData((prev) => {
+            const next: Partial<Record<DiaSemana, Record<string, CuadreFLineBlock>>> = {
+              ...prev,
+            };
+            for (const dayKey of Object.keys(enriched) as DiaSemana[]) {
+              const sDay = enriched[dayKey];
+              if (sDay) {
+                next[dayKey] = mergeServerDayWithLocalProtection(
+                  dayKey,
+                  sDay,
+                  prev[dayKey]
+                );
+              }
+            }
+            persistWeekCache(fileId, next);
+            return next;
+          });
           if (!silent) {
-            setDraftCells({});
             setSelectedRowNumbers([]);
           }
           setLastSync(new Date().toLocaleTimeString());
@@ -850,7 +1033,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         if (!silent) setLoadingDay(false);
       }
     },
-    [persistWeekCache]
+    [persistWeekCache, mergeServerDayWithLocalProtection]
   );
 
   const loadSupervisorSheet = useCallback(
@@ -990,24 +1173,78 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     };
   }, [handleSyncAndRefreshSupervisor, selectedLine]);
 
-  const loadSummaryTab = useCallback(async (sheetName: string, fileId: string) => {
-    setLoadingSummary(true);
-    setSummarySearchTerm('');
-    try {
-      const res = await callCuadreFGAS({ action: 'GET_TAB_DATA', sheetName, fileId });
-      if (res && res.success) {
-        setSummaryRows(res.rows || []);
-        setSummaryBg(res.backgrounds || []);
-        setLastSync(new Date().toLocaleTimeString());
-      } else if (res?.error) {
-        setNotification({ type: 'error', text: res.error });
+  const loadSummaryTab = useCallback(
+    async (sheetName: string, fileId: string, silent = false) => {
+      if (!silent) {
+        setLoadingSummary(true);
+        setSummarySearchTerm('');
       }
-    } catch (err: any) {
-      setNotification({ type: 'error', text: err.message });
-    } finally {
-      setLoadingSummary(false);
-    }
-  }, []);
+      try {
+        const res = await callCuadreFGAS({ action: 'GET_TAB_DATA', sheetName, fileId });
+        if (res && res.success) {
+          setSummaryRows(res.rows || []);
+          setSummaryBg(res.backgrounds || []);
+          setLastSync(new Date().toLocaleTimeString());
+        } else if (!silent && res?.error) {
+          setNotification({ type: 'error', text: res.error });
+        }
+      } catch (err: any) {
+        if (!silent) setNotification({ type: 'error', text: err.message });
+      } finally {
+        if (!silent) setLoadingSummary(false);
+      }
+    },
+    []
+  );
+
+  const commitSummaryCellChange = useCallback(
+    async (rIdx: number, cIdx: number, rawInputValue: string) => {
+      if (isReadOnlyBackup || activeView !== 'IMPORTE DE META') return;
+
+      const currentVal = String(summaryRows[rIdx]?.[cIdx] ?? '').trim();
+      const cleanVal = rawInputValue.trim();
+      if (cleanVal === currentVal) return;
+
+      setSummaryRows((prev) =>
+        prev.map((row, idx) =>
+          idx === rIdx ? row.map((cell, col) => (col === cIdx ? cleanVal : cell)) : row
+        )
+      );
+
+      setSavingSummaryCell(true);
+      try {
+        const res = await callCuadreFGAS({
+          action: 'UPDATE_TAB_CELL',
+          fileId: selectedFileId,
+          sheetName: activeView,
+          rowNumber: String(rIdx + 1),
+          colNumber: String(cIdx + 1),
+          value: cleanVal,
+        });
+
+        if (res && res.success && Array.isArray(res.rows)) {
+          setSummaryRows(res.rows);
+          if (Array.isArray(res.backgrounds)) setSummaryBg(res.backgrounds);
+          setLastSync(new Date().toLocaleTimeString());
+          supervisorCacheRef.current = {};
+          logProductionActivity({
+            user: authenticatedUser,
+            module: 'CUADRE_F',
+            action: 'EDICION_META',
+            details: `Importe de Meta fila #${rIdx + 1}: ${cleanVal}`,
+          });
+        } else if (res?.error) {
+          setNotification({ type: 'error', text: res.error });
+          await loadSummaryTab(activeView, selectedFileId, true);
+        }
+      } catch (err: any) {
+        setNotification({ type: 'error', text: 'Error al guardar meta: ' + err.message });
+      } finally {
+        setSavingSummaryCell(false);
+      }
+    },
+    [isReadOnlyBackup, activeView, summaryRows, selectedFileId, loadSummaryTab, authenticatedUser]
+  );
 
   useEffect(() => {
     try {
@@ -1050,7 +1287,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       loadWeekData(selectedFileId, false);
       loadAllSupervisorSheetsForCuadre(selectedFileId, false);
     } else {
-      loadSummaryTab(activeView, selectedFileId);
+      loadSummaryTab(activeView, selectedFileId, false);
     }
   }, [
     activeView,
@@ -1077,8 +1314,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   useEffect(() => {
     return subscribeAlignedSyncTick(30000, (slotTs) => {
       if (document.hidden || isModoDigitacionOpen) return;
-      if (Date.now() - lastLocalEditAtRef.current < 5000) return;
-      if (pendingSyncCount > 0 || isRowActionLoading || inFlightRowOpsCountRef.current > 0) return;
+      if (Date.now() - lastLocalEditAtRef.current < 10000) return;
+      if (pendingSyncCount > 0 || isRowActionLoading || inFlightRowOpsCountRef.current > 0 || savingSummaryCell) return;
       if (Object.keys(draftCells).length > 0) return;
 
       const lockChannel = `CUADRE_F_WEEK_${selectedFileId || 'active'}`;
@@ -1102,6 +1339,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     selectedLine,
     pendingSyncCount,
     isRowActionLoading,
+    savingSummaryCell,
     draftCells,
     loadWeekData,
     loadSupervisorSheet,
@@ -1161,12 +1399,29 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
             const nextRows = currentBlock.rows.map((r) => {
               if (r.rowNumber !== task.rowNumber) return r;
               const merged = { ...r, ...res.row, isEmpty: false };
-              if (task.field === 'orden') merged.orden = task.value;
-              else if (task.field === 'comentario') merged.comentario = task.value;
-              else if (task.field === 'reportado') merged.reportado = parseFloat(task.value) || 0;
-              else if (task.field === 'rev') merged.rev = parseFloat(task.value) || 0;
-              else if (task.field === 'fbRev') merged.fbRev = parseFloat(task.value) || 0;
-              else if (task.field === 'falditas') merged.falditas = parseFloat(task.value) || 0;
+
+              // Blindaje: nunca permitir que una respuesta atrasada borre un PO o campo recién escrito
+              if (task.field === 'orden') {
+                merged.orden =
+                  task.value !== '' && !String(res.row.orden || '').trim()
+                    ? task.value
+                    : task.value;
+              } else if (task.field === 'comentario') {
+                merged.comentario = task.value;
+              } else if (task.field === 'reportado') {
+                merged.reportado = parseFloat(task.value) || 0;
+              } else if (task.field === 'rev') {
+                merged.rev = parseFloat(task.value) || 0;
+              } else if (task.field === 'fbRev') {
+                merged.fbRev = parseFloat(task.value) || 0;
+              } else if (task.field === 'falditas') {
+                merged.falditas = parseFloat(task.value) || 0;
+              }
+
+              // Blindaje extra: si el servidor devolvió orden vacío en otro campo, preservar el PO local
+              if (!merged.orden && r.orden) {
+                merged.orden = r.orden;
+              }
 
               const cleanOrd = (merged.orden || '').trim().toUpperCase();
               if (cleanOrd && catalog) {
@@ -1281,6 +1536,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         if (numNew === prevVal && !(cleanVal === '' && prevVal !== 0)) return;
       }
 
+      const editKey = `${targetDay}_${targetLine}_${row.rowNumber}_${field}`;
+      recentEditsRef.current.set(editKey, { value: cleanVal, ts: Date.now() });
       lastLocalEditAtRef.current = Date.now();
       const catalog = masterCatalogRef.current;
 
@@ -1759,6 +2016,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
         ]);
 
         setIsRestartModalOpen(false);
+        recentEditsRef.current.clear();
         supervisorCacheRef.current = {};
         try {
           localStorage.removeItem(`${WEEK_DATA_CACHE_PREFIX_F}active`);
@@ -2138,7 +2396,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                   <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold text-amber-300 bg-amber-500/15 px-2 py-0.5 rounded-full border border-amber-500/35">
                     <Lock className="w-3 h-3" /> Backup Solo Lectura
                   </span>
-                ) : pendingSyncCount > 0 || isRowActionLoading ? (
+                ) : pendingSyncCount > 0 || isRowActionLoading || savingSummaryCell ? (
                   <span className="inline-flex items-center gap-1.5 text-[10px] font-mono font-bold text-amber-300 bg-amber-500/15 px-2.5 py-0.5 rounded-full border border-amber-500/35">
                     <RefreshCw className="w-3 h-3 animate-spin" />
                     Guardando{pendingSyncCount > 0 ? ` (${pendingSyncCount})` : ''}...
@@ -2285,7 +2543,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                   loadWeekData(selectedFileId, false);
                   loadAllSupervisorSheetsForCuadre(selectedFileId, true);
                 } else {
-                  loadSummaryTab(activeView, selectedFileId);
+                  loadSummaryTab(activeView, selectedFileId, false);
                 }
               }}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 font-bold text-xs border border-white/10 transition-all cursor-pointer"
@@ -2515,10 +2773,12 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
           loadingSummary={loadingSummary}
           summarySearchTerm={summarySearchTerm}
           setSummarySearchTerm={setSummarySearchTerm}
+          isReadOnlyBackup={isReadOnlyBackup}
           activeFileName={activeFileName}
           authenticatedUser={authenticatedUser}
           onBlockedPopup={handleBlockedPopup}
-          onRefresh={() => loadSummaryTab(activeView, selectedFileId)}
+          onRefresh={() => loadSummaryTab(activeView, selectedFileId, false)}
+          commitSummaryCellChange={commitSummaryCellChange}
         />
       )}
 
