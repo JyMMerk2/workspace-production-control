@@ -222,7 +222,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       const raw = localStorage.getItem(`${WEEK_DATA_CACHE_PREFIX_F}active`);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') {
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           return enrichWeekDataWithMasterCatalogF(parsed, masterCatalogRef.current);
         }
       }
@@ -242,7 +242,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       const raw = localStorage.getItem(`${SUPERVISOR_CACHE_PREFIX_F}active`);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') return parsed;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
       }
     } catch {}
     return {};
@@ -355,11 +355,11 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       for (const lineKey of Object.keys(serverDayBlocks)) {
         const serverBlock = serverDayBlocks[lineKey];
         const prevBlock = prevDayBlocks?.[lineKey];
-        if (!serverBlock) continue;
+        if (!serverBlock || !Array.isArray(serverBlock.rows)) continue;
 
         let anyProtected = false;
         const nextRows = serverBlock.rows.map((sRow) => {
-          const pRow = prevBlock?.rows.find((r) => r.rowNumber === sRow.rowNumber);
+          const pRow = prevBlock?.rows?.find((r) => r.rowNumber === sRow.rowNumber);
           const fields: ('orden' | 'reportado' | 'rev' | 'fbRev' | 'falditas' | 'comentario')[] = [
             'orden',
             'reportado',
@@ -1251,7 +1251,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       const rawWeek = localStorage.getItem(`${WEEK_DATA_CACHE_PREFIX_F}${selectedFileId || 'active'}`);
       if (rawWeek) {
         const parsed = JSON.parse(rawWeek);
-        if (parsed && typeof parsed === 'object') {
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           setWeekData(enrichWeekDataWithMasterCatalogF(parsed, masterCatalogRef.current));
         }
       } else if (selectedFileId !== '') {
@@ -1261,7 +1261,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       const rawSup = localStorage.getItem(`${SUPERVISOR_CACHE_PREFIX_F}${selectedFileId || 'active'}`);
       if (rawSup) {
         const parsedSup = JSON.parse(rawSup);
-        if (parsedSup && typeof parsedSup === 'object') {
+        if (parsedSup && typeof parsedSup === 'object' && !Array.isArray(parsedSup)) {
           supervisorCacheRef.current = { ...supervisorCacheRef.current, ...parsedSup };
         }
       }
