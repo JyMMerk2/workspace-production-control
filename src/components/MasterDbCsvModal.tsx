@@ -6,6 +6,9 @@ import {
   RefreshCw,
   X,
   AlertTriangle,
+  Printer,
+  CheckCircle2,
+  RotateCcw,
 } from 'lucide-react';
 import { CUADRE_F_APPS_SCRIPT_URL } from './cuadreF/cuadreFTypes';
 import { CUADRE_M_APPS_SCRIPT_URL } from './cuadreM/cuadreMTypes';
@@ -14,6 +17,25 @@ export interface MasterSheetMeta {
   name: string;
   gid: number;
   rowCount: number;
+}
+
+interface ProgresoReportItem {
+  csvRow?: number;
+  codigo: string;
+  item: string;
+  qty: string | number;
+  bins?: string;
+  sheetRow?: number;
+  reason?: string;
+  rawLine?: string;
+}
+
+interface ProgresoUploadReport {
+  sheetName: string;
+  initialStatus: 'UNCHECKED' | 'VALIDATED';
+  addedItems: ProgresoReportItem[];
+  failedItems: ProgresoReportItem[];
+  timestamp: string;
 }
 
 const INVENTORY_PROGRESO_SHEET = 'PROGRESO (Inventario Nave 6)';
@@ -180,6 +202,108 @@ function splitRecordsIntoSafeBatches(records: string[]): string[] {
   return batches;
 }
 
+function printProgresoReport(report: ProgresoUploadReport) {
+  const win = window.open('', '_blank', 'width=960,height=720');
+  if (!win) return;
+
+  const esc = (s: any) =>
+    String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+
+  const addedRowsHtml = report.addedItems
+    .map(
+      (it, idx) => `
+      <tr>
+        <td>${idx + 1}</td>
+        <td>${esc(it.sheetRow ?? '-')}</td>
+        <td><b>${esc(it.codigo)}</b></td>
+        <td>${esc(it.item)}</td>
+        <td style="text-align:right">${esc(it.qty)}</td>
+        <td>${esc(it.bins || '-')}</td>
+      </tr>`
+    )
+    .join('');
+
+  const failedRowsHtml = report.failedItems
+    .map(
+      (it, idx) => `
+      <tr>
+        <td>${idx + 1}</td>
+        <td>${esc(it.csvRow ?? '-')}</td>
+        <td><b>${esc(it.codigo || '(vacío)')}</b></td>
+        <td>${esc(it.item || '(vacío)')}</td>
+        <td style="text-align:right">${esc(it.qty ?? '')}</td>
+        <td style="color:#b91c1c;font-weight:bold">${esc(it.reason || 'Error desconocido')}</td>
+      </tr>`
+    )
+    .join('');
+
+  win.document.write(`
+    <!doctype html>
+    <html lang="es">
+    <head>
+      <meta charset="utf-8" />
+      <title>Reporte de Carga - Inventario PROGRESO</title>
+      <style>
+        body { font-family: Arial, sans-serif; color: #111; margin: 24px; font-size: 12px; }
+        h1 { font-size: 18px; margin: 0 0 4px; }
+        .meta { color: #555; margin-bottom: 16px; }
+        .summary { display: flex; gap: 16px; margin-bottom: 20px; }
+        .card { border: 1px solid #ccc; border-radius: 6px; padding: 10px 16px; min-width: 140px; }
+        .card.ok { border-color: #10b981; background: #ecfdf5; }
+        .card.err { border-color: #ef4444; background: #fef2f2; }
+        .num { font-size: 20px; font-weight: bold; }
+        h2 { font-size: 14px; margin: 18px 0 8px; border-bottom: 1px solid #ddd; padding-bottom: 4px; }
+        table { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
+        th, td { border: 1px solid #ddd; padding: 6px 8px; text-align: left; }
+        th { background: #f3f4f6; font-size: 11px; text-transform: uppercase; }
+        @media print { .no-print { display: none; } }
+      </style>
+    </head>
+    <body>
+      <div class="no-print" style="text-align:right;margin-bottom:10px;">
+        <button onclick="window.print()" style="padding:8px 16px;font-weight:bold;cursor:pointer;">Imprimir / Guardar PDF</button>
+      </div>
+      <h1>Reporte de Carga a Inventario (PROGRESO)</h1>
+      <div class="meta">
+        Fecha: ${esc(report.timestamp)} • Estado inicial: ${
+    report.initialStatus === 'VALIDATED'
+      ? 'Con VALIDADO marcado (TRUE)'
+      : '3 casillas por marcar (FALSE)'
+  }
+      </div>
+      <div class="summary">
+        <div class="card ok"><div>Cargados OK</div><div class="num">${report.addedItems.length}</div></div>
+        <div class="card err"><div>Con Error / Omitidos</div><div class="num">${report.failedItems.length}</div></div>
+      </div>
+
+      ${
+        report.failedItems.length > 0
+          ? `<h2>Ítems con Error / Omitidos (${report.failedItems.length})</h2>
+             <table>
+               <thead><tr><th>#</th><th>Fila CSV</th><th>INTERNAL</th><th>ITEM</th><th>QTY</th><th>Motivo</th></tr></thead>
+               <tbody>${failedRowsHtml}</tbody>
+             </table>`
+          : ''
+      }
+
+      ${
+        report.addedItems.length > 0
+          ? `<h2>Ítems Cargados Correctamente (${report.addedItems.length})</h2>
+             <table>
+               <thead><tr><th>#</th><th>Fila Sheet</th><th>INTERNAL</th><th>ITEM</th><th>QTY</th><th>BINS</th></tr></thead>
+               <tbody>${addedRowsHtml}</tbody>
+             </table>`
+          : ''
+      }
+    </body>
+    </html>
+  `);
+  win.document.close();
+}
+
 interface MasterDbCsvDropdownProps {
   appsScriptUrl: string;
   defaultPrioritySheet?: string;
@@ -323,6 +447,8 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   const [confirmSmallContractsOverride, setConfirmSmallContractsOverride] = useState<boolean>(false);
   const [uploading, setUploading] = useState<boolean>(false);
   const [progressText, setProgressText] = useState<string>('');
+  const [uploadReport, setUploadReport] = useState<ProgresoUploadReport | null>(null);
+  const [reportTab, setReportTab] = useState<'FAILED' | 'ADDED'>('FAILED');
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -337,6 +463,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     setPreviewLines([]);
     setConfirmSmallContractsOverride(false);
     setProgressText('');
+    setUploadReport(null);
 
     (async () => {
       try {
@@ -402,7 +529,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     clearExisting: boolean,
     label: string,
     rowsDoneSoFar: number
-  ): Promise<number> => {
+  ): Promise<any> => {
     const isProgreso = isInventoryProgresoSheet(targetSheet);
 
     for (let retry = 1; retry <= 3; retry++) {
@@ -438,7 +565,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
       const polled = await pollBatchStatus(uploadId);
       if (polled && polled.success) {
-        return Number(polled.rowsUploaded) || 0;
+        return polled;
       }
       if (polled && polled.error && polled.error.indexOf('20000000') !== -1) {
         throw new Error(polled.error);
@@ -450,19 +577,21 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
       }
       await new Promise((r) => setTimeout(r, 900));
     }
-    return 0;
+    return { rowsUploaded: 0 };
   };
 
-  const handleConfirmUpload = async () => {
-    if (!targetSheet || parsedRecords.length === 0 || uploading) return;
+  const runUpload = async (recordsToUpload: string[]) => {
+    if (!targetSheet || recordsToUpload.length === 0 || uploading) return;
     setUploading(true);
     setProgressText('Preparando lotes seguros...');
 
     try {
       const isProgreso = isInventoryProgresoSheet(targetSheet);
       const effectiveMode: 'REPLACE' | 'APPEND' = isProgreso ? 'APPEND' : uploadMode;
-      const rowBatches = splitRecordsIntoSafeBatches(parsedRecords);
+      const rowBatches = splitRecordsIntoSafeBatches(recordsToUpload);
       let totalRowsWritten = 0;
+      const allAddedItems: ProgresoReportItem[] = [];
+      const allFailedItems: ProgresoReportItem[] = [];
 
       for (let bIdx = 0; bIdx < rowBatches.length; bIdx++) {
         const batchMode = bIdx === 0 ? effectiveMode : 'APPEND';
@@ -471,7 +600,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
           rowBatches.length > 1 ? `Lote ${bIdx + 1}/${rowBatches.length}` : 'Lote 1/1';
         setProgressText(`${batchLabel} • Comprimiendo...`);
         const { encoded, isGzip } = await compressCsvForUpload(rowBatches[bIdx]);
-        const written = await sendPayloadAndAwaitCommit(
+        const result = await sendPayloadAndAwaitCommit(
           'UPLOAD_CSV_BATCH',
           encoded,
           isGzip,
@@ -480,7 +609,15 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
           batchLabel,
           totalRowsWritten
         );
-        totalRowsWritten += written;
+        totalRowsWritten += Number(result?.rowsUploaded) || 0;
+        if (isProgreso) {
+          if (Array.isArray(result?.addedItems)) {
+            allAddedItems.push(...result.addedItems);
+          }
+          if (Array.isArray(result?.failedItems)) {
+            allFailedItems.push(...result.failedItems);
+          }
+        }
       }
 
       const uploadedSheet = targetSheet;
@@ -494,23 +631,52 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
       setPreviewLines([]);
       setConfirmSmallContractsOverride(false);
       setProgressText('');
-      onClose();
-      onUploadSuccess(
-        uploadedSheet,
-        isProgreso
-          ? `Se agregaron ${totalRowsWritten.toLocaleString()} filas nuevas a 'PROGRESO' (${
-              inventoryInitialStatus === 'VALIDATED'
-                ? 'con VALIDADO marcado'
-                : 'con las 3 casillas por marcar'
-            }).`
-          : `Pestaña '${uploadedSheet}' actualizada correctamente con ${totalRowsWritten.toLocaleString()} filas en DB Maestra.`
-      );
+
+      if (isProgreso) {
+        const report: ProgresoUploadReport = {
+          sheetName: 'PROGRESO',
+          initialStatus: inventoryInitialStatus,
+          addedItems: allAddedItems,
+          failedItems: allFailedItems,
+          timestamp: new Date().toLocaleString(),
+        };
+        setUploadReport(report);
+        setReportTab(allFailedItems.length > 0 ? 'FAILED' : 'ADDED');
+        onUploadSuccess(
+          uploadedSheet,
+          `Carga a 'PROGRESO' finalizada: ${totalRowsWritten.toLocaleString()} agregados${
+            allFailedItems.length > 0 ? `, ${allFailedItems.length} con error/omitidos` : ''
+          }.`
+        );
+      } else {
+        onClose();
+        onUploadSuccess(
+          uploadedSheet,
+          `Pestaña '${uploadedSheet}' actualizada correctamente con ${totalRowsWritten.toLocaleString()} filas en DB Maestra.`
+        );
+      }
     } catch (err: any) {
       onUploadError('Error al subir CSV: ' + (err.message || String(err)));
     } finally {
       setUploading(false);
       setProgressText('');
     }
+  };
+
+  const handleConfirmUpload = () => runUpload(parsedRecords);
+
+  const handleRetryFailed = () => {
+    if (!uploadReport || uploadReport.failedItems.length === 0) return;
+    const retryLines = uploadReport.failedItems.map((it) =>
+      it.rawLine
+        ? it.rawLine
+        : [it.codigo, it.item, it.qty, it.bins || ''].join(',')
+    );
+    setUploadReport(null);
+    setParsedRecords(retryLines);
+    setPreviewLines(retryLines.slice(0, 6));
+    setFileName(`reintento_${retryLines.length}_filas.csv`);
+    runUpload(retryLines);
   };
 
   if (!isOpen) return null;
@@ -529,6 +695,147 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     uploadMode === 'REPLACE' &&
     parsedRecords.length > 0 &&
     (parsedRecords.length < 1000 || looksLikePoNsFile);
+
+  // Vista de reporte post-carga para PROGRESO
+  if (uploadReport) {
+    const activeRows =
+      reportTab === 'FAILED' ? uploadReport.failedItems : uploadReport.addedItems;
+    return (
+      <div className="fixed inset-0 z-[10050] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+        <div className="bg-[#12161f] border border-emerald-400/50 rounded-2xl w-full max-w-2xl p-6 space-y-4 shadow-2xl">
+          <div className="flex items-center justify-between border-b border-white/10 pb-3">
+            <span className="text-xs font-black uppercase text-emerald-300 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4" /> Reporte de Carga — PROGRESO (Inventario Nave 6)
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setUploadReport(null);
+                onClose();
+              }}
+              className="text-gray-400 hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 text-xs">
+            <button
+              type="button"
+              onClick={() => setReportTab('ADDED')}
+              className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                reportTab === 'ADDED'
+                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                  : 'bg-[#0d1017] border-white/10 text-gray-400'
+              }`}
+            >
+              <div className="text-[10px] font-black uppercase">Cargados correctamente</div>
+              <div className="text-2xl font-black text-white">
+                {uploadReport.addedItems.length.toLocaleString()}
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setReportTab('FAILED')}
+              className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                reportTab === 'FAILED'
+                  ? 'bg-rose-500/20 border-rose-400 text-rose-300'
+                  : 'bg-[#0d1017] border-white/10 text-gray-400'
+              }`}
+            >
+              <div className="text-[10px] font-black uppercase">Con error / Omitidos</div>
+              <div className="text-2xl font-black text-white">
+                {uploadReport.failedItems.length.toLocaleString()}
+              </div>
+            </button>
+          </div>
+
+          <div className="bg-[#0d1017] border border-white/10 rounded-xl overflow-hidden max-h-64 overflow-y-auto custom-scrollbar">
+            {activeRows.length === 0 ? (
+              <div className="p-6 text-center text-xs text-gray-400">
+                {reportTab === 'FAILED'
+                  ? 'No hubo errores ni ítems omitidos.'
+                  : 'No se registraron ítems nuevos en el detalle.'}
+              </div>
+            ) : (
+              <table className="w-full text-[11px] text-left">
+                <thead className="bg-white/5 text-gray-300 sticky top-0">
+                  <tr>
+                    <th className="px-2.5 py-2">{reportTab === 'FAILED' ? 'Fila CSV' : 'Fila'}</th>
+                    <th className="px-2.5 py-2">INTERNAL</th>
+                    <th className="px-2.5 py-2">ITEM</th>
+                    <th className="px-2.5 py-2 text-right">QTY</th>
+                    <th className="px-2.5 py-2">
+                      {reportTab === 'FAILED' ? 'Motivo' : 'BINS'}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {activeRows.map((it, idx) => (
+                    <tr key={idx} className="hover:bg-white/5">
+                      <td className="px-2.5 py-1.5 font-mono text-gray-400">
+                        {reportTab === 'FAILED' ? it.csvRow ?? '-' : it.sheetRow ?? '-'}
+                      </td>
+                      <td className="px-2.5 py-1.5 font-mono font-bold text-white">
+                        {it.codigo || '(vacío)'}
+                      </td>
+                      <td className="px-2.5 py-1.5 text-gray-200 truncate max-w-[180px]">
+                        {it.item || '(vacío)'}
+                      </td>
+                      <td className="px-2.5 py-1.5 font-mono text-right text-gray-200">
+                        {it.qty ?? ''}
+                      </td>
+                      <td
+                        className={`px-2.5 py-1.5 ${
+                          reportTab === 'FAILED' ? 'text-rose-300 font-bold' : 'text-gray-300'
+                        }`}
+                      >
+                        {reportTab === 'FAILED' ? it.reason || 'Error' : it.bins || '-'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
+            <button
+              type="button"
+              onClick={() => printProgresoReport(uploadReport)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-emerald-400/50 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-black cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Imprimir Reporte</span>
+            </button>
+
+            <div className="flex items-center gap-2">
+              {uploadReport.failedItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleRetryFailed}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-black cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reintentar fallidos ({uploadReport.failedItems.length})</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setUploadReport(null);
+                  onClose();
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black cursor-pointer"
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-[10050] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
@@ -577,35 +884,70 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
           </div>
 
           {isProgreso ? (
-            <div className="space-y-2">
-              <label className="block text-[11px] font-bold text-gray-400">
-                2. Estado inicial al subir (solo agrega filas al final y copia formatos/fórmulas)
-              </label>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setInventoryInitialStatus('UNCHECKED')}
-                  className={`px-3 py-2 rounded-xl border text-xs font-black transition-all cursor-pointer ${
-                    inventoryInitialStatus === 'UNCHECKED'
-                      ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
-                      : 'bg-[#0d1017] border-white/10 text-gray-400'
-                  }`}
-                >
-                  3 casillas por marcar (FALSE)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setInventoryInitialStatus('VALIDATED')}
-                  className={`px-3 py-2 rounded-xl border text-xs font-black transition-all cursor-pointer ${
-                    inventoryInitialStatus === 'VALIDATED'
-                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
-                      : 'bg-[#0d1017] border-white/10 text-gray-400'
-                  }`}
-                >
-                  Con VALIDADO marcado (TRUE)
-                </button>
+            <>
+              <div className="space-y-2">
+                <label className="block text-[11px] font-bold text-gray-400">
+                  2. Estado inicial al subir (solo agrega filas al final y copia formatos/fórmulas)
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setInventoryInitialStatus('UNCHECKED')}
+                    className={`px-3 py-2 rounded-xl border text-xs font-black transition-all cursor-pointer ${
+                      inventoryInitialStatus === 'UNCHECKED'
+                        ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
+                        : 'bg-[#0d1017] border-white/10 text-gray-400'
+                    }`}
+                  >
+                    3 casillas por marcar (FALSE)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInventoryInitialStatus('VALIDATED')}
+                    className={`px-3 py-2 rounded-xl border text-xs font-black transition-all cursor-pointer ${
+                      inventoryInitialStatus === 'VALIDATED'
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                        : 'bg-[#0d1017] border-white/10 text-gray-400'
+                    }`}
+                  >
+                    Con VALIDADO marcado (TRUE)
+                  </button>
+                </div>
               </div>
-            </div>
+
+              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-400/35 text-[11px] space-y-1.5">
+                <div className="font-black uppercase text-emerald-300 tracking-wide">
+                  Orden y requisitos obligatorios del CSV
+                </div>
+                <div className="grid grid-cols-4 gap-1.5 text-center font-mono text-[10px]">
+                  <div className="p-1.5 rounded-lg bg-[#0d1017] border border-emerald-400/50">
+                    <div className="font-black text-emerald-300">Col A *</div>
+                    <div className="text-white font-bold">INTERNAL</div>
+                    <div className="text-gray-400">Código</div>
+                  </div>
+                  <div className="p-1.5 rounded-lg bg-[#0d1017] border border-emerald-400/50">
+                    <div className="font-black text-emerald-300">Col B *</div>
+                    <div className="text-white font-bold">ITEM</div>
+                    <div className="text-gray-400">Descripción</div>
+                  </div>
+                  <div className="p-1.5 rounded-lg bg-[#0d1017] border border-emerald-400/50">
+                    <div className="font-black text-emerald-300">Col C *</div>
+                    <div className="text-white font-bold">QTY</div>
+                    <div className="text-gray-400">Cantidad</div>
+                  </div>
+                  <div className="p-1.5 rounded-lg bg-[#0d1017] border border-white/15">
+                    <div className="font-black text-gray-300">Col D</div>
+                    <div className="text-white font-bold">BINS</div>
+                    <div className="text-gray-400">Ubicación (opc.)</div>
+                  </div>
+                </div>
+                <div className="text-[10px] text-emerald-100/80 leading-snug">
+                  • <strong>* Obligatorios:</strong> A, B y C no pueden venir vacíos (QTY debe ser número).<br />
+                  • Las filas vacías se ignoran y los códigos duplicados se reportan sin subir.<br />
+                  • Puede incluir o no la fila de encabezados en la fila 1.
+                </div>
+              </div>
+            </>
           ) : (
             <div>
               <label className="block text-[11px] font-bold text-gray-400 mb-1">
