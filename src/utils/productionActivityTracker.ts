@@ -757,7 +757,8 @@ export async function syncAppImprovementsForLead(force = false): Promise<number>
 }
 
 /**
- * Registra en los KPIs globales la carga masiva de nuevos ítems a PROGRESO (Inventario Nave 6).
+ * Registra en los KPIs globales (Producción + Inventario Nave 6)
+ * la carga masiva de nuevos ítems a PROGRESO.
  */
 export async function logInventoryBulkUploadActivity(params: {
   user?: string | null;
@@ -768,6 +769,18 @@ export async function logInventoryBulkUploadActivity(params: {
   failedCount?: number;
 }): Promise<void> {
   if (!params.addedCount || params.addedCount <= 0) return;
+
+  const effectiveRawUser = resolveAuthenticatedUserFallback(params.user);
+  const user = normalizeProdUser(effectiveRawUser || 'JMERCADO');
+  const now = new Date();
+  const ts = Date.now();
+  const dateStr = now.toLocaleString('es-DO', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 
   const sampleText =
     Array.isArray(params.sampleCodes) && params.sampleCodes.length > 0
@@ -781,12 +794,83 @@ export async function logInventoryBulkUploadActivity(params: {
     params.failedCount && params.failedCount > 0
       ? ` • Omitidos/Error: ${params.failedCount}`
       : '';
+  const detailsText = `Carga CSV PROGRESO: +${params.addedCount} ítems nuevos (${statusLabel})${failText}${sampleText}`;
 
+  // 1) Registrar en KPIs de Producción
   await logProductionActivity({
-    user: params.user,
+    user,
     module: 'INVENTARIO',
     action: 'CREACION',
     pieces: Number(params.totalPieces) || 0,
-    details: `Carga CSV PROGRESO: +${params.addedCount} ítems nuevos (${statusLabel})${failText}${sampleText}`,
+    details: detailsText,
   });
+
+  // 2) Registrar TAMBIÉN en el canal que lee "KPI por Usuario" (Inventario Nave 6)
+  const nave6Event = {
+    id: `${ts}_${user}_${Math.random().toString(36).slice(2, 7)}`,
+    usuario: user,
+    accion: 'CREACION',
+    codigo:
+      Array.isArray(params.sampleCodes) && params.sampleCodes.length > 0
+        ? params.sampleCodes[0]
+        : 'CSV-BULK',
+    item: detailsText,
+    ubicacion: 'PROGRESO',
+    cantidad: Number(params.totalPieces) || 0,
+    fecha: dateStr,
+    timestamp: ts,
+  };
+
+  try {
+    const cacheKey = 'nave6_season_activity_v1';
+    let localList: any[] = [];
+    const saved = localStorage.getItem(cacheKey);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed)) localList = parsed;
+    }
+
+    const updatedLocal = [nave6Event, ...localList].slice(0, 300);
+    localStorage.setItem(cacheKey, JSON.stringify(updatedLocal));
+
+    // Notificar en vivo a la vista de KPIs de Inventario
+    try {
+      const bc = new BroadcastChannel('nave6_realtime_sync_channel');
+      bc.postMessage({ type: 'ACTIVITY_UPDATED', event: nave6Event });
+      bc.close();
+    } catch {}
+
+    // Persistir en Supabase para que todos los usuarios lo vean
+    if (supabase) {
+      const { data } = await supabase
+        .from('boombah_announcements')
+        .select('message')
+        .eq('id', 'global_nave6_season_activity')
+        .maybeSingle();
+
+      let remoteList: any[] = [];
+      if (data?.message) {
+        const parsedRemote = JSON.parse(data.message);
+        if (Array.isArray(parsedRemote)) remoteList = parsedRemote;
+      }
+
+      const dedup = new Map<string, any>();
+      for (const ev of [nave6Event, ...remoteList, ...localList]) {
+        if (ev?.id) dedup.set(ev.id, ev);
+      }
+
+      const merged = Array.from(dedup.values())
+        .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+        .slice(0, 300);
+
+      await supabase.from('boombah_announcements').upsert({
+        id: 'global_nave6_season_activity',
+        message: JSON.stringify(merged),
+        active: true,
+        priority: 'AVISO',
+        updated_by: user,
+        updated_at: new Date().toISOString(),
+      });
+    }
+  } catch {}
 }
