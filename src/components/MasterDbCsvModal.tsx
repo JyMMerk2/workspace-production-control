@@ -16,6 +16,8 @@ export interface MasterSheetMeta {
   rowCount: number;
 }
 
+const INVENTORY_PROGRESO_SHEET = 'PROGRESO (Inventario Nave 6)';
+
 const FIXED_MASTER_SHEET_NAMES: string[] = [
   'PO_NS FullDye & Apparel',
   'PO_NS Mochilas',
@@ -25,10 +27,16 @@ const FIXED_MASTER_SHEET_NAMES: string[] = [
   'MASTER',
   'CustomizationQueue2Results',
   'META',
+  INVENTORY_PROGRESO_SHEET,
 ];
 
 const SHEETS_CACHE_KEY = 'boombah_master_sheets_counts_v1';
 const ROWS_PER_BATCH = 4500;
+
+function isInventoryProgresoSheet(sheetName: string): boolean {
+  const upper = (sheetName || '').trim().toUpperCase();
+  return upper === INVENTORY_PROGRESO_SHEET.toUpperCase() || upper === 'PROGRESO';
+}
 
 function isPoNsOrCapturaSheet(sheetName: string): boolean {
   const upper = (sheetName || '').trim().toUpperCase();
@@ -228,7 +236,7 @@ export const MasterDbCsvDropdown: React.FC<MasterDbCsvDropdownProps> = ({
       {iconOnly ? (
         <button
           type="button"
-          title="Actualizar Base de Datos Maestra (Subir CSV a cualquier pestaña)"
+          title="Actualizar Base de Datos Maestra / Agregar ítems a Inventario"
           onClick={() => {
             const next = !isOpen;
             setIsOpen(next);
@@ -308,6 +316,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   );
   const [targetSheet, setTargetSheet] = useState<string>(initialSheet || 'PO_NS FullDye & Apparel');
   const [uploadMode, setUploadMode] = useState<'REPLACE' | 'APPEND'>('REPLACE');
+  const [inventoryInitialStatus, setInventoryInitialStatus] = useState<'UNCHECKED' | 'VALIDATED'>('UNCHECKED');
   const [fileName, setFileName] = useState<string>('');
   const [parsedRecords, setParsedRecords] = useState<string[]>([]);
   const [previewLines, setPreviewLines] = useState<string[]>([]);
@@ -318,8 +327,10 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    if (initialSheet) setTargetSheet(initialSheet);
-    setUploadMode('REPLACE');
+    const nextSheet = initialSheet || 'PO_NS FullDye & Apparel';
+    setTargetSheet(nextSheet);
+    setUploadMode(isInventoryProgresoSheet(nextSheet) ? 'APPEND' : 'REPLACE');
+    setInventoryInitialStatus('UNCHECKED');
     setSheetsList(buildOrderedSheetsList(initialSheet));
     setFileName('');
     setParsedRecords([]);
@@ -392,6 +403,8 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     label: string,
     rowsDoneSoFar: number
   ): Promise<number> => {
+    const isProgreso = isInventoryProgresoSheet(targetSheet);
+
     for (let retry = 1; retry <= 3; retry++) {
       const uploadId = `csv_${Date.now()}_${retry}_${Math.random()
         .toString(36)
@@ -412,10 +425,12 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
         body: JSON.stringify({
           action: actionName,
           uploadId,
-          sheetName: targetSheet,
-          mode: batchMode,
-          clearExisting,
+          sheetName: isProgreso ? 'PROGRESO' : targetSheet,
+          mode: isProgreso ? 'APPEND' : batchMode,
+          clearExisting: isProgreso ? false : clearExisting,
           preserveHeaderRow: targetSheet.toUpperCase() === 'CAPTURA',
+          copyFormatAndFormulas: isProgreso,
+          initialStatus: isProgreso ? inventoryInitialStatus : undefined,
           gzip: isGzip,
           data: encoded,
         }),
@@ -444,11 +459,13 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     setProgressText('Preparando lotes seguros...');
 
     try {
+      const isProgreso = isInventoryProgresoSheet(targetSheet);
+      const effectiveMode: 'REPLACE' | 'APPEND' = isProgreso ? 'APPEND' : uploadMode;
       const rowBatches = splitRecordsIntoSafeBatches(parsedRecords);
       let totalRowsWritten = 0;
 
       for (let bIdx = 0; bIdx < rowBatches.length; bIdx++) {
-        const batchMode = bIdx === 0 ? uploadMode : 'APPEND';
+        const batchMode = bIdx === 0 ? effectiveMode : 'APPEND';
         const clearExisting = bIdx === 0 && batchMode === 'REPLACE';
         const batchLabel =
           rowBatches.length > 1 ? `Lote ${bIdx + 1}/${rowBatches.length}` : 'Lote 1/1';
@@ -480,10 +497,16 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
       onClose();
       onUploadSuccess(
         uploadedSheet,
-        `Pestaña '${uploadedSheet}' actualizada correctamente con ${totalRowsWritten.toLocaleString()} filas en DB Maestra.`
+        isProgreso
+          ? `Se agregaron ${totalRowsWritten.toLocaleString()} filas nuevas a 'PROGRESO' (${
+              inventoryInitialStatus === 'VALIDATED'
+                ? 'con VALIDADO marcado'
+                : 'con las 3 casillas por marcar'
+            }).`
+          : `Pestaña '${uploadedSheet}' actualizada correctamente con ${totalRowsWritten.toLocaleString()} filas en DB Maestra.`
       );
     } catch (err: any) {
-      onUploadError('Error al subir CSV a DB Maestra: ' + (err.message || String(err)));
+      onUploadError('Error al subir CSV: ' + (err.message || String(err)));
     } finally {
       setUploading(false);
       setProgressText('');
@@ -492,6 +515,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
   if (!isOpen) return null;
 
+  const isProgreso = isInventoryProgresoSheet(targetSheet);
   const isCaptura = targetSheet.toUpperCase() === 'CAPTURA';
   const isPoNsSheet =
     targetSheet.toUpperCase() === 'PO_NS FULLDYE & APPAREL' ||
@@ -511,7 +535,10 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
       <div className="bg-[#12161f] border border-emerald-400/50 rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-2xl">
         <div className="flex items-center justify-between border-b border-white/10 pb-3">
           <span className="text-xs font-black uppercase text-emerald-300 flex items-center gap-2">
-            <Database className="w-4 h-4" /> Actualizar Pestaña en BOOMBAH_DB_MAESTRA_PRODUCCION
+            <Database className="w-4 h-4" />
+            {isProgreso
+              ? 'Agregar Nuevos Ítems a Inventario (PROGRESO)'
+              : 'Actualizar Pestaña en BOOMBAH_DB_MAESTRA_PRODUCCION'}
           </span>
           <button
             type="button"
@@ -525,14 +552,17 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
         <div className="space-y-3 text-xs">
           <div>
             <label className="block text-[11px] font-bold text-gray-400 mb-1">
-              1. Pestaña destino de la Base de Datos Maestra
+              1. Pestaña destino
             </label>
             <select
               value={targetSheet}
               onChange={(e) => {
                 const next = e.target.value;
                 setTargetSheet(next);
-                if (isPoNsOrCapturaSheet(next)) {
+                if (isInventoryProgresoSheet(next)) {
+                  setUploadMode('APPEND');
+                  setInventoryInitialStatus('UNCHECKED');
+                } else if (isPoNsOrCapturaSheet(next)) {
                   setUploadMode('REPLACE');
                 }
               }}
@@ -546,38 +576,70 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
             </select>
           </div>
 
-          <div>
-            <label className="block text-[11px] font-bold text-gray-400 mb-1">
-              2. Modo de actualización{' '}
-              {isCaptura
-                ? '(en CAPTURA limpia filas 2+ y preserva Fila 1 y fórmula J1)'
-                : '(limpia lo anterior y reemplaza toda la pestaña desde Fila 1)'}
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setUploadMode('REPLACE')}
-                className={`px-3 py-2 rounded-xl border text-xs font-black transition-all cursor-pointer ${
-                  uploadMode === 'REPLACE'
-                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
-                    : 'bg-[#0d1017] border-white/10 text-gray-400'
-                }`}
-              >
-                {isCaptura ? 'Reemplazar Filas (2+)' : 'Reemplazar Hoja Completa'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setUploadMode('APPEND')}
-                className={`px-3 py-2 rounded-xl border text-xs font-black transition-all cursor-pointer ${
-                  uploadMode === 'APPEND'
-                    ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
-                    : 'bg-[#0d1017] border-white/10 text-gray-400'
-                }`}
-              >
-                Agregar Filas al Final
-              </button>
+          {isProgreso ? (
+            <div className="space-y-2">
+              <label className="block text-[11px] font-bold text-gray-400">
+                2. Estado inicial al subir (solo agrega filas al final y copia formatos/fórmulas)
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setInventoryInitialStatus('UNCHECKED')}
+                  className={`px-3 py-2 rounded-xl border text-xs font-black transition-all cursor-pointer ${
+                    inventoryInitialStatus === 'UNCHECKED'
+                      ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
+                      : 'bg-[#0d1017] border-white/10 text-gray-400'
+                  }`}
+                >
+                  3 casillas por marcar (FALSE)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInventoryInitialStatus('VALIDATED')}
+                  className={`px-3 py-2 rounded-xl border text-xs font-black transition-all cursor-pointer ${
+                    inventoryInitialStatus === 'VALIDATED'
+                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                      : 'bg-[#0d1017] border-white/10 text-gray-400'
+                  }`}
+                >
+                  Con VALIDADO marcado (TRUE)
+                </button>
+              </div>
             </div>
-          </div>
+          ) : (
+            <div>
+              <label className="block text-[11px] font-bold text-gray-400 mb-1">
+                2. Modo de actualización{' '}
+                {isCaptura
+                  ? '(en CAPTURA limpia filas 2+ y preserva Fila 1 y fórmula J1)'
+                  : '(limpia lo anterior y reemplaza toda la pestaña desde Fila 1)'}
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setUploadMode('REPLACE')}
+                  className={`px-3 py-2 rounded-xl border text-xs font-black transition-all cursor-pointer ${
+                    uploadMode === 'REPLACE'
+                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                      : 'bg-[#0d1017] border-white/10 text-gray-400'
+                  }`}
+                >
+                  {isCaptura ? 'Reemplazar Filas (2+)' : 'Reemplazar Hoja Completa'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUploadMode('APPEND')}
+                  className={`px-3 py-2 rounded-xl border text-xs font-black transition-all cursor-pointer ${
+                    uploadMode === 'APPEND'
+                      ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
+                      : 'bg-[#0d1017] border-white/10 text-gray-400'
+                  }`}
+                >
+                  Agregar Filas al Final
+                </button>
+              </div>
+            </div>
+          )}
 
           {isPoNsSheet && uploadMode === 'APPEND' && (
             <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-400/50 text-amber-200 text-[11px] flex items-start gap-2">
