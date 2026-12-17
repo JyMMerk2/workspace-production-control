@@ -345,7 +345,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
       if (!recentEditsRef.current) {
         recentEditsRef.current = new Map();
       }
-      // Limpiar ediciones expiradas de recentEditsRef
       recentEditsRef.current.forEach((entry, key) => {
         if (now - entry.ts > RECENT_EDIT_PROTECTION_MS) {
           recentEditsRef.current.delete(key);
@@ -398,13 +397,9 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                 else if (field === 'comentario') mergedRow.comentario = dVal;
                 else mergedRow[field] = parseFloat(dVal) || 0;
               } else if (recent) {
-                if (field === 'orden') {
-                  mergedRow.orden = recent.value;
-                } else if (field === 'comentario') {
-                  mergedRow.comentario = recent.value;
-                } else {
-                  mergedRow[field] = parseFloat(recent.value) || 0;
-                }
+                if (field === 'orden') mergedRow.orden = recent.value;
+                else if (field === 'comentario') mergedRow.comentario = recent.value;
+                else mergedRow[field] = parseFloat(recent.value) || 0;
               } else if (pRow) {
                 if (field === 'orden') mergedRow.orden = pRow.orden;
                 else if (field === 'comentario') mergedRow.comentario = pRow.comentario;
@@ -1403,12 +1398,8 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
               if (r.rowNumber !== task.rowNumber) return r;
               const merged = { ...r, ...res.row, isEmpty: false };
 
-              // Blindaje: nunca permitir que una respuesta atrasada borre un PO o campo recién escrito
               if (task.field === 'orden') {
-                merged.orden =
-                  task.value !== '' && !String(res.row.orden || '').trim()
-                    ? task.value
-                    : task.value;
+                merged.orden = task.value;
               } else if (task.field === 'comentario') {
                 merged.comentario = task.value;
               } else if (task.field === 'reportado') {
@@ -1421,7 +1412,6 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
                 merged.falditas = parseFloat(task.value) || 0;
               }
 
-              // Blindaje extra: si el servidor devolvió orden vacío en otro campo, preservar el PO local
               if (!merged.orden && r.orden) {
                 merged.orden = r.orden;
               }
@@ -2005,14 +1995,12 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
     try {
       const res = await callCuadreFGAS({ action: 'RESTART_WEEK' });
       if (res && res.success) {
-        // Vaciar CAPTURA, PO_NS FullDye & Apparel y PO_NS Mochilas en Base de Datos Maestra
         await Promise.allSettled([
           callMasterDbGAS({ action: 'CLEAR_SHEET_DATA', sheetName: 'CAPTURA' }),
           callMasterDbGAS({ action: 'CLEAR_SHEET_DATA', sheetName: 'PO_NS FullDye & Apparel' }),
           callMasterDbGAS({ action: 'CLEAR_SHEET_DATA', sheetName: 'PO_NS Mochilas' }),
         ]);
 
-        // Sincronizar pestañas locales de Cuadre F y Cuadre M ya vacías
         await Promise.allSettled([
           callCuadreFGAS({ action: 'SYNC_MASTER_TABLES', syncLocalTabs: 'true' }),
           fetch(`${CUADRE_M_APPS_SCRIPT_URL}?action=SYNC_MASTER_TABLES&syncLocalTabs=true`, {
