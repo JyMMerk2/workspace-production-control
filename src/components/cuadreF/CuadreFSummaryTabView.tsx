@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react';
-import { RefreshCw, Search, Printer, BarChart3, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { RefreshCw, Search, Printer, BarChart3, X, Pencil } from 'lucide-react';
 import { VistaCuadreF } from './cuadreFTypes';
 import { printCuadreFSummaryTab } from './cuadreFPrintUtils';
 
@@ -10,10 +10,12 @@ interface CuadreFSummaryTabViewProps {
   loadingSummary: boolean;
   summarySearchTerm: string;
   setSummarySearchTerm: React.Dispatch<React.SetStateAction<string>>;
+  isReadOnlyBackup?: boolean;
   activeFileName: string;
   authenticatedUser?: string | null;
   onBlockedPopup: () => void;
   onRefresh: () => void;
+  commitSummaryCellChange?: (rIdx: number, cIdx: number, rawInputValue: string) => void;
 }
 
 export const CuadreFSummaryTabView: React.FC<CuadreFSummaryTabViewProps> = ({
@@ -23,19 +25,44 @@ export const CuadreFSummaryTabView: React.FC<CuadreFSummaryTabViewProps> = ({
   loadingSummary,
   summarySearchTerm,
   setSummarySearchTerm,
+  isReadOnlyBackup = false,
   activeFileName,
   authenticatedUser,
   onBlockedPopup,
   onRefresh,
+  commitSummaryCellChange,
 }) => {
-  const filteredSummaryRows = useMemo(() => {
+  const [editingCell, setEditingCell] = useState<{
+    rIdx: number;
+    cIdx: number;
+    value: string;
+  } | null>(null);
+
+  const isImporteMeta = activeView === 'IMPORTE DE META';
+  const canEditMeta = isImporteMeta && !isReadOnlyBackup && Boolean(commitSummaryCellChange);
+
+  const indexedFilteredRows = useMemo(() => {
     const q = summarySearchTerm.trim().toLowerCase();
-    if (!q) return summaryRows;
-    return summaryRows.filter((rowVals, rIdx) => {
-      if (rIdx < 2) return true;
-      return rowVals.some((cell) => String(cell || '').toLowerCase().includes(q));
-    });
+    return summaryRows
+      .map((rowVals, originalRowIndex) => ({ rowVals, originalRowIndex }))
+      .filter(({ rowVals, originalRowIndex }) => {
+        if (!q) return true;
+        if (originalRowIndex < 2) return true;
+        return rowVals.some((cell) => String(cell || '').toLowerCase().includes(q));
+      });
   }, [summaryRows, summarySearchTerm]);
+
+  const filteredSummaryRows = useMemo(
+    () => indexedFilteredRows.map((item) => item.rowVals),
+    [indexedFilteredRows]
+  );
+
+  const handleCommitEdit = (rIdx: number, cIdx: number, val: string) => {
+    setEditingCell(null);
+    if (commitSummaryCellChange) {
+      commitSummaryCellChange(rIdx, cIdx, val);
+    }
+  };
 
   return (
     <div className="bg-[#12161f] border border-[#00f2fe]/25 rounded-2xl p-4 md:p-5 shadow-lg space-y-4">
@@ -45,8 +72,14 @@ export const CuadreFSummaryTabView: React.FC<CuadreFSummaryTabViewProps> = ({
             <BarChart3 className="w-4 h-4" />
           </div>
           <div>
-            <h3 className="text-sm font-black uppercase text-amber-300 tracking-wide">
-              {activeView}
+            <h3 className="text-sm font-black uppercase text-amber-300 tracking-wide flex items-center gap-2">
+              <span>{activeView}</span>
+              {canEditMeta && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-[9px] font-mono font-bold">
+                  <Pencil className="w-2.5 h-2.5" />
+                  Celdas Editables
+                </span>
+              )}
             </h3>
             <p className="text-[11px] text-gray-400">
               {
@@ -54,7 +87,10 @@ export const CuadreFSummaryTabView: React.FC<CuadreFSummaryTabViewProps> = ({
                   r.some((c) => String(c || '').trim() !== '')
                 ).length
               }{' '}
-              filas visibles • Vista nativa lista para impresión
+              filas visibles •{' '}
+              {canEditMeta
+                ? 'Haz clic en cualquier valor de Lunes–Sábado, Unidades Planes, Días, V o Supervisor para editar la meta en vivo'
+                : 'Vista nativa lista para impresión'}
             </p>
           </div>
         </div>
@@ -118,31 +154,62 @@ export const CuadreFSummaryTabView: React.FC<CuadreFSummaryTabViewProps> = ({
             <RefreshCw className="w-4 h-4 animate-spin text-amber-400" />
             <span>Cargando hoja {activeView}...</span>
           </div>
-        ) : filteredSummaryRows.length > 0 ? (
+        ) : indexedFilteredRows.length > 0 ? (
           <table className="w-full text-center text-xs border-collapse font-mono">
             <tbody>
-              {filteredSummaryRows.map((rowVals, rIdx) => {
+              {indexedFilteredRows.map(({ rowVals, originalRowIndex }) => {
                 const hasContent = rowVals.some((cell) => String(cell || '').trim() !== '');
                 if (!hasContent) return null;
+                const firstCellUp = String(rowVals[0] || '').trim().toUpperCase();
                 const isTotalRow = rowVals.some((cell) =>
                   String(cell || '').toUpperCase().includes('TOTAL')
                 );
+                const isSectionHeader =
+                  isImporteMeta &&
+                  originalRowIndex >= 2 &&
+                  firstCellUp.includes('ENC.');
+
                 return (
                   <tr
-                    key={rIdx}
+                    key={originalRowIndex}
                     className={`border-b border-white/10 ${
-                      isTotalRow ? 'bg-white/[0.05] font-black' : 'hover:bg-white/5'
+                      isSectionHeader
+                        ? 'bg-blue-900/35 font-black text-white'
+                        : isTotalRow
+                        ? 'bg-white/[0.05] font-black'
+                        : 'hover:bg-white/5'
                     }`}
                   >
                     {rowVals.map((cellVal, cIdx) => {
-                      const bg = (summaryBg[rIdx]?.[cIdx] || '').toLowerCase();
+                      const bg = (summaryBg[originalRowIndex]?.[cIdx] || '').toLowerCase();
                       const isGreen = bg === '#00ff00' || bg === '#d4edda' || bg === '#b7e1cd';
                       const isRed = bg === '#ff0000' || bg === '#f8d7da' || bg === '#f4cccc';
-                      const isBlueHeader = bg === '#1155cc' || bg === '#1c4587' || rIdx < 2;
+                      const isBlueHeader =
+                        bg === '#1155cc' || bg === '#1c4587' || originalRowIndex < 2;
+
+                      const isCellEditable =
+                        canEditMeta &&
+                        originalRowIndex >= 2 &&
+                        !isTotalRow &&
+                        !isSectionHeader &&
+                        cIdx > 0;
+
+                      const isEditing =
+                        editingCell?.rIdx === originalRowIndex &&
+                        editingCell?.cIdx === cIdx;
 
                       return (
                         <td
                           key={cIdx}
+                          onClick={() => {
+                            if (isCellEditable && !isEditing) {
+                              setEditingCell({
+                                rIdx: originalRowIndex,
+                                cIdx,
+                                value: String(cellVal ?? ''),
+                              });
+                            }
+                          }}
                           className={`py-2 px-2.5 border-r border-white/5 whitespace-nowrap ${
                             isBlueHeader
                               ? 'bg-[#161c28] text-[#00f2fe] font-black uppercase text-[10px]'
@@ -151,9 +218,44 @@ export const CuadreFSummaryTabView: React.FC<CuadreFSummaryTabViewProps> = ({
                               : isRed
                               ? 'bg-rose-500/20 text-rose-300 font-bold'
                               : 'text-gray-200'
-                          }`}
+                          } ${isCellEditable ? 'cursor-text hover:bg-amber-500/10' : ''}`}
                         >
-                          {cellVal}
+                          {isEditing ? (
+                            <input
+                              type="text"
+                              autoFocus
+                              value={editingCell.value}
+                              onChange={(e) =>
+                                setEditingCell({
+                                  rIdx: originalRowIndex,
+                                  cIdx,
+                                  value: e.target.value,
+                                })
+                              }
+                              onBlur={() =>
+                                handleCommitEdit(
+                                  originalRowIndex,
+                                  cIdx,
+                                  editingCell.value
+                                )
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleCommitEdit(
+                                    originalRowIndex,
+                                    cIdx,
+                                    editingCell.value
+                                  );
+                                } else if (e.key === 'Escape') {
+                                  setEditingCell(null);
+                                }
+                              }}
+                              className="w-full min-w-[60px] px-1.5 py-0.5 text-center rounded bg-[#0d1017] border border-amber-400 text-amber-300 font-mono text-xs font-bold outline-none"
+                            />
+                          ) : (
+                            cellVal
+                          )}
                         </td>
                       );
                     })}
