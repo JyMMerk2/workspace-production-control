@@ -9,6 +9,7 @@ import {
   Printer,
   CheckCircle2,
   RotateCcw,
+  EyeOff,
 } from 'lucide-react';
 import { CUADRE_F_APPS_SCRIPT_URL } from './cuadreF/cuadreFTypes';
 import { CUADRE_M_APPS_SCRIPT_URL } from './cuadreM/cuadreMTypes';
@@ -25,16 +26,19 @@ interface ProgresoReportItem {
   codigo: string;
   item: string;
   qty: string | number;
+  oldQty?: string | number;
   bins?: string;
   sheetRow?: number;
   reason?: string;
   rawLine?: string;
+  isSameQtyDuplicate?: boolean;
 }
 
 interface ProgresoUploadReport {
   sheetName: string;
   initialStatus: 'UNCHECKED' | 'VALIDATED';
   addedItems: ProgresoReportItem[];
+  updatedItems: ProgresoReportItem[];
   failedItems: ProgresoReportItem[];
   timestamp: string;
 }
@@ -227,6 +231,20 @@ function printProgresoReport(report: ProgresoUploadReport) {
     )
     .join('');
 
+  const updatedRowsHtml = report.updatedItems
+    .map(
+      (it, idx) => `
+      <tr>
+        <td>${idx + 1}</td>
+        <td>${esc(it.sheetRow ?? '-')}</td>
+        <td><b>${esc(it.codigo)}</b></td>
+        <td>${esc(it.item)}</td>
+        <td style="text-align:right">${esc(it.oldQty ?? '-')} → <b>${esc(it.qty)}</b></td>
+        <td>${esc(it.bins || '-')}</td>
+      </tr>`
+    )
+    .join('');
+
   const failedRowsHtml = report.failedItems
     .map(
       (it, idx) => `
@@ -254,6 +272,7 @@ function printProgresoReport(report: ProgresoUploadReport) {
         .summary { display: flex; gap: 16px; margin-bottom: 20px; }
         .card { border: 1px solid #ccc; border-radius: 6px; padding: 10px 16px; min-width: 140px; }
         .card.ok { border-color: #10b981; background: #ecfdf5; }
+        .card.upd { border-color: #06b6d4; background: #ecfeff; }
         .card.err { border-color: #ef4444; background: #fef2f2; }
         .num { font-size: 20px; font-weight: bold; }
         h2 { font-size: 14px; margin: 18px 0 8px; border-bottom: 1px solid #ddd; padding-bottom: 4px; }
@@ -277,8 +296,19 @@ function printProgresoReport(report: ProgresoUploadReport) {
       </div>
       <div class="summary">
         <div class="card ok"><div>Cargados OK</div><div class="num">${report.addedItems.length}</div></div>
+        <div class="card upd"><div>Cantidades Actualizadas</div><div class="num">${report.updatedItems.length}</div></div>
         <div class="card err"><div>Con Error / Omitidos</div><div class="num">${report.failedItems.length}</div></div>
       </div>
+
+      ${
+        report.updatedItems.length > 0
+          ? `<h2>Cantidades Actualizadas (${report.updatedItems.length})</h2>
+             <table>
+               <thead><tr><th>#</th><th>Fila Sheet</th><th>INTERNAL</th><th>ITEM</th><th>Antes → Ahora</th><th>BINS</th></tr></thead>
+               <tbody>${updatedRowsHtml}</tbody>
+             </table>`
+          : ''
+      }
 
       ${
         report.failedItems.length > 0
@@ -449,7 +479,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   const [uploading, setUploading] = useState<boolean>(false);
   const [progressText, setProgressText] = useState<string>('');
   const [uploadReport, setUploadReport] = useState<ProgresoUploadReport | null>(null);
-  const [reportTab, setReportTab] = useState<'FAILED' | 'ADDED'>('FAILED');
+  const [reportTab, setReportTab] = useState<'FAILED' | 'UPDATED' | 'ADDED'>('FAILED');
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -559,6 +589,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
           preserveHeaderRow: targetSheet.toUpperCase() === 'CAPTURA',
           copyFormatAndFormulas: isProgreso,
           initialStatus: isProgreso ? inventoryInitialStatus : undefined,
+          updateDuplicateQty: isProgreso,
           gzip: isGzip,
           data: encoded,
         }),
@@ -592,6 +623,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
       const rowBatches = splitRecordsIntoSafeBatches(recordsToUpload);
       let totalRowsWritten = 0;
       const allAddedItems: ProgresoReportItem[] = [];
+      const allUpdatedItems: ProgresoReportItem[] = [];
       const allFailedItems: ProgresoReportItem[] = [];
 
       for (let bIdx = 0; bIdx < rowBatches.length; bIdx++) {
@@ -615,6 +647,9 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
           if (Array.isArray(result?.addedItems)) {
             allAddedItems.push(...result.addedItems);
           }
+          if (Array.isArray(result?.updatedItems)) {
+            allUpdatedItems.push(...result.updatedItems);
+          }
           if (Array.isArray(result?.failedItems)) {
             allFailedItems.push(...result.failedItems);
           }
@@ -635,19 +670,19 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
       if (isProgreso) {
         const addedCount = allAddedItems.length || totalRowsWritten;
-        if (addedCount > 0) {
-          const totalPieces = allAddedItems.reduce(
-            (sum, it) => sum + (Number(it.qty) || 0),
-            0
-          );
-          const sampleCodes = allAddedItems
+        const updatedCount = allUpdatedItems.length;
+        if (addedCount > 0 || updatedCount > 0) {
+          const totalPieces =
+            allAddedItems.reduce((sum, it) => sum + (Number(it.qty) || 0), 0) +
+            allUpdatedItems.reduce((sum, it) => sum + (Number(it.qty) || 0), 0);
+          const sampleCodes = [...allAddedItems, ...allUpdatedItems]
             .slice(0, 5)
             .map((it) => it.codigo)
             .filter(Boolean);
 
           try {
             await logInventoryBulkUploadActivity({
-              addedCount,
+              addedCount: addedCount + updatedCount,
               totalPieces,
               initialStatus: inventoryInitialStatus,
               sampleCodes,
@@ -660,14 +695,23 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
           sheetName: 'PROGRESO',
           initialStatus: inventoryInitialStatus,
           addedItems: allAddedItems,
+          updatedItems: allUpdatedItems,
           failedItems: allFailedItems,
           timestamp: new Date().toLocaleString(),
         };
         setUploadReport(report);
-        setReportTab(allFailedItems.length > 0 ? 'FAILED' : 'ADDED');
+        if (allFailedItems.length > 0) {
+          setReportTab('FAILED');
+        } else if (allUpdatedItems.length > 0) {
+          setReportTab('UPDATED');
+        } else {
+          setReportTab('ADDED');
+        }
         onUploadSuccess(
           uploadedSheet,
           `Carga a 'PROGRESO' finalizada: ${totalRowsWritten.toLocaleString()} agregados${
+            updatedCount > 0 ? `, ${updatedCount} cantidades actualizadas` : ''
+          }${
             allFailedItems.length > 0 ? `, ${allFailedItems.length} con error/omitidos` : ''
           }.`
         );
@@ -702,6 +746,26 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     runUpload(retryLines);
   };
 
+  const handleIgnoreItem = (targetIdx: number) => {
+    setUploadReport((prev) => {
+      if (!prev) return prev;
+      const nextFailed = prev.failedItems.filter((_, idx) => idx !== targetIdx);
+      return { ...prev, failedItems: nextFailed };
+    });
+  };
+
+  const handleIgnoreAllSameQty = () => {
+    setUploadReport((prev) => {
+      if (!prev) return prev;
+      const nextFailed = prev.failedItems.filter(
+        (it) =>
+          !it.isSameQtyDuplicate &&
+          !(it.reason || '').toUpperCase().includes('MISMA CANTIDAD')
+      );
+      return { ...prev, failedItems: nextFailed };
+    });
+  };
+
   if (!isOpen) return null;
 
   const isProgreso = isInventoryProgresoSheet(targetSheet);
@@ -722,10 +786,20 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   // Vista de reporte post-carga para PROGRESO
   if (uploadReport) {
     const activeRows =
-      reportTab === 'FAILED' ? uploadReport.failedItems : uploadReport.addedItems;
+      reportTab === 'FAILED'
+        ? uploadReport.failedItems
+        : reportTab === 'UPDATED'
+        ? uploadReport.updatedItems
+        : uploadReport.addedItems;
+    const sameQtyCount = uploadReport.failedItems.filter(
+      (it) =>
+        it.isSameQtyDuplicate ||
+        (it.reason || '').toUpperCase().includes('MISMA CANTIDAD')
+    ).length;
+
     return (
       <div className="fixed inset-0 z-[10050] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
-        <div className="bg-[#12161f] border border-emerald-400/50 rounded-2xl w-full max-w-2xl p-6 space-y-4 shadow-2xl">
+        <div className="bg-[#12161f] border border-emerald-400/50 rounded-2xl w-full max-w-3xl p-6 space-y-4 shadow-2xl">
           <div className="flex items-center justify-between border-b border-white/10 pb-3">
             <span className="text-xs font-black uppercase text-emerald-300 flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4" /> Reporte de Carga — PROGRESO (Inventario Nave 6)
@@ -742,7 +816,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 text-xs">
+          <div className="grid grid-cols-3 gap-3 text-xs">
             <button
               type="button"
               onClick={() => setReportTab('ADDED')}
@@ -755,6 +829,20 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
               <div className="text-[10px] font-black uppercase">Cargados correctamente</div>
               <div className="text-2xl font-black text-white">
                 {uploadReport.addedItems.length.toLocaleString()}
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setReportTab('UPDATED')}
+              className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                reportTab === 'UPDATED'
+                  ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
+                  : 'bg-[#0d1017] border-white/10 text-gray-400'
+              }`}
+            >
+              <div className="text-[10px] font-black uppercase">Cantidades actualizadas</div>
+              <div className="text-2xl font-black text-white">
+                {uploadReport.updatedItems.length.toLocaleString()}
               </div>
             </button>
             <button
@@ -778,6 +866,8 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
               <div className="p-6 text-center text-xs text-gray-400">
                 {reportTab === 'FAILED'
                   ? 'No hubo errores ni ítems omitidos.'
+                  : reportTab === 'UPDATED'
+                  ? 'No se actualizaron cantidades en ítems existentes.'
                   : 'No se registraron ítems nuevos en el detalle.'}
               </div>
             ) : (
@@ -787,36 +877,68 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
                     <th className="px-2.5 py-2">{reportTab === 'FAILED' ? 'Fila CSV' : 'Fila'}</th>
                     <th className="px-2.5 py-2">INTERNAL</th>
                     <th className="px-2.5 py-2">ITEM</th>
-                    <th className="px-2.5 py-2 text-right">QTY</th>
+                    <th className="px-2.5 py-2 text-right">
+                      {reportTab === 'UPDATED' ? 'Antes → Ahora' : 'QTY'}
+                    </th>
                     <th className="px-2.5 py-2">
                       {reportTab === 'FAILED' ? 'Motivo' : 'BINS'}
                     </th>
+                    {reportTab === 'FAILED' && (
+                      <th className="px-2.5 py-2 text-right">Acción</th>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/5">
-                  {activeRows.map((it, idx) => (
-                    <tr key={idx} className="hover:bg-white/5">
-                      <td className="px-2.5 py-1.5 font-mono text-gray-400">
-                        {reportTab === 'FAILED' ? it.csvRow ?? '-' : it.sheetRow ?? '-'}
-                      </td>
-                      <td className="px-2.5 py-1.5 font-mono font-bold text-white">
-                        {it.codigo || '(vacío)'}
-                      </td>
-                      <td className="px-2.5 py-1.5 text-gray-200 truncate max-w-[180px]">
-                        {it.item || '(vacío)'}
-                      </td>
-                      <td className="px-2.5 py-1.5 font-mono text-right text-gray-200">
-                        {it.qty ?? ''}
-                      </td>
-                      <td
-                        className={`px-2.5 py-1.5 ${
-                          reportTab === 'FAILED' ? 'text-rose-300 font-bold' : 'text-gray-300'
-                        }`}
-                      >
-                        {reportTab === 'FAILED' ? it.reason || 'Error' : it.bins || '-'}
-                      </td>
-                    </tr>
-                  ))}
+                  {activeRows.map((it, idx) => {
+                    const isSameQty =
+                      it.isSameQtyDuplicate ||
+                      (it.reason || '').toUpperCase().includes('MISMA CANTIDAD');
+                    return (
+                      <tr key={idx} className="hover:bg-white/5">
+                        <td className="px-2.5 py-1.5 font-mono text-gray-400">
+                          {reportTab === 'FAILED' ? it.csvRow ?? '-' : it.sheetRow ?? '-'}
+                        </td>
+                        <td className="px-2.5 py-1.5 font-mono font-bold text-white">
+                          {it.codigo || '(vacío)'}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-gray-200 truncate max-w-[180px]">
+                          {it.item || '(vacío)'}
+                        </td>
+                        <td className="px-2.5 py-1.5 font-mono text-right text-gray-200">
+                          {reportTab === 'UPDATED'
+                            ? `${it.oldQty ?? '-'} → ${it.qty}`
+                            : it.qty ?? ''}
+                        </td>
+                        <td
+                          className={`px-2.5 py-1.5 ${
+                            reportTab === 'FAILED'
+                              ? 'text-rose-300 font-bold'
+                              : reportTab === 'UPDATED'
+                              ? 'text-cyan-300'
+                              : 'text-gray-300'
+                          }`}
+                        >
+                          {reportTab === 'FAILED' ? it.reason || 'Error' : it.bins || '-'}
+                        </td>
+                        {reportTab === 'FAILED' && (
+                          <td className="px-2.5 py-1.5 text-right">
+                            {isSameQty ? (
+                              <button
+                                type="button"
+                                onClick={() => handleIgnoreItem(idx)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-white/15 bg-white/5 hover:bg-white/15 text-gray-200 text-[10px] font-bold cursor-pointer"
+                              >
+                                <EyeOff className="w-3 h-3" />
+                                Ignorar
+                              </button>
+                            ) : (
+                              <span className="text-[10px] text-gray-500">—</span>
+                            )}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             )}
@@ -832,7 +954,17 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
               <span>Imprimir Reporte</span>
             </button>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {sameQtyCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleIgnoreAllSameQty}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-white/20 bg-white/5 hover:bg-white/15 text-gray-200 text-xs font-black cursor-pointer"
+                >
+                  <EyeOff className="w-3.5 h-3.5" />
+                  <span>Ignorar iguales ({sameQtyCount})</span>
+                </button>
+              )}
               {uploadReport.failedItems.length > 0 && (
                 <button
                   type="button"
@@ -966,8 +1098,8 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
                 </div>
                 <div className="text-[10px] text-emerald-100/80 leading-snug">
                   • <strong>* Obligatorios:</strong> A, B y C no pueden venir vacíos (QTY debe ser número).<br />
-                  • Las filas vacías se ignoran y los códigos duplicados se reportan sin subir.<br />
-                  • Puede incluir o no la fila de encabezados en la fila 1.
+                  • Si un código ya existe y tiene <strong>cantidad distinta</strong>, se actualiza la Col E.<br />
+                  • Si tiene la <strong>misma cantidad</strong>, se reporta con la opción <strong>Ignorar</strong>.
                 </div>
               </div>
             </>
