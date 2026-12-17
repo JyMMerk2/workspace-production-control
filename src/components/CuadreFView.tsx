@@ -285,7 +285,7 @@ export const CuadreFView: React.FC<CuadreFViewProps> = ({ authenticatedUser }) =
   const mutationQueueRef = useRef<PendingCellMutationF[]>([]);
   const isProcessingQueueRef = useRef<boolean>(false);
   const inFlightMutationKeysRef = useRef<Set<string>>(new Set());
-  const recentEditsRef = useRef>(new Map());
+  const recentEditsRef = useRef(new Map());
   const inFlightRowOpsCountRef = useRef<number>(0);
   const lastLocalEditAtRef = useRef<number>(0);
 
