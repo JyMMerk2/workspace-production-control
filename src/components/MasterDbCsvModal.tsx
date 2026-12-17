@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { CUADRE_F_APPS_SCRIPT_URL } from './cuadreF/cuadreFTypes';
 import { CUADRE_M_APPS_SCRIPT_URL } from './cuadreM/cuadreMTypes';
+import { logInventoryBulkUploadActivity } from '../utils/productionActivityTracker';
 
 export interface MasterSheetMeta {
   name: string;
@@ -633,6 +634,28 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
       setProgressText('');
 
       if (isProgreso) {
+        const addedCount = allAddedItems.length || totalRowsWritten;
+        if (addedCount > 0) {
+          const totalPieces = allAddedItems.reduce(
+            (sum, it) => sum + (Number(it.qty) || 0),
+            0
+          );
+          const sampleCodes = allAddedItems
+            .slice(0, 5)
+            .map((it) => it.codigo)
+            .filter(Boolean);
+
+          try {
+            await logInventoryBulkUploadActivity({
+              addedCount,
+              totalPieces,
+              initialStatus: inventoryInitialStatus,
+              sampleCodes,
+              failedCount: allFailedItems.length,
+            });
+          } catch {}
+        }
+
         const report: ProgresoUploadReport = {
           sheetName: 'PROGRESO',
           initialStatus: inventoryInitialStatus,
