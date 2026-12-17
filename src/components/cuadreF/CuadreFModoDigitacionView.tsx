@@ -17,7 +17,6 @@ import {
   Check,
   Package,
   Eye,
-  Radio,
 } from 'lucide-react';
 import {
   DIAS_SEMANA,
@@ -701,22 +700,6 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                   ✓ Sincronizado
                 </span>
               )}
-
-              {/* Indicador en vivo de colaboradores digitando */}
-              {collaborators.map((peer) => (
-                <span
-                  key={peer.user}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-purple-500/20 border border-purple-400/50 text-purple-200 text-[10px] font-mono font-bold"
-                >
-                  <Radio className="w-3 h-3 text-emerald-400 animate-pulse" />
-                  <span>
-                    {getProdUserFullName(peer.user)} •{' '}
-                    {peer.module === 'CUADRE_M' ? 'Cuadre M' : 'Cuadre F'} ({peer.day.slice(0, 3)}{' '}
-                    {peer.line}
-                    {peer.rowNumber ? ` #${peer.rowNumber}` : ''})
-                  </span>
-                </span>
-              ))}
             </div>
             <p className="text-[11px] text-slate-300">
               Flujo rápido: <strong>Orden</strong> → <kbd className="px-1 bg-slate-800 rounded">Enter</kbd> →{' '}
@@ -1205,12 +1188,12 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                     Capturado En (PO_NS)
                   </th>
                   <th className="py-2.5 px-3 min-w-[220px] border-r border-slate-700 text-cyan-300">
-1. Orden (Col B)
+                    1. Orden (Col B)
                   </th>
                   <th className="py-2.5 px-3 w-28 border-r border-slate-700">Estilo</th>
                   <th className="py-2.5 px-3 w-24 border-r border-slate-700">Color</th>
                   <th className="py-2.5 px-3 w-32 text-right border-r border-slate-700 text-emerald-300">
-2. Reportado
+                    2. Reportado
                   </th>
                   <th className="py-2.5 px-3 w-28 text-right border-r border-slate-700">Pide</th>
                   <th className="py-2.5 px-3 w-28 text-right border-r border-slate-700">Capturado</th>
@@ -1230,7 +1213,7 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                     </th>
                   )}
                   <th className="py-2.5 px-3 min-w-[200px] border-r border-slate-700 text-purple-300">
-3. Comentario (Col H)
+                    3. Comentario (Col H)
                   </th>
                   {!isGlobalSearch && !isReadOnlyBackup && (
                     <th className="py-2.5 px-2 text-center w-20 text-slate-300">Filas</th>
