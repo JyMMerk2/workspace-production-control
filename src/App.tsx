@@ -192,7 +192,7 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
   const [headerVisible, setHeaderVisible] = useState<boolean>(true);
 
-  // === Paneles globales de Inventario: Abiertos por defecto ===
+  // === Paneles globales de Inventario: Abiertos por defecto (w-64 en columna fija) ===
   const [showInvLookupDrawer, setShowInvLookupDrawer] = useState<boolean>(true);
   const [invLookupQuery, setInvLookupQuery] = useState<string>('');
   const [invLookupLoading, setInvLookupLoading] = useState<boolean>(false);
@@ -229,6 +229,8 @@ export default function App() {
   const [invNoteScope, setInvNoteScope] = useState<'ALL' | 'SELECTED'>('ALL');
   const [invNoteSharedInput, setInvNoteSharedInput] = useState<string>('');
   const [invNoteSaving, setInvNoteSaving] = useState<boolean>(false);
+  const [invNotesSyncError, setInvNotesSyncError] = useState<string | null>(null);
+  const [invNotesRefreshing, setInvNotesRefreshing] = useState<boolean>(false);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [editingNoteText, setEditingNoteText] = useState<string>('');
   const [editingNoteScope, setEditingNoteScope] = useState<'ALL' | 'SELECTED'>('ALL');
@@ -247,7 +249,7 @@ export default function App() {
 
   const currentUserUpper = String(authenticatedUser || '').trim().toUpperCase();
 
-  // Cargar todos los usuarios disponibles desde Supabase (actividad + notas) + localStorage
+  // Cargar todos los usuarios disponibles desde Supabase + localStorage
   const loadKnownUsersFromSupabase = useCallback(async () => {
     const userSet = new Set<string>();
     if (currentUserUpper) userSet.add(currentUserUpper);
@@ -315,13 +317,20 @@ export default function App() {
     return Array.from(userSet).filter(Boolean).sort();
   }, [remoteUsersList, currentUserUpper]);
 
-  const loadSharedNotes = useCallback(async () => {
+  const loadSharedNotes = useCallback(async (manual = false) => {
+    if (manual) setInvNotesRefreshing(true);
     try {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from('boombah_announcements')
         .select('message')
         .eq('id', SHARED_NOTES_DB_ID)
         .maybeSingle();
+
+      if (error) {
+        setInvNotesSyncError(`Error al leer Supabase: ${error.message}`);
+        return;
+      }
+      setInvNotesSyncError(null);
       if (data?.message) {
         const parsed = JSON.parse(data.message);
         if (Array.isArray(parsed)) {
@@ -331,12 +340,17 @@ export default function App() {
           } catch {}
         }
       }
-    } catch {}
+    } catch (err: any) {
+      setInvNotesSyncError(`Error de red: ${err?.message || err}`);
+    } finally {
+      if (manual) setInvNotesRefreshing(false);
+    }
   }, []);
 
   useEffect(() => {
     if (!authenticatedUser) return;
     loadSharedNotes();
+
     const channel = supabase
       .channel('nave6-shared-notes-channel')
       .on(
@@ -354,6 +368,7 @@ export default function App() {
               const parsed = JSON.parse(row.message);
               if (Array.isArray(parsed)) {
                 setInvNotes(parsed);
+                setInvNotesSyncError(null);
                 try {
                   localStorage.setItem(SHARED_NOTES_CACHE_KEY, JSON.stringify(parsed));
                 } catch {}
@@ -363,8 +378,14 @@ export default function App() {
         }
       )
       .subscribe();
+
+    const pollInterval = setInterval(() => {
+      if (!document.hidden) loadSharedNotes();
+    }, 10000);
+
     return () => {
       supabase.removeChannel(channel);
+      clearInterval(pollInterval);
     };
   }, [authenticatedUser, loadSharedNotes]);
 
@@ -375,7 +396,7 @@ export default function App() {
         localStorage.setItem(SHARED_NOTES_CACHE_KEY, JSON.stringify(nextNotes));
       } catch {}
       try {
-        await supabase.from('boombah_announcements').upsert({
+        const { error } = await supabase.from('boombah_announcements').upsert({
           id: SHARED_NOTES_DB_ID,
           message: JSON.stringify(nextNotes),
           active: true,
@@ -383,7 +404,14 @@ export default function App() {
           updated_by: currentUserUpper || 'OPERADOR',
           updated_at: new Date().toISOString(),
         });
-      } catch {}
+        if (error) {
+          setInvNotesSyncError(`Error al guardar en Supabase: ${error.message}`);
+        } else {
+          setInvNotesSyncError(null);
+        }
+      } catch (err: any) {
+        setInvNotesSyncError(`Error al guardar en Supabase: ${err?.message || err}`);
+      }
     },
     [currentUserUpper]
   );
@@ -484,26 +512,29 @@ export default function App() {
     });
   }, [invNotes, currentUserUpper]);
 
-  const handleRunInvLookup = useCallback(async (overrideQuery?: string) => {
-    const q = (overrideQuery !== undefined ? overrideQuery : invLookupQuery).trim();
-    if (!q) {
-      setInvLookupResults([]);
-      setInvLookupSearched(false);
-      setInvEditingKey(null);
-      return;
-    }
-    setInvLookupLoading(true);
-    setInvLookupSearched(true);
-    try {
-      const res = await updateSheetRowGAS({ action: 'SEARCH_ITEM', query: q });
-      const list = Array.isArray(res?.items) ? res.items : res?.item ? [res.item] : [];
-      setInvLookupResults(list);
-    } catch {
-      setInvLookupResults([]);
-    } finally {
-      setInvLookupLoading(false);
-    }
-  }, [invLookupQuery]);
+  const handleRunInvLookup = useCallback(
+    async (overrideQuery?: string) => {
+      const q = (overrideQuery !== undefined ? overrideQuery : invLookupQuery).trim();
+      if (!q) {
+        setInvLookupResults([]);
+        setInvLookupSearched(false);
+        setInvEditingKey(null);
+        return;
+      }
+      setInvLookupLoading(true);
+      setInvLookupSearched(true);
+      try {
+        const res = await updateSheetRowGAS({ action: 'SEARCH_ITEM', query: q });
+        const list = Array.isArray(res?.items) ? res.items : res?.item ? [res.item] : [];
+        setInvLookupResults(list);
+      } catch {
+        setInvLookupResults([]);
+      } finally {
+        setInvLookupLoading(false);
+      }
+    },
+    [invLookupQuery]
+  );
 
   // Sugerencias automáticas en vivo al escribir + auto-limpieza al vaciar el input
   useEffect(() => {
@@ -1280,498 +1311,6 @@ export default function App() {
       {/* Ficha Ejecutiva Global de Colaborador */}
       <CollaboratorProfileGlobalHost onNavigateToLocation={handleNavigateToUserLocation} />
 
-      {/* Panel lateral izquierdo global de Inventario: Consultar Ítem (Abierto por defecto) */}
-      {isInventoryModule && showInvLookupDrawer && (
-        <div className="fixed top-16 left-0 bottom-0 w-full max-w-sm bg-[#0d1017]/98 border-r border-cyan-500/35 shadow-2xl z-[80] flex flex-col backdrop-blur-md">
-          <div className="p-3.5 border-b border-white/10 flex items-center justify-between bg-[#12161f]">
-            <div className="flex items-center gap-2 text-cyan-300 font-black text-xs uppercase tracking-wide">
-              <Search className="w-4 h-4" />
-              <span>Consulta Rápida de Ítems</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowInvLookupDrawer(false)}
-              title="Ocultar panel"
-              className="p-1 rounded-lg hover:bg-white/10 text-gray-400 hover:text-white cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="p-3 border-b border-white/10 flex gap-2">
-            <div className="relative flex-1">
-              <input
-                type="text"
-                placeholder="Código, SKU o descripción..."
-                value={invLookupQuery}
-                onChange={(e) => setInvLookupQuery(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && handleRunInvLookup()}
-                className="w-full pl-3 pr-7 py-1.5 rounded-xl bg-[#12161f] border border-white/15 text-xs text-white placeholder-gray-500 focus:border-[#00f2fe] outline-none"
-              />
-              {invLookupQuery && (
-                <button
-                  type="button"
-                  onClick={handleClearInvLookup}
-                  title="Limpiar búsqueda"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={() => handleRunInvLookup()}
-              disabled={invLookupLoading || !invLookupQuery.trim()}
-              className="px-3 py-1.5 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs cursor-pointer disabled:opacity-40"
-            >
-              {invLookupLoading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : 'Buscar'}
-            </button>
-          </div>
-          {invLookupFeedback && (
-            <div
-              className={`mx-3 mt-2 px-2.5 py-1.5 rounded-lg text-[11px] flex items-center justify-between gap-2 ${
-                invLookupFeedback.type === 'success'
-                  ? 'bg-emerald-500/15 border border-emerald-500/40 text-emerald-300'
-                  : 'bg-rose-500/15 border border-rose-500/40 text-rose-300'
-              }`}
-            >
-              <span>{invLookupFeedback.text}</span>
-              <button
-                type="button"
-                onClick={() => setInvLookupFeedback(null)}
-                className="hover:text-white cursor-pointer"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-          )}
-          <div className="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-2">
-            {invLookupLoading ? (
-              <div className="text-center py-8 text-xs text-[#00f2fe] font-bold">
-                Consultando inventario...
-              </div>
-            ) : invLookupResults.length > 0 ? (
-              invLookupResults.map((it, idx) => {
-                const itemKey = `${it.colB_Codigo || idx}_${idx}`;
-                const isValid = toBoolFlag(it.colA_Validado);
-                const isLocked = toBoolFlag(it.colI_Candado);
-                const isDigitado = toBoolFlag(it.colO_Digitado);
-                const comentario = String(it.colL_Comentario || '');
-                const enRevision = isValid && !isLocked && /\[REVISIÓN/i.test(comentario);
-                const isEditing = invEditingKey === itemKey;
-                const isSaving = invSavingKey === itemKey;
-
-                return (
-                  <div
-                    key={itemKey}
-                    className="p-2.5 rounded-xl bg-[#12161f] border border-white/10 text-xs space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-mono font-black text-cyan-300">
-                          {it.colB_Codigo || '—'}
-                        </span>
-                        {isValid && isLocked ? (
-                          <span className="inline-flex items-center gap-0.5 text-[9px] font-black text-rose-400 bg-rose-500/10 px-1.5 py-0.5 rounded border border-rose-500/30">
-                            <ShieldCheck className="w-2.5 h-2.5" /> Cerrado
-                          </span>
-                        ) : enRevision ? (
-                          <span className="inline-flex items-center gap-0.5 text-[9px] font-black text-orange-300 bg-orange-500/15 px-1.5 py-0.5 rounded border border-orange-500/40">
-                            <AlertTriangle className="w-2.5 h-2.5" /> Revisión
-                          </span>
-                        ) : isValid ? (
-                          <span className="inline-flex items-center gap-0.5 text-[9px] font-black text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/30">
-                            <CheckCircle2 className="w-2.5 h-2.5" /> OK
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-0.5 text-[9px] font-black text-amber-400 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/30">
-                            <Clock className="w-2.5 h-2.5" /> Pendiente
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                        {it.colH_Ubicacion || '-'}
-                      </span>
-                    </div>
-
-                    <div className="font-bold text-white leading-snug">{it.colC_Item || '—'}</div>
-
-                    {isEditing ? (
-                      <div className="space-y-1.5 pt-1 border-t border-white/10">
-                        <div className="grid grid-cols-2 gap-1.5 text-[10px]">
-                          <label className="flex flex-col text-gray-400">
-                            <span>NS</span>
-                            <input
-                              type="number"
-                              value={invEditDraft.ns}
-                              onChange={(e) =>
-                                setInvEditDraft((d) => ({ ...d, ns: e.target.value }))
-                              }
-                              className="px-2 py-1 rounded bg-[#0d1017] border border-white/15 text-white font-mono outline-none focus:border-[#00f2fe]"
-                            />
-                          </label>
-                          <label className="flex flex-col text-emerald-300">
-                            <span>Inv (Col E)</span>
-                            <input
-                              type="number"
-                              value={invEditDraft.almacen}
-                              onChange={(e) =>
-                                setInvEditDraft((d) => ({ ...d, almacen: e.target.value }))
-                              }
-                              className="px-2 py-1 rounded bg-[#0d1017] border border-white/15 text-white font-mono outline-none focus:border-emerald-400"
-                            />
-                          </label>
-                          <label className="flex flex-col text-rose-300">
-                            <span>Salida</span>
-                            <input
-                              type="number"
-                              value={invEditDraft.salida}
-                              onChange={(e) =>
-                                setInvEditDraft((d) => ({ ...d, salida: e.target.value }))
-                              }
-                              className="px-2 py-1 rounded bg-[#0d1017] border border-white/15 text-white font-mono outline-none focus:border-rose-400"
-                            />
-                          </label>
-                          <label className="flex flex-col text-purple-300">
-                            <span>Nave 7</span>
-                            <input
-                              type="number"
-                              value={invEditDraft.nave7}
-                              onChange={(e) =>
-                                setInvEditDraft((d) => ({ ...d, nave7: e.target.value }))
-                              }
-                              className="px-2 py-1 rounded bg-[#0d1017] border border-white/15 text-white font-mono outline-none focus:border-purple-400"
-                            />
-                          </label>
-                        </div>
-                        <input
-                          type="text"
-                          placeholder="Ubicación"
-                          value={invEditDraft.ubicacion}
-                          onChange={(e) =>
-                            setInvEditDraft((d) => ({
-                              ...d,
-                              ubicacion: e.target.value.toUpperCase(),
-                            }))
-                          }
-                          className="w-full px-2 py-1 rounded bg-[#0d1017] border border-white/15 text-[10px] text-white font-mono uppercase outline-none focus:border-amber-400"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Comentario..."
-                          value={invEditDraft.comentario}
-                          onChange={(e) =>
-                            setInvEditDraft((d) => ({ ...d, comentario: e.target.value }))
-                          }
-                          className="w-full px-2 py-1 rounded bg-[#0d1017] border border-white/15 text-[10px] text-white outline-none focus:border-amber-400"
-                        />
-                        <div className="flex gap-1.5 pt-0.5">
-                          <button
-                            type="button"
-                            disabled={isSaving}
-                            onClick={() => handleSaveLookupEdit(it, itemKey)}
-                            className="flex-1 inline-flex items-center justify-center gap-1 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-[#0b0e14] font-black text-[10px] cursor-pointer disabled:opacity-50"
-                          >
-                            {isSaving ? (
-                              <RefreshCw className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <Check className="w-3 h-3" />
-                            )}
-                            <span>Guardar</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isSaving}
-                            onClick={() => setInvEditingKey(null)}
-                            className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-gray-300 font-bold text-[10px] cursor-pointer"
-                          >
-                            Cancelar
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <>
-                        <div className="flex flex-wrap gap-2 text-[10px] font-mono text-gray-300 pt-1 border-t border-white/5">
-                          <span>NS: {it.colD_NetSuite ?? 0}</span>
-                          <span className="text-emerald-300">Inv: {it.colE_Newsoft ?? 0}</span>
-                          <span className="text-rose-300">Sal: {it.colG_Salida ?? 0}</span>
-                          <span className="text-purple-300">N7: {it.colN_Nave7 ?? 0}</span>
-                        </div>
-                        {comentario && (
-                          <div className="text-[10px] text-gray-400 truncate">{comentario}</div>
-                        )}
-                        <div className="flex items-center justify-between gap-1.5 pt-1">
-                          <button
-                            type="button"
-                            disabled={isSaving}
-                            onClick={() => handleLookupToggleDigitado(it, itemKey)}
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold cursor-pointer transition-colors ${
-                              isDigitado
-                                ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
-                                : 'bg-white/5 border-white/15 text-gray-400 hover:text-cyan-200'
-                            }`}
-                          >
-                            {isSaving ? (
-                              <RefreshCw className="w-2.5 h-2.5 animate-spin" />
-                            ) : (
-                              <Check className="w-2.5 h-2.5" />
-                            )}
-                            <span>{isDigitado ? 'Digitado' : 'Marcar Digitado'}</span>
-                          </button>
-                          {!isLocked && (
-                            <button
-                              type="button"
-                              onClick={() => handleStartLookupEdit(it, itemKey)}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[10px] font-bold cursor-pointer"
-                            >
-                              <Edit2 className="w-2.5 h-2.5" />
-                              <span>Editar</span>
-                            </button>
-                          )}
-                        </div>
-                      </>
-                    )}
-                  </div>
-                );
-              })
-            ) : invLookupSearched ? (
-              <div className="text-center py-8 text-xs text-gray-400">
-                No se encontraron ítems para "{invLookupQuery}".
-              </div>
-            ) : (
-              <div className="text-center py-8 text-xs text-gray-500">
-                Escribe un código o SKU y verás las sugerencias en vivo desde cualquier pestaña de Inventario.
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Panel lateral derecho global de Inventario: Notas Compartidas Permanentes (Abierto por defecto) */}
-      {isInventoryModule && showInvNotesDrawer && (
-        <div className="fixed top-16 right-0 bottom-0 w-full max-w-sm bg-[#0d1017]/98 border-l border-amber-500/35 shadow-2xl z-[80] flex flex-col backdrop-blur-md">
-          <div className="p-3.5 border-b border-white/10 flex items-center justify-between bg-[#12161f]">
-            <div className="flex items-center gap-2 text-amber-300 font-black text-xs uppercase tracking-wide">
-              <StickyNote className="w-4 h-4" />
-              <span>Notas Compartidas ({visibleInvNotes.length})</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowInvNotesDrawer(false)}
-              title="Ocultar panel"
-              className="p-1 rounded-lg hover:bg-white/10 text-gray-400 hover:text-white cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div className="p-3 border-b border-white/10 space-y-2 bg-[#12161f]/60">
-            <textarea
-              rows={3}
-              placeholder="Escribe una nota permanente (no se borra al cambiar de día)..."
-              value={invNoteText}
-              onChange={(e) => setInvNoteText(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-[#0d1017] border border-white/15 text-xs text-white placeholder-gray-500 focus:border-amber-400 outline-none resize-none"
-            />
-            <div className="flex items-center gap-2 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setInvNoteScope('ALL')}
-                className={`flex-1 inline-flex items-center justify-center gap-1 py-1 rounded-lg border font-bold cursor-pointer ${
-                  invNoteScope === 'ALL'
-                    ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
-                    : 'bg-white/5 border-white/10 text-gray-400'
-                }`}
-              >
-                <Users className="w-3 h-3" />
-                <span>Todos</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setInvNoteScope('SELECTED')}
-                className={`flex-1 inline-flex items-center justify-center gap-1 py-1 rounded-lg border font-bold cursor-pointer ${
-                  invNoteScope === 'SELECTED'
-                    ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
-                    : 'bg-white/5 border-white/10 text-gray-400'
-                }`}
-              >
-                <Lock className="w-3 h-3" />
-                <span>Específicos</span>
-              </button>
-            </div>
-            {invNoteScope === 'SELECTED' && (
-              <div className="space-y-1.5">
-                <input
-                  type="text"
-                  placeholder="Usuarios separados por coma..."
-                  value={invNoteSharedInput}
-                  onChange={(e) => setInvNoteSharedInput(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-[#0d1017] border border-white/15 text-[11px] text-white placeholder-gray-500 focus:border-amber-400 outline-none"
-                />
-                {knownCollaborators.length > 0 && (
-                  <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto custom-scrollbar">
-                    {knownCollaborators.map((u) => (
-                      <button
-                        key={u}
-                        type="button"
-                        onClick={() => {
-                          const current = invNoteSharedInput
-                            .split(',')
-                            .map((s) => s.trim().toUpperCase())
-                            .filter(Boolean);
-                          if (!current.includes(u)) {
-                            setInvNoteSharedInput([...current, u].join(', '));
-                          }
-                        }}
-                        className="px-1.5 py-0.5 rounded bg-white/5 hover:bg-amber-500/20 text-[9px] font-mono text-gray-300 border border-white/10 cursor-pointer"
-                      >
-                        +{u}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-            <button
-              type="button"
-              onClick={handleAddSharedNote}
-              disabled={invNoteSaving || !invNoteText.trim()}
-              className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#0b0e14] font-black text-xs cursor-pointer disabled:opacity-40"
-            >
-              {invNoteSaving ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Plus className="w-3.5 h-3.5" />
-              )}
-              <span>Guardar Nota Permanente</span>
-            </button>
-          </div>
-
-          <div className="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-2.5">
-            {visibleInvNotes.length === 0 ? (
-              <div className="text-center py-8 text-xs text-gray-500">
-                No hay notas visibles para tu usuario.
-              </div>
-            ) : (
-              visibleInvNotes.map((note) => {
-                const isEditingNote = editingNoteId === note.id;
-                return (
-                  <div
-                    key={note.id}
-                    className="p-3 rounded-xl bg-[#12161f] border border-white/10 space-y-1.5"
-                  >
-                    {isEditingNote ? (
-                      <div className="space-y-1.5">
-                        <textarea
-                          rows={3}
-                          value={editingNoteText}
-                          onChange={(e) => setEditingNoteText(e.target.value)}
-                          className="w-full px-2.5 py-1.5 rounded-lg bg-[#0d1017] border border-amber-400/60 text-xs text-white outline-none resize-none"
-                        />
-                        <div className="flex items-center gap-1.5 text-[10px]">
-                          <button
-                            type="button"
-                            onClick={() => setEditingNoteScope('ALL')}
-                            className={`flex-1 py-1 rounded border font-bold cursor-pointer ${
-                              editingNoteScope === 'ALL'
-                                ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
-                                : 'bg-white/5 border-white/10 text-gray-400'
-                            }`}
-                          >
-                            Todos
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingNoteScope('SELECTED')}
-                            className={`flex-1 py-1 rounded border font-bold cursor-pointer ${
-                              editingNoteScope === 'SELECTED'
-                                ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
-                                : 'bg-white/5 border-white/10 text-gray-400'
-                            }`}
-                          >
-                            Específicos
-                          </button>
-                        </div>
-                        {editingNoteScope === 'SELECTED' && (
-                          <input
-                            type="text"
-                            placeholder="Usuarios separados por coma..."
-                            value={editingNoteSharedInput}
-                            onChange={(e) => setEditingNoteSharedInput(e.target.value)}
-                            className="w-full px-2 py-1 rounded bg-[#0d1017] border border-white/15 text-[10px] text-white outline-none"
-                          />
-                        )}
-                        <div className="flex gap-1.5">
-                          <button
-                            type="button"
-                            onClick={handleSaveEditNote}
-                            className="flex-1 inline-flex items-center justify-center gap-1 py-1 rounded-lg bg-emerald-500 text-[#0b0e14] font-black text-[10px] cursor-pointer"
-                          >
-                            <Check className="w-3 h-3" />
-                            <span>Guardar</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingNoteId(null)}
-                            className="px-2.5 py-1 rounded-lg bg-white/10 text-gray-300 font-bold text-[10px] cursor-pointer"
-                          >
-                            Cancelar
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <>
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-                            <span className="font-black text-amber-300">{note.author}</span>
-                            <span className="text-gray-500 font-mono">• {note.createdAt}</span>
-                            {note.editedAt && (
-                              <span className="text-gray-500 font-mono">(edit. {note.editedAt})</span>
-                            )}
-                            <span
-                              className={`px-1.5 py-0.2 rounded font-bold border ${
-                                note.scope === 'ALL'
-                                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                                  : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
-                              }`}
-                            >
-                              {note.scope === 'ALL'
-                                ? 'Todos'
-                                : `Con: ${note.sharedWith.join(', ') || 'Solo tú'}`}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-0.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => handleStartEditNote(note)}
-                              title="Editar nota"
-                              className="p-1 rounded-md text-gray-400 hover:text-amber-300 hover:bg-amber-500/15 cursor-pointer"
-                            >
-                              <Edit2 className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteSharedNote(note.id)}
-                              title="Borrar nota manualmente"
-                              className="p-1 rounded-md text-gray-400 hover:text-rose-400 hover:bg-rose-500/15 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                        <p className="text-xs text-gray-200 whitespace-pre-wrap leading-relaxed">
-                          {note.text}
-                        </p>
-                      </>
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
-      )}
-
       {/* Botón flotante Volver cuando se navegó desde KPIs hacia el módulo de un colaborador */}
       {returnNavHistory && (
         <div className="fixed bottom-4 left-4 z-[95] flex items-center gap-1.5 rounded-full bg-[#12161f]/95 border-2 border-[#00f2fe] px-3.5 py-2 shadow-[0_0_25px_rgba(0,242,254,0.45)] backdrop-blur-md no-print">
@@ -1931,11 +1470,285 @@ export default function App() {
           onForceGlobalUpgrade={handleForceGlobalUpgrade}
         />
 
+        {/* Columna fija izquierda de Inventario: Consulta Rápida de Ítems (w-64, sin tapar nada) */}
+        {isInventoryModule && showInvLookupDrawer && (
+          <aside className="w-64 shrink-0 pt-16 bg-[#0d1017] border-r border-cyan-500/30 flex flex-col max-h-screen overflow-hidden">
+            <div className="p-2.5 border-b border-white/10 flex items-center justify-between bg-[#12161f]">
+              <div className="flex items-center gap-1.5 text-cyan-300 font-black text-[11px] uppercase tracking-wide truncate">
+                <Search className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Consulta Rápida</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowInvLookupDrawer(false)}
+                title="Ocultar panel"
+                className="p-1 rounded-lg hover:bg-white/10 text-gray-400 hover:text-white cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="p-2 border-b border-white/10 flex gap-1.5">
+              <div className="relative flex-1 min-w-0">
+                <input
+                  type="text"
+                  placeholder="Código o SKU..."
+                  value={invLookupQuery}
+                  onChange={(e) => setInvLookupQuery(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && handleRunInvLookup()}
+                  className="w-full pl-2.5 pr-6 py-1.5 rounded-lg bg-[#12161f] border border-white/15 text-[11px] text-white placeholder-gray-500 focus:border-[#00f2fe] outline-none"
+                />
+                {invLookupQuery && (
+                  <button
+                    type="button"
+                    onClick={handleClearInvLookup}
+                    title="Limpiar búsqueda"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => handleRunInvLookup()}
+                disabled={invLookupLoading || !invLookupQuery.trim()}
+                className="px-2 py-1.5 rounded-lg bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-[11px] cursor-pointer disabled:opacity-40 shrink-0"
+              >
+                {invLookupLoading ? (
+                  <RefreshCw className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Search className="w-3 h-3" />
+                )}
+              </button>
+            </div>
+            {invLookupFeedback && (
+              <div
+                className={`mx-2 mt-2 px-2 py-1 rounded-lg text-[10px] flex items-center justify-between gap-1 ${
+                  invLookupFeedback.type === 'success'
+                    ? 'bg-emerald-500/15 border border-emerald-500/40 text-emerald-300'
+                    : 'bg-rose-500/15 border border-rose-500/40 text-rose-300'
+                }`}
+              >
+                <span className="truncate">{invLookupFeedback.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setInvLookupFeedback(null)}
+                  className="hover:text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-2.5 h-2.5" />
+                </button>
+              </div>
+            )}
+            <div className="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-2">
+              {invLookupLoading ? (
+                <div className="text-center py-6 text-[11px] text-[#00f2fe] font-bold">
+                  Consultando...
+                </div>
+              ) : invLookupResults.length > 0 ? (
+                invLookupResults.map((it, idx) => {
+                  const itemKey = `${it.colB_Codigo || idx}_${idx}`;
+                  const isValid = toBoolFlag(it.colA_Validado);
+                  const isLocked = toBoolFlag(it.colI_Candado);
+                  const isDigitado = toBoolFlag(it.colO_Digitado);
+                  const comentario = String(it.colL_Comentario || '');
+                  const enRevision = isValid && !isLocked && /\[REVISIÓN/i.test(comentario);
+                  const isEditing = invEditingKey === itemKey;
+                  const isSaving = invSavingKey === itemKey;
+
+                  return (
+                    <div
+                      key={itemKey}
+                      className="p-2 rounded-xl bg-[#12161f] border border-white/10 text-[11px] space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-mono font-black text-cyan-300 truncate">
+                          {it.colB_Codigo || '—'}
+                        </span>
+                        <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
+                          {it.colH_Ubicacion || '-'}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1">
+                        {isValid && isLocked ? (
+                          <span className="inline-flex items-center gap-0.5 text-[9px] font-black text-rose-400 bg-rose-500/10 px-1.5 py-0.2 rounded border border-rose-500/30">
+                            <ShieldCheck className="w-2.5 h-2.5" /> Cerrado
+                          </span>
+                        ) : enRevision ? (
+                          <span className="inline-flex items-center gap-0.5 text-[9px] font-black text-orange-300 bg-orange-500/15 px-1.5 py-0.2 rounded border border-orange-500/40">
+                            <AlertTriangle className="w-2.5 h-2.5" /> Revisión
+                          </span>
+                        ) : isValid ? (
+                          <span className="inline-flex items-center gap-0.5 text-[9px] font-black text-emerald-400 bg-emerald-500/10 px-1.5 py-0.2 rounded border border-emerald-500/30">
+                            <CheckCircle2 className="w-2.5 h-2.5" /> OK
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-0.5 text-[9px] font-black text-amber-400 bg-amber-500/10 px-1.5 py-0.2 rounded border border-amber-500/30">
+                            <Clock className="w-2.5 h-2.5" /> Pendiente
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="font-bold text-white leading-snug text-[11px]">
+                        {it.colC_Item || '—'}
+                      </div>
+
+                      {isEditing ? (
+                        <div className="space-y-1.5 pt-1 border-t border-white/10">
+                          <div className="grid grid-cols-2 gap-1 text-[10px]">
+                            <label className="flex flex-col text-gray-400">
+                              <span>NS</span>
+                              <input
+                                type="number"
+                                value={invEditDraft.ns}
+                                onChange={(e) =>
+                                  setInvEditDraft((d) => ({ ...d, ns: e.target.value }))
+                                }
+                                className="px-1.5 py-0.5 rounded bg-[#0d1017] border border-white/15 text-white font-mono outline-none focus:border-[#00f2fe]"
+                              />
+                            </label>
+                            <label className="flex flex-col text-emerald-300">
+                              <span>Inv (E)</span>
+                              <input
+                                type="number"
+                                value={invEditDraft.almacen}
+                                onChange={(e) =>
+                                  setInvEditDraft((d) => ({ ...d, almacen: e.target.value }))
+                                }
+                                className="px-1.5 py-0.5 rounded bg-[#0d1017] border border-white/15 text-white font-mono outline-none focus:border-emerald-400"
+                              />
+                            </label>
+                            <label className="flex flex-col text-rose-300">
+                              <span>Sal (G)</span>
+                              <input
+                                type="number"
+                                value={invEditDraft.salida}
+                                onChange={(e) =>
+                                  setInvEditDraft((d) => ({ ...d, salida: e.target.value }))
+                                }
+                                className="px-1.5 py-0.5 rounded bg-[#0d1017] border border-white/15 text-white font-mono outline-none focus:border-rose-400"
+                              />
+                            </label>
+                            <label className="flex flex-col text-purple-300">
+                              <span>N7 (N)</span>
+                              <input
+                                type="number"
+                                value={invEditDraft.nave7}
+                                onChange={(e) =>
+                                  setInvEditDraft((d) => ({ ...d, nave7: e.target.value }))
+                                }
+                                className="px-1.5 py-0.5 rounded bg-[#0d1017] border border-white/15 text-white font-mono outline-none focus:border-purple-400"
+                              />
+                            </label>
+                          </div>
+                          <input
+                            type="text"
+                            placeholder="Ubicación"
+                            value={invEditDraft.ubicacion}
+                            onChange={(e) =>
+                              setInvEditDraft((d) => ({
+                                ...d,
+                                ubicacion: e.target.value.toUpperCase(),
+                              }))
+                            }
+                            className="w-full px-1.5 py-0.5 rounded bg-[#0d1017] border border-white/15 text-[10px] text-white font-mono uppercase outline-none focus:border-amber-400"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Comentario..."
+                            value={invEditDraft.comentario}
+                            onChange={(e) =>
+                              setInvEditDraft((d) => ({ ...d, comentario: e.target.value }))
+                            }
+                            className="w-full px-1.5 py-0.5 rounded bg-[#0d1017] border border-white/15 text-[10px] text-white outline-none focus:border-amber-400"
+                          />
+                          <div className="flex gap-1 pt-0.5">
+                            <button
+                              type="button"
+                              disabled={isSaving}
+                              onClick={() => handleSaveLookupEdit(it, itemKey)}
+                              className="flex-1 inline-flex items-center justify-center gap-1 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-[#0b0e14] font-black text-[10px] cursor-pointer disabled:opacity-50"
+                            >
+                              {isSaving ? (
+                                <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                              ) : (
+                                <Check className="w-2.5 h-2.5" />
+                              )}
+                              <span>Guardar</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSaving}
+                              onClick={() => setInvEditingKey(null)}
+                              className="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-gray-300 font-bold text-[10px] cursor-pointer"
+                            >
+                              No
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10px] font-mono text-gray-300 pt-1 border-t border-white/5">
+                            <span>NS: {it.colD_NetSuite ?? 0}</span>
+                            <span className="text-emerald-300">Inv: {it.colE_Newsoft ?? 0}</span>
+                            <span className="text-rose-300">Sal: {it.colG_Salida ?? 0}</span>
+                            <span className="text-purple-300">N7: {it.colN_Nave7 ?? 0}</span>
+                          </div>
+                          {comentario && (
+                            <div className="text-[10px] text-gray-400 truncate">{comentario}</div>
+                          )}
+                          <div className="flex items-center justify-between gap-1 pt-1">
+                            <button
+                              type="button"
+                              disabled={isSaving}
+                              onClick={() => handleLookupToggleDigitado(it, itemKey)}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[9px] font-bold cursor-pointer transition-colors ${
+                                isDigitado
+                                  ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                                  : 'bg-white/5 border-white/15 text-gray-400 hover:text-cyan-200'
+                              }`}
+                            >
+                              {isSaving ? (
+                                <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                              ) : (
+                                <Check className="w-2.5 h-2.5" />
+                              )}
+                              <span>{isDigitado ? 'Digitado' : 'Marcar'}</span>
+                            </button>
+                            {!isLocked && (
+                              <button
+                                type="button"
+                                onClick={() => handleStartLookupEdit(it, itemKey)}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[9px] font-bold cursor-pointer"
+                              >
+                                <Edit2 className="w-2.5 h-2.5" />
+                                <span>Editar</span>
+                              </button>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })
+              ) : invLookupSearched ? (
+                <div className="text-center py-6 text-[11px] text-gray-400">
+                  Sin resultados para "{invLookupQuery}".
+                </div>
+              ) : (
+                <div className="text-center py-6 text-[11px] text-gray-500 px-1">
+                  Escribe un código o SKU para ver sugerencias en vivo.
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
+
         <main className="flex-1 min-w-0 flex flex-col overflow-y-auto custom-scrollbar pt-16">
           {!isInventoryModule && <MemoizedProductionToolbar />}
           {!isInventoryModule && <MemoizedFeaturesTicker onOpenHistory={handleOpenUpdatesHistory} />}
 
-          {/* Barra superior fija compacta de Inventario (ocupa el lugar de Novedades) */}
+          {/* Barra superior fija compacta de Inventario */}
           {isInventoryModule && (
             <div className="sticky top-0 z-30 bg-[#0d1017]/95 backdrop-blur-md border-b border-white/10 px-3 md:px-5 py-1.5 flex items-center justify-between gap-2">
               <button
@@ -2072,6 +1885,253 @@ export default function App() {
             )}
           </div>
         </main>
+
+        {/* Columna fija derecha de Inventario: Notas Compartidas Permanentes (w-64, sin tapar nada) */}
+        {isInventoryModule && showInvNotesDrawer && (
+          <aside className="w-64 shrink-0 pt-16 bg-[#0d1017] border-l border-amber-500/30 flex flex-col max-h-screen overflow-hidden">
+            <div className="p-2.5 border-b border-white/10 flex items-center justify-between bg-[#12161f]">
+              <div className="flex items-center gap-1.5 text-amber-300 font-black text-[11px] uppercase tracking-wide truncate">
+                <StickyNote className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Notas ({visibleInvNotes.length})</span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => loadSharedNotes(true)}
+                  title="Actualizar notas desde Supabase"
+                  className="p-1 rounded-lg hover:bg-white/10 text-gray-400 hover:text-amber-300 cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`w-3 h-3 ${invNotesRefreshing ? 'animate-spin text-amber-300' : ''}`}
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowInvNotesDrawer(false)}
+                  title="Ocultar panel"
+                  className="p-1 rounded-lg hover:bg-white/10 text-gray-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {invNotesSyncError && (
+              <div className="mx-2 mt-2 px-2 py-1 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 text-[10px]">
+                {invNotesSyncError}
+              </div>
+            )}
+
+            <div className="p-2 border-b border-white/10 space-y-1.5 bg-[#12161f]/60">
+              <textarea
+                rows={2}
+                placeholder="Nota permanente..."
+                value={invNoteText}
+                onChange={(e) => setInvNoteText(e.target.value)}
+                className="w-full px-2.5 py-1.5 rounded-lg bg-[#0d1017] border border-white/15 text-[11px] text-white placeholder-gray-500 focus:border-amber-400 outline-none resize-none"
+              />
+              <div className="flex items-center gap-1 text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => setInvNoteScope('ALL')}
+                  className={`flex-1 inline-flex items-center justify-center gap-1 py-1 rounded border font-bold cursor-pointer ${
+                    invNoteScope === 'ALL'
+                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                      : 'bg-white/5 border-white/10 text-gray-400'
+                  }`}
+                >
+                  <Users className="w-2.5 h-2.5" />
+                  <span>Todos</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInvNoteScope('SELECTED')}
+                  className={`flex-1 inline-flex items-center justify-center gap-1 py-1 rounded border font-bold cursor-pointer ${
+                    invNoteScope === 'SELECTED'
+                      ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
+                      : 'bg-white/5 border-white/10 text-gray-400'
+                  }`}
+                >
+                  <Lock className="w-2.5 h-2.5" />
+                  <span>Específicos</span>
+                </button>
+              </div>
+              {invNoteScope === 'SELECTED' && (
+                <div className="space-y-1">
+                  <input
+                    type="text"
+                    placeholder="Usuarios por coma..."
+                    value={invNoteSharedInput}
+                    onChange={(e) => setInvNoteSharedInput(e.target.value)}
+                    className="w-full px-2 py-1 rounded bg-[#0d1017] border border-white/15 text-[10px] text-white placeholder-gray-500 focus:border-amber-400 outline-none"
+                  />
+                  {knownCollaborators.length > 0 && (
+                    <div className="flex flex-wrap gap-1 max-h-16 overflow-y-auto custom-scrollbar">
+                      {knownCollaborators.map((u) => (
+                        <button
+                          key={u}
+                          type="button"
+                          onClick={() => {
+                            const current = invNoteSharedInput
+                              .split(',')
+                              .map((s) => s.trim().toUpperCase())
+                              .filter(Boolean);
+                            if (!current.includes(u)) {
+                              setInvNoteSharedInput([...current, u].join(', '));
+                            }
+                          }}
+                          className="px-1 py-0.5 rounded bg-white/5 hover:bg-amber-500/20 text-[9px] font-mono text-gray-300 border border-white/10 cursor-pointer"
+                        >
+                          +{u}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={handleAddSharedNote}
+                disabled={invNoteSaving || !invNoteText.trim()}
+                className="w-full inline-flex items-center justify-center gap-1 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-[#0b0e14] font-black text-[11px] cursor-pointer disabled:opacity-40"
+              >
+                {invNoteSaving ? (
+                  <RefreshCw className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Plus className="w-3 h-3" />
+                )}
+                <span>Guardar Nota</span>
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-2">
+              {visibleInvNotes.length === 0 ? (
+                <div className="text-center py-6 text-[11px] text-gray-500">
+                  No hay notas visibles.
+                </div>
+              ) : (
+                visibleInvNotes.map((note) => {
+                  const isEditingNote = editingNoteId === note.id;
+                  return (
+                    <div
+                      key={note.id}
+                      className="p-2.5 rounded-xl bg-[#12161f] border border-white/10 space-y-1.5"
+                    >
+                      {isEditingNote ? (
+                        <div className="space-y-1.5">
+                          <textarea
+                            rows={3}
+                            value={editingNoteText}
+                            onChange={(e) => setEditingNoteText(e.target.value)}
+                            className="w-full px-2 py-1 rounded bg-[#0d1017] border border-amber-400/60 text-[11px] text-white outline-none resize-none"
+                          />
+                          <div className="flex items-center gap-1 text-[9px]">
+                            <button
+                              type="button"
+                              onClick={() => setEditingNoteScope('ALL')}
+                              className={`flex-1 py-0.5 rounded border font-bold cursor-pointer ${
+                                editingNoteScope === 'ALL'
+                                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                                  : 'bg-white/5 border-white/10 text-gray-400'
+                              }`}
+                            >
+                              Todos
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingNoteScope('SELECTED')}
+                              className={`flex-1 py-0.5 rounded border font-bold cursor-pointer ${
+                                editingNoteScope === 'SELECTED'
+                                  ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
+                                  : 'bg-white/5 border-white/10 text-gray-400'
+                              }`}
+                            >
+                              Específicos
+                            </button>
+                          </div>
+                          {editingNoteScope === 'SELECTED' && (
+                            <input
+                              type="text"
+                              placeholder="Usuarios por coma..."
+                              value={editingNoteSharedInput}
+                              onChange={(e) => setEditingNoteSharedInput(e.target.value)}
+                              className="w-full px-1.5 py-0.5 rounded bg-[#0d1017] border border-white/15 text-[10px] text-white outline-none"
+                            />
+                          )}
+                          <div className="flex gap-1">
+                            <button
+                              type="button"
+                              onClick={handleSaveEditNote}
+                              className="flex-1 inline-flex items-center justify-center gap-1 py-1 rounded bg-emerald-500 text-[#0b0e14] font-black text-[10px] cursor-pointer"
+                            >
+                              <Check className="w-2.5 h-2.5" />
+                              <span>Guardar</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingNoteId(null)}
+                              className="px-2 py-1 rounded bg-white/10 text-gray-300 font-bold text-[10px] cursor-pointer"
+                            >
+                              No
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex items-start justify-between gap-1">
+                            <div className="flex flex-col gap-0.5 text-[9px] min-w-0">
+                              <span className="font-black text-amber-300 truncate">
+                                {note.author}
+                              </span>
+                              <span className="text-gray-500 font-mono">
+                                {note.createdAt}
+                                {note.editedAt ? ` (ed. ${note.editedAt})` : ''}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleStartEditNote(note)}
+                                title="Editar nota"
+                                className="p-0.5 rounded text-gray-400 hover:text-amber-300 hover:bg-amber-500/15 cursor-pointer"
+                              >
+                                <Edit2 className="w-2.5 h-2.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSharedNote(note.id)}
+                                title="Borrar nota manualmente"
+                                className="p-0.5 rounded text-gray-400 hover:text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                          <div>
+                            <span
+                              className={`inline-block px-1.5 py-0.2 rounded text-[9px] font-bold border ${
+                                note.scope === 'ALL'
+                                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                  : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                              }`}
+                            >
+                              {note.scope === 'ALL'
+                                ? 'Todos'
+                                : `Con: ${note.sharedWith.join(', ') || 'Solo tú'}`}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-gray-200 whitespace-pre-wrap leading-relaxed break-words">
+                            {note.text}
+                          </p>
+                        </>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </aside>
+        )}
       </div>
     </div>
   );
