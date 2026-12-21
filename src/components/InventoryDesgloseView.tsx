@@ -1003,7 +1003,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   };
 
   const parsedLotesActivos: ParsedLoteActivo[] = useMemo(() => {
-    return lotesActivos.map((itemLote) => {
+    const mapped = lotesActivos.map((itemLote, originalIndex) => {
       const userKey = itemLote.usuario.trim().toLowerCase();
       const theme = getStableUserTheme(userKey);
 
@@ -1022,15 +1022,28 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       }
 
       return {
-        ...itemLote,
-        theme,
-        initials: getInitials(itemLote.usuario),
-        targetQty: qty,
-        targetLocation: locationFilter,
-        matchedRows,
-        matchCount: matchedRows.length,
+        originalIndex,
+        data: {
+          ...itemLote,
+          theme,
+          initials: getInitials(itemLote.usuario),
+          targetQty: qty,
+          targetLocation: locationFilter,
+          matchedRows,
+          matchCount: matchedRows.length,
+        },
       };
     });
+
+    mapped.sort((a, b) => {
+      const userA = a.data.usuario.trim().toUpperCase();
+      const userB = b.data.usuario.trim().toUpperCase();
+      const cmp = userA.localeCompare(userB, 'es', { sensitivity: 'base' });
+      if (cmp !== 0) return cmp;
+      return a.originalIndex - b.originalIndex;
+    });
+
+    return mapped.map((entry) => entry.data);
   }, [lotesActivos, items]);
 
   const getMatchLoteForRow = useCallback(
