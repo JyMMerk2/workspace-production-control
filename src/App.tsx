@@ -17,6 +17,7 @@ import {
   Check,
   ShieldCheck,
   AlertTriangle,
+  BellRing,
 } from 'lucide-react';
 import { supabase } from './data/supabaseClient';
 import { TabType, DashboardData, ThemeType } from './types';
@@ -72,6 +73,7 @@ const GLOBAL_APP_VERSION_KEY = 'boombah_global_app_version';
 const SNOOZE_DURATION_MS = 60 * 1000; // 1 minuto
 const SHARED_NOTES_DB_ID = 'global_nave6_shared_notes';
 const SHARED_NOTES_CACHE_KEY = 'nave6_shared_notes_cache_v1';
+const SEEN_MENTIONS_CACHE_KEY = 'nave6_seen_mentions_v1';
 
 interface SavedNavState {
   tab: TabType;
@@ -85,9 +87,59 @@ interface InventorySharedNote {
   text: string;
   scope: 'ALL' | 'SELECTED';
   sharedWith: string[];
+  mentions?: string[];
   createdAt: string;
   timestamp: number;
   editedAt?: string;
+}
+
+function extractMentionsFromText(text: string, users: string[]): string[] {
+  const upperText = text.toUpperCase();
+  const matched = new Set<string>();
+  users.forEach((u) => {
+    const clean = u.trim().toUpperCase();
+    if (!clean) return;
+    if (upperText.includes(`@${clean}`)) {
+      matched.add(clean);
+    }
+  });
+  return Array.from(matched);
+}
+
+function renderNoteTextWithMentions(
+  text: string,
+  knownUsers: string[],
+  currentUserUpper: string
+) {
+  if (!text) return null;
+  const sortedUsers = [...knownUsers].filter(Boolean).sort((a, b) => b.length - a.length);
+  if (sortedUsers.length === 0) return text;
+
+  const escaped = sortedUsers.map((u) => u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const regex = new RegExp(`(@(?:${escaped.join('|')}))`, 'gi');
+  const parts = text.split(regex);
+
+  return parts.map((part, idx) => {
+    if (part.startsWith('@')) {
+      const mentionedName = part.slice(1).trim().toUpperCase();
+      const isMe =
+        mentionedName === currentUserUpper ||
+        (currentUserUpper && currentUserUpper.includes(mentionedName));
+      return (
+        <span
+          key={idx}
+          className={`inline-block px-1 py-0 rounded font-black ${
+            isMe
+              ? 'bg-rose-500/25 text-rose-200 border border-rose-400/50'
+              : 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/40'
+          }`}
+        >
+          {part}
+        </span>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
 }
 
 function getInitialNavState(): SavedNavState {
@@ -232,6 +284,21 @@ export default function App() {
   const [editingNoteSharedInput, setEditingNoteSharedInput] = useState<string>('');
   const [remoteUsersList, setRemoteUsersList] = useState<string[]>([]);
 
+  // === Estados de @menciones y notificaciones ===
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [editMentionQuery, setEditMentionQuery] = useState<string | null>(null);
+  const [seenMentionIds, setSeenMentionIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem(SEEN_MENTIONS_CACHE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+  const [activeMentionToast, setActiveMentionToast] = useState<InventorySharedNote | null>(null);
+
   const isInventoryModule = useMemo(() => {
     const t = String(activeTab);
     return (
@@ -295,6 +362,9 @@ export default function App() {
       (n.sharedWith || []).forEach((s) => {
         if (s) userSet.add(s.trim().toUpperCase());
       });
+      (n.mentions || []).forEach((m) => {
+        if (m) userSet.add(m.trim().toUpperCase());
+      });
     });
 
     setRemoteUsersList(Array.from(userSet).sort());
@@ -311,6 +381,52 @@ export default function App() {
     if (currentUserUpper) userSet.add(currentUserUpper);
     return Array.from(userSet).filter(Boolean).sort();
   }, [remoteUsersList, currentUserUpper]);
+
+  const mentionSuggestions = useMemo(() => {
+    if (mentionQuery === null) return [];
+    const q = mentionQuery.trim().toUpperCase();
+    return knownCollaborators.filter((u) => !q || u.includes(q)).slice(0, 8);
+  }, [mentionQuery, knownCollaborators]);
+
+  const editMentionSuggestions = useMemo(() => {
+    if (editMentionQuery === null) return [];
+    const q = editMentionQuery.trim().toUpperCase();
+    return knownCollaborators.filter((u) => !q || u.includes(q)).slice(0, 8);
+  }, [editMentionQuery, knownCollaborators]);
+
+  const handleNoteTextChange = (val: string) => {
+    setInvNoteText(val);
+    const match = val.match(/@([^\s@]*)$/);
+    setMentionQuery(match ? match[1] : null);
+  };
+
+  const handleInsertMention = (username: string) => {
+    setInvNoteText((prev) => prev.replace(/@([^\s@]*)$/, `@${username} `));
+    setMentionQuery(null);
+  };
+
+  const handleEditNoteTextChange = (val: string) => {
+    setEditingNoteText(val);
+    const match = val.match(/@([^\s@]*)$/);
+    setEditMentionQuery(match ? match[1] : null);
+  };
+
+  const handleInsertEditMention = (username: string) => {
+    setEditingNoteText((prev) => prev.replace(/@([^\s@]*)$/, `@${username} `));
+    setEditMentionQuery(null);
+  };
+
+  const markMentionSeen = useCallback((noteId: string) => {
+    setSeenMentionIds((prev) => {
+      if (prev.includes(noteId)) return prev;
+      const next = [...prev, noteId];
+      try {
+        localStorage.setItem(SEEN_MENTIONS_CACHE_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+    setActiveMentionToast((prev) => (prev?.id === noteId ? null : prev));
+  }, []);
 
   const loadSharedNotes = useCallback(async (manual = false) => {
     if (manual) setInvNotesRefreshing(true);
@@ -414,15 +530,17 @@ export default function App() {
   const handleAddSharedNote = async () => {
     const cleanText = invNoteText.trim();
     if (!cleanText || !currentUserUpper) return;
+    const mentions = extractMentionsFromText(cleanText, knownCollaborators);
     const sharedList =
       invNoteScope === 'SELECTED'
         ? Array.from(
-            new Set(
-              invNoteSharedInput
+            new Set([
+              ...invNoteSharedInput
                 .split(',')
                 .map((s) => s.trim().toUpperCase())
-                .filter(Boolean)
-            )
+                .filter(Boolean),
+              ...mentions,
+            ])
           )
         : [];
     const newNote: InventorySharedNote = {
@@ -431,6 +549,7 @@ export default function App() {
       text: cleanText,
       scope: invNoteScope,
       sharedWith: sharedList,
+      mentions,
       createdAt: new Date().toLocaleString('es-DO', {
         day: '2-digit',
         month: 'short',
@@ -444,6 +563,7 @@ export default function App() {
       await persistSharedNotes([newNote, ...invNotes]);
       setInvNoteText('');
       setInvNoteSharedInput('');
+      setMentionQuery(null);
     } finally {
       setInvNoteSaving(false);
     }
@@ -454,19 +574,22 @@ export default function App() {
     setEditingNoteText(note.text);
     setEditingNoteScope(note.scope);
     setEditingNoteSharedInput((note.sharedWith || []).join(', '));
+    setEditMentionQuery(null);
   };
 
   const handleSaveEditNote = async () => {
     if (!editingNoteId || !editingNoteText.trim()) return;
+    const mentions = extractMentionsFromText(editingNoteText.trim(), knownCollaborators);
     const sharedList =
       editingNoteScope === 'SELECTED'
         ? Array.from(
-            new Set(
-              editingNoteSharedInput
+            new Set([
+              ...editingNoteSharedInput
                 .split(',')
                 .map((s) => s.trim().toUpperCase())
-                .filter(Boolean)
-            )
+                .filter(Boolean),
+              ...mentions,
+            ])
           )
         : [];
     const editedAt = new Date().toLocaleString('es-DO', {
@@ -482,6 +605,7 @@ export default function App() {
             text: editingNoteText.trim(),
             scope: editingNoteScope,
             sharedWith: sharedList,
+            mentions,
             editedAt,
           }
         : n
@@ -490,6 +614,7 @@ export default function App() {
     setEditingNoteId(null);
     setEditingNoteText('');
     setEditingNoteSharedInput('');
+    setEditMentionQuery(null);
   };
 
   const handleDeleteSharedNote = async (id: string) => {
@@ -500,12 +625,37 @@ export default function App() {
     return invNotes.filter((n) => {
       if (n.scope === 'ALL') return true;
       if (n.author.trim().toUpperCase() === currentUserUpper) return true;
-      return (n.sharedWith || []).some((u) => {
+      const sharedMatch = (n.sharedWith || []).some((u) => {
         const nu = u.trim().toUpperCase();
         return nu === currentUserUpper || currentUserUpper.includes(nu);
       });
+      const mentionMatch = (n.mentions || []).some((u) => {
+        const nu = u.trim().toUpperCase();
+        return nu === currentUserUpper || currentUserUpper.includes(nu);
+      });
+      return sharedMatch || mentionMatch;
     });
   }, [invNotes, currentUserUpper]);
+
+  const unreadMentions = useMemo(() => {
+    if (!currentUserUpper) return [];
+    return visibleInvNotes.filter((n) => {
+      if (n.author.trim().toUpperCase() === currentUserUpper) return false;
+      if (seenMentionIds.includes(n.id)) return false;
+      const inArray = (n.mentions || []).some((u) => {
+        const nu = u.trim().toUpperCase();
+        return nu === currentUserUpper || currentUserUpper.includes(nu);
+      });
+      const inText = n.text.toUpperCase().includes(`@${currentUserUpper}`);
+      return inArray || inText;
+    });
+  }, [visibleInvNotes, currentUserUpper, seenMentionIds]);
+
+  useEffect(() => {
+    if (unreadMentions.length > 0 && !activeMentionToast) {
+      setActiveMentionToast(unreadMentions[0]);
+    }
+  }, [unreadMentions, activeMentionToast]);
 
   const handleRunInvLookup = useCallback(
     async (overrideQuery?: string) => {
@@ -1306,6 +1456,47 @@ export default function App() {
       {/* Ficha Ejecutiva Global de Colaborador */}
       <CollaboratorProfileGlobalHost onNavigateToLocation={handleNavigateToUserLocation} />
 
+      {/* Toast flotante cuando mencionan al usuario actual en una nota */}
+      {activeMentionToast && (
+        <div className="fixed bottom-4 right-4 z-[96] max-w-sm bg-[#12161f]/98 border-2 border-rose-400/70 rounded-2xl p-3.5 shadow-[0_0_30px_rgba(244,63,94,0.35)] backdrop-blur-md space-y-2">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2 text-rose-300 font-black text-xs uppercase tracking-wide">
+              <BellRing className="w-4 h-4 animate-bounce shrink-0" />
+              <span>{activeMentionToast.author} te mencionó</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => markMentionSeen(activeMentionToast.id)}
+              className="text-gray-400 hover:text-white cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <p className="text-xs text-gray-200 line-clamp-3 leading-relaxed">
+            {activeMentionToast.text}
+          </p>
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => markMentionSeen(activeMentionToast.id)}
+              className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-gray-300 text-[11px] font-bold cursor-pointer"
+            >
+              OK
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowInvNotesDrawer(true);
+                markMentionSeen(activeMentionToast.id);
+              }}
+              className="px-3 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-[11px] font-black cursor-pointer"
+            >
+              Ver nota
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Botón flotante Volver cuando se navegó desde KPIs hacia el módulo de un colaborador */}
       {returnNavHistory && (
         <div className="fixed bottom-4 left-4 z-[95] flex items-center gap-1.5 rounded-full bg-[#12161f]/95 border-2 border-[#00f2fe] px-3.5 py-2 shadow-[0_0_25px_rgba(0,242,254,0.45)] backdrop-blur-md no-print">
@@ -1770,6 +1961,11 @@ export default function App() {
               >
                 <StickyNote className="w-3.5 h-3.5" />
                 <span>Notas Compartidas ({visibleInvNotes.length})</span>
+                {unreadMentions.length > 0 && (
+                  <span className="ml-1 px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-black animate-pulse">
+                    @{unreadMentions.length}
+                  </span>
+                )}
               </button>
             </div>
           )}
@@ -1918,13 +2114,29 @@ export default function App() {
             )}
 
             <div className="p-2 border-b border-white/10 space-y-1.5 bg-[#12161f]/60">
-              <textarea
-                rows={2}
-                placeholder="Nota permanente..."
-                value={invNoteText}
-                onChange={(e) => setInvNoteText(e.target.value)}
-                className="w-full px-2.5 py-1.5 rounded-lg bg-[#0d1017] border border-white/15 text-[11px] text-white placeholder-gray-500 focus:border-amber-400 outline-none resize-none"
-              />
+              <div className="relative">
+                <textarea
+                  rows={2}
+                  placeholder="Nota permanente... usa @ para mencionar"
+                  value={invNoteText}
+                  onChange={(e) => handleNoteTextChange(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-[#0d1017] border border-white/15 text-[11px] text-white placeholder-gray-500 focus:border-amber-400 outline-none resize-none"
+                />
+                {mentionSuggestions.length > 0 && (
+                  <div className="absolute left-0 right-0 top-full mt-0.5 z-50 bg-[#12161f] border border-cyan-500/40 rounded-lg shadow-xl max-h-36 overflow-y-auto custom-scrollbar">
+                    {mentionSuggestions.map((u) => (
+                      <button
+                        key={u}
+                        type="button"
+                        onClick={() => handleInsertMention(u)}
+                        className="w-full text-left px-2.5 py-1 text-[10px] font-bold text-cyan-200 hover:bg-cyan-500/20 cursor-pointer truncate"
+                      >
+                        @{u}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
               <div className="flex items-center gap-1 text-[10px]">
                 <button
                   type="button"
@@ -2007,19 +2219,40 @@ export default function App() {
               ) : (
                 visibleInvNotes.map((note) => {
                   const isEditingNote = editingNoteId === note.id;
+                  const isUnreadMention = unreadMentions.some((u) => u.id === note.id);
                   return (
                     <div
                       key={note.id}
-                      className="p-2.5 rounded-xl bg-[#12161f] border border-white/10 space-y-1.5"
+                      className={`p-2.5 rounded-xl bg-[#12161f] border space-y-1.5 ${
+                        isUnreadMention
+                          ? 'border-rose-400/70 shadow-[0_0_12px_rgba(244,63,94,0.2)]'
+                          : 'border-white/10'
+                      }`}
                     >
                       {isEditingNote ? (
                         <div className="space-y-1.5">
-                          <textarea
-                            rows={3}
-                            value={editingNoteText}
-                            onChange={(e) => setEditingNoteText(e.target.value)}
-                            className="w-full px-2 py-1 rounded bg-[#0d1017] border border-amber-400/60 text-[11px] text-white outline-none resize-none"
-                          />
+                          <div className="relative">
+                            <textarea
+                              rows={3}
+                              value={editingNoteText}
+                              onChange={(e) => handleEditNoteTextChange(e.target.value)}
+                              className="w-full px-2 py-1 rounded bg-[#0d1017] border border-amber-400/60 text-[11px] text-white outline-none resize-none"
+                            />
+                            {editMentionSuggestions.length > 0 && (
+                              <div className="absolute left-0 right-0 top-full mt-0.5 z-50 bg-[#12161f] border border-cyan-500/40 rounded-lg shadow-xl max-h-32 overflow-y-auto custom-scrollbar">
+                                {editMentionSuggestions.map((u) => (
+                                  <button
+                                    key={u}
+                                    type="button"
+                                    onClick={() => handleInsertEditMention(u)}
+                                    className="w-full text-left px-2.5 py-1 text-[10px] font-bold text-cyan-200 hover:bg-cyan-500/20 cursor-pointer truncate"
+                                  >
+                                    @{u}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
                           <div className="flex items-center gap-1 text-[9px]">
                             <button
                               type="button"
@@ -2064,7 +2297,10 @@ export default function App() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => setEditingNoteId(null)}
+                              onClick={() => {
+                                setEditingNoteId(null);
+                                setEditMentionQuery(null);
+                              }}
                               className="px-2 py-1 rounded bg-white/10 text-gray-300 font-bold text-[10px] cursor-pointer"
                             >
                               No
@@ -2102,7 +2338,7 @@ export default function App() {
                               </button>
                             </div>
                           </div>
-                          <div>
+                          <div className="flex items-center gap-1 flex-wrap">
                             <span
                               className={`inline-block px-1.5 py-0.2 rounded text-[9px] font-bold border ${
                                 note.scope === 'ALL'
@@ -2114,9 +2350,19 @@ export default function App() {
                                 ? 'Todos'
                                 : `Con: ${note.sharedWith.join(', ') || 'Solo tú'}`}
                             </span>
+                            {isUnreadMention && (
+                              <button
+                                type="button"
+                                onClick={() => markMentionSeen(note.id)}
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-rose-500/20 border border-rose-400/50 text-rose-200 text-[9px] font-black cursor-pointer"
+                              >
+                                <BellRing className="w-2.5 h-2.5" />
+                                <span>Te mencionaron • OK</span>
+                              </button>
+                            )}
                           </div>
                           <p className="text-[11px] text-gray-200 whitespace-pre-wrap leading-relaxed break-words">
-                            {note.text}
+                            {renderNoteTextWithMentions(note.text, knownCollaborators, currentUserUpper)}
                           </p>
                         </>
                       )}
