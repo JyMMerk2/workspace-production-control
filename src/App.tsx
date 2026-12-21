@@ -917,7 +917,7 @@ export default function App() {
         />
 
         <main className="flex-1 min-w-0 flex flex-col overflow-y-auto custom-scrollbar pt-16">
-          <MemoizedProductionToolbar />
+          {activeTab !== 'inventario-desglose' && <MemoizedProductionToolbar />}
           <MemoizedFeaturesTicker onOpenHistory={handleOpenUpdatesHistory} />
 
           <div className="p-3 md:p-5 w-full max-w-[1920px] mx-auto">
