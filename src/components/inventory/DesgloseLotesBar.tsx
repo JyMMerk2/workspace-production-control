@@ -137,7 +137,15 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
               placeholder="Cantidad o Grupo (ej. 14 o 12 B-7)..."
               value={loteInput}
               onChange={(e) => onLoteInputChange(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && onClaimLote()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  if (latestUserLote) {
+                    handleTopReplace();
+                  } else {
+                    onClaimLote();
+                  }
+                }
+              }}
               className="px-3 py-1.5 rounded-xl bg-[#0d1017] border border-white/15 text-xs text-white placeholder-gray-500 focus:border-[#00f2fe] outline-none w-52 sm:w-64"
             />
             <button
