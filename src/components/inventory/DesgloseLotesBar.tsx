@@ -42,6 +42,7 @@ interface DesgloseLotesBarProps {
   ) => void;
   lotesBarPosition: 'top' | 'bottom';
   onToggleLotesBarPosition: () => void;
+  showControlsBar?: boolean;
 }
 
 export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
@@ -59,6 +60,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
   onJumpToMatch,
   lotesBarPosition,
   onToggleLotesBarPosition,
+  showControlsBar = true,
 }) => {
   const [editingLoteId, setEditingLoteId] = useState<string | null>(null);
   const [editingLoteValue, setEditingLoteValue] = useState<string>('');
@@ -104,91 +106,93 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
   return (
     <>
       {/* Ventana Colaborativa de Lotes / Grupos Activos en Tiempo Real */}
-      <div className="bg-[#12161f] border border-cyan-500/25 rounded-2xl p-3.5 shadow-lg space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2">
-            <div className="p-1.5 rounded-lg bg-[#00f2fe]/10 border border-[#00f2fe]/30 text-[#00f2fe]">
-              <Users className="w-4 h-4" />
+      {showControlsBar && (
+        <div className="bg-[#12161f] border border-cyan-500/25 rounded-2xl p-3.5 shadow-lg space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2">
+              <div className="p-1.5 rounded-lg bg-[#00f2fe]/10 border border-[#00f2fe]/30 text-[#00f2fe]">
+                <Users className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-xs font-black uppercase text-white tracking-wide flex items-center gap-2">
+                  <span>Lotes en Proceso (Equipo en Vivo)</span>
+                  <span className="text-[10px] font-mono font-bold text-[#00f2fe] bg-[#00f2fe]/10 px-2 py-0.5 rounded-full border border-[#00f2fe]/25">
+                    {parsedLotesActivos.length}{' '}
+                    {parsedLotesActivos.length === 1 ? 'activo' : 'activos'}
+                  </span>
+                </h3>
+                <p className="text-[11px] text-gray-400">
+                  Anota la cantidad fija o grupo que estás pasando a Newsoft (ej. 14 o Cant. 12 A-11) para resaltarlo por color
+                </p>
+              </div>
             </div>
-            <div>
-              <h3 className="text-xs font-black uppercase text-white tracking-wide flex items-center gap-2">
-                <span>Lotes en Proceso (Equipo en Vivo)</span>
-                <span className="text-[10px] font-mono font-bold text-[#00f2fe] bg-[#00f2fe]/10 px-2 py-0.5 rounded-full border border-[#00f2fe]/25">
-                  {parsedLotesActivos.length}{' '}
-                  {parsedLotesActivos.length === 1 ? 'activo' : 'activos'}
-                </span>
-              </h3>
-              <p className="text-[11px] text-gray-400">
-                Anota la cantidad fija o grupo que estás pasando a Newsoft (ej. 14 o Cant. 12 A-11) para resaltarlo por color
-              </p>
-            </div>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              placeholder="Tu nombre..."
-              value={operadorNombre}
-              onChange={(e) => onOperadorNombreChange(e.target.value)}
-              className="px-3 py-1.5 rounded-xl bg-[#0d1017] border border-white/15 text-xs text-white placeholder-gray-500 focus:border-[#00f2fe] outline-none w-32 sm:w-36 font-bold"
-            />
-            <input
-              type="text"
-              placeholder="Cantidad o Grupo (ej. 14 o 12 B-7)..."
-              value={loteInput}
-              onChange={(e) => onLoteInputChange(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  if (latestUserLote) {
-                    handleTopReplace();
-                  } else {
-                    onClaimLote();
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                placeholder="Tu nombre..."
+                value={operadorNombre}
+                onChange={(e) => onOperadorNombreChange(e.target.value)}
+                className="px-3 py-1.5 rounded-xl bg-[#0d1017] border border-white/15 text-xs text-white placeholder-gray-500 focus:border-[#00f2fe] outline-none w-32 sm:w-36 font-bold"
+              />
+              <input
+                type="text"
+                placeholder="Cantidad o Grupo (ej. 14 o 12 B-7)..."
+                value={loteInput}
+                onChange={(e) => onLoteInputChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    if (latestUserLote) {
+                      handleTopReplace();
+                    } else {
+                      onClaimLote();
+                    }
                   }
+                }}
+                className="px-3 py-1.5 rounded-xl bg-[#0d1017] border border-white/15 text-xs text-white placeholder-gray-500 focus:border-[#00f2fe] outline-none w-52 sm:w-64"
+              />
+              <button
+                type="button"
+                onClick={handleTopReplace}
+                disabled={
+                  claimingLote ||
+                  !operadorNombre.trim() ||
+                  !loteInput.trim() ||
+                  !latestUserLote
                 }
-              }}
-              className="px-3 py-1.5 rounded-xl bg-[#0d1017] border border-white/15 text-xs text-white placeholder-gray-500 focus:border-[#00f2fe] outline-none w-52 sm:w-64"
-            />
-            <button
-              type="button"
-              onClick={handleTopReplace}
-              disabled={
-                claimingLote ||
-                !operadorNombre.trim() ||
-                !loteInput.trim() ||
-                !latestUserLote
-              }
-              title={
-                latestUserLote
-                  ? `Cambiar tu lote "${latestUserLote.lote}" por el nuevo valor`
-                  : 'Primero debes tener un lote activo para cambiarlo'
-              }
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-[#0b0e14] border border-amber-500/40 font-black text-xs transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <Repeat className="w-3.5 h-3.5" />
-              <span>Cambiar Lote</span>
-            </button>
-            <button
-              type="button"
-              onClick={onClaimLote}
-              disabled={claimingLote || !operadorNombre.trim() || !loteInput.trim()}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              {claimingLote ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Plus className="w-3.5 h-3.5" />
-              )}
-              <span>Tomar Lote</span>
-            </button>
+                title={
+                  latestUserLote
+                    ? `Cambiar tu lote "${latestUserLote.lote}" por el nuevo valor`
+                    : 'Primero debes tener un lote activo para cambiarlo'
+                }
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-[#0b0e14] border border-amber-500/40 font-black text-xs transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Repeat className="w-3.5 h-3.5" />
+                <span>Cambiar Lote</span>
+              </button>
+              <button
+                type="button"
+                onClick={onClaimLote}
+                disabled={claimingLote || !operadorNombre.trim() || !loteInput.trim()}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                {claimingLote ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Plus className="w-3.5 h-3.5" />
+                )}
+                <span>Tomar Lote</span>
+              </button>
+            </div>
           </div>
-        </div>
 
-        {parsedLotesActivos.length === 0 && (
-          <div className="text-[11px] text-gray-500 pt-1 border-t border-white/5">
-            Ningún lote registrado en este momento. Escribe tu nombre y la cantidad fija que estás trabajando para avisar al equipo.
-          </div>
-        )}
-      </div>
+          {parsedLotesActivos.length === 0 && (
+            <div className="text-[11px] text-gray-500 pt-1 border-t border-white/5">
+              Ningún lote registrado en este momento. Escribe tu nombre y la cantidad fija que estás trabajando para avisar al equipo.
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Barra Flotante Fija con Selector Arriba / Abajo para Todas las Píldoras Activas del Equipo */}
       {parsedLotesActivos.length > 0 && (
@@ -231,6 +235,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                       <input
                         type="text"
                         autoFocus
+                        onFocus={(e) => e.target.select()}
                         value={editingLoteValue}
                         disabled={replacingInChip}
                         onChange={(e) => setEditingLoteValue(e.target.value)}
