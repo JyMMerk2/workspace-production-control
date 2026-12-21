@@ -75,7 +75,11 @@ export function splitItemBaseAndSize(itemDesc: string): { base: string; size: st
     return { base: clean, size: '' };
   }
   const suffix = clean.slice(lastDash + 1).trim();
-  if (/^(\d+(\.\d+|\s+\d+\/\d+)?|[XY]?[SML]|2XL|3XL|4XL|OSFA|OS)$/i.test(suffix)) {
+  if (
+    /^(\d+(\.\d+|\s+\d+\/\d+)?|[XY]?[SML]|2XL|3XL|4XL|OSFA|OS)(\s+(?:EXTRA\s+WIDE|WIDE|XW|W|EE))?$/i.test(
+      suffix
+    )
+  ) {
     return {
       base: clean.slice(0, lastDash).trim(),
       size: suffix,
@@ -85,14 +89,19 @@ export function splitItemBaseAndSize(itemDesc: string): { base: string; size: st
 }
 
 export function sizeSortWeight(sizeLabel: string): number {
-  const s = String(sizeLabel || '').trim().toUpperCase();
+  const raw = String(sizeLabel || '').trim().toUpperCase();
+  const isExtraWide = /\s+(EXTRA\s+WIDE|XW|EE)$/i.test(raw);
+  const isWide = !isExtraWide && /\s+(WIDE|W)$/i.test(raw);
+  const widthOffset = isExtraWide ? 0.02 : isWide ? 0.01 : 0;
+  const s = raw.replace(/\s+(EXTRA\s+WIDE|WIDE|XW|W|EE)$/i, '').trim();
+
   const fracMatch = s.match(/^(\d+)\s+(\d+)\/(\d+)$/);
   if (fracMatch) {
-    return Number(fracMatch[1]) + Number(fracMatch[2]) / Math.max(1, Number(fracMatch[3]));
+    return Number(fracMatch[1]) + Number(fracMatch[2]) / Math.max(1, Number(fracMatch[3])) + widthOffset;
   }
   const numMatch = s.match(/^(\d+(\.\d+)?)$/);
   if (numMatch) {
-    return Number(numMatch[1]);
+    return Number(numMatch[1]) + widthOffset;
   }
   const letterOrder: Record<string, number> = {
     YXS: 100,
@@ -111,7 +120,8 @@ export function sizeSortWeight(sizeLabel: string): number {
     OSFA: 300,
     OS: 301,
   };
-  return letterOrder[s] ?? 999;
+  const baseWeight = letterOrder[s];
+  return baseWeight !== undefined ? baseWeight + widthOffset : 999;
 }
 
 export function parseCSVExact(text: string): string[][] {
