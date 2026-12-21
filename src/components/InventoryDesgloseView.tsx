@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronDown,
+  ChevronUp,
   Lock,
   ExternalLink,
   X,
@@ -159,6 +160,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const [loteInput, setLoteInput] = useState<string>('');
   const [claimingLote, setClaimingLote] = useState<boolean>(false);
   const [releasingLoteId, setReleasingLoteId] = useState<string | null>(null);
+
+  const [showTopBars, setShowTopBars] = useState<boolean>(false);
 
   const [lotesBarPosition, setLotesBarPosition] = useState<'top' | 'bottom'>(() => {
     try {
@@ -2439,73 +2442,75 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       }`}
     >
       {/* Barra Superior con Controles */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-[#12161f] p-4 rounded-2xl border border-white/10 shadow-lg">
-        <div className="flex items-center gap-2.5">
-          <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400">
-            <FileSpreadsheet className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-base font-black uppercase text-white tracking-wide flex items-center gap-2">
-              <span>DESGLOSE OPERATIVO COMPLETO (NAVE 6)</span>
-              <span className="flex items-center gap-1.5 text-[10px] font-mono font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-                En Vivo (2s)
+      {showTopBars && (
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-[#12161f] p-4 rounded-2xl border border-white/10 shadow-lg">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400">
+              <FileSpreadsheet className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-black uppercase text-white tracking-wide flex items-center gap-2">
+                <span>DESGLOSE OPERATIVO COMPLETO (NAVE 6)</span>
+                <span className="flex items-center gap-1.5 text-[10px] font-mono font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
+                  En Vivo (2s)
+                </span>
+              </h2>
+              <span className="text-xs text-gray-400">
+                Registros Totales: {items.length.toLocaleString()} artículos
+                {lastSync ? ` • Sincronizado: ${lastSync}` : ''}
               </span>
-            </h2>
-            <span className="text-xs text-gray-400">
-              Registros Totales: {items.length.toLocaleString()} artículos
-              {lastSync ? ` • Sincronizado: ${lastSync}` : ''}
-            </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleOpenNewItemModal}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs transition-all cursor-pointer shadow-[0_0_15px_rgba(0,242,254,0.25)]"
+            >
+              <PackagePlus className="w-4 h-4" />
+              <span>Nuevo Ítem</span>
+            </button>
+
+            <button
+              onClick={handleDownloadNave7Excel}
+              disabled={counts.nave7 === 0}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-500/20 hover:bg-purple-500 hover:text-white text-purple-300 font-black text-xs border border-purple-500/40 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Descargar Nave 7 ({counts.nave7.toLocaleString()})</span>
+            </button>
+
+            <button
+              onClick={handleDownloadCerradosExcel}
+              disabled={counts.cerrados === 0}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 hover:text-black text-emerald-300 font-black text-xs border border-emerald-500/40 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Descargar Cerrados ({counts.cerrados.toLocaleString()})</span>
+            </button>
+
+            <button
+              onClick={() => fetchSheetData(false, true)}
+              disabled={loading}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 font-bold text-xs border border-white/10 transition-all cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[#00f2fe]' : ''}`} />
+              <span>Actualizar</span>
+            </button>
+
+            <button
+              onClick={() => setIsPinModalOpen(true)}
+              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500 hover:text-black font-black text-xs transition-all cursor-pointer shadow-[0_0_15px_rgba(245,158,11,0.2)]"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Abrir Sheet (1501)</span>
+              <ExternalLink className="w-3.5 h-3.5 ml-0.5" />
+            </button>
           </div>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleOpenNewItemModal}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs transition-all cursor-pointer shadow-[0_0_15px_rgba(0,242,254,0.25)]"
-          >
-            <PackagePlus className="w-4 h-4" />
-            <span>Nuevo Ítem</span>
-          </button>
-
-          <button
-            onClick={handleDownloadNave7Excel}
-            disabled={counts.nave7 === 0}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-500/20 hover:bg-purple-500 hover:text-white text-purple-300 font-black text-xs border border-purple-500/40 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Descargar Nave 7 ({counts.nave7.toLocaleString()})</span>
-          </button>
-
-          <button
-            onClick={handleDownloadCerradosExcel}
-            disabled={counts.cerrados === 0}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 hover:text-black text-emerald-300 font-black text-xs border border-emerald-500/40 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Descargar Cerrados ({counts.cerrados.toLocaleString()})</span>
-          </button>
-
-          <button
-            onClick={() => fetchSheetData(false, true)}
-            disabled={loading}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 font-bold text-xs border border-white/10 transition-all cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[#00f2fe]' : ''}`} />
-            <span>Actualizar</span>
-          </button>
-
-          <button
-            onClick={() => setIsPinModalOpen(true)}
-            className="flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500 hover:text-black font-black text-xs transition-all cursor-pointer shadow-[0_0_15px_rgba(245,158,11,0.2)]"
-          >
-            <Lock className="w-3.5 h-3.5" />
-            <span>Abrir Sheet (1501)</span>
-            <ExternalLink className="w-3.5 h-3.5 ml-0.5" />
-          </button>
-        </div>
-      </div>
+      )}
 
       {/* Lotes en Proceso (componente modular) */}
       <DesgloseLotesBar
@@ -2523,6 +2528,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         onJumpToMatch={handleJumpToMatch}
         lotesBarPosition={lotesBarPosition}
         onToggleLotesBarPosition={handleToggleLotesBarPosition}
+        showControlsBar={showTopBars}
       />
 
       {/* Notificaciones */}
@@ -2659,6 +2665,29 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 <option value={100}>100 por pág.</option>
                 <option value={200}>200 por pág.</option>
               </select>
+
+              <button
+                type="button"
+                onClick={() => setShowTopBars((prev) => !prev)}
+                title={
+                  showTopBars
+                    ? 'Ocultar barras superiores para ver en pantalla completa'
+                    : 'Mostrar barras superiores de controles y lotes'
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0d1017] hover:bg-white/10 border border-white/15 text-xs font-bold text-cyan-300 transition-all cursor-pointer"
+              >
+                {showTopBars ? (
+                  <>
+                    <ChevronUp className="w-3.5 h-3.5" />
+                    <span>Ocultar barras</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="w-3.5 h-3.5" />
+                    <span>Mostrar barras</span>
+                  </>
+                )}
+              </button>
 
               {filterStatus === 'ENCERO' && filteredItems.length > 0 && (
                 <button
@@ -2857,7 +2886,11 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           </div>
         </div>
 
-        <div className="overflow-x-auto min-h-[500px] max-h-[65vh] custom-scrollbar border border-white/5 rounded-xl">
+        <div
+          className={`overflow-x-auto min-h-[500px] ${
+            showTopBars ? 'max-h-[65vh]' : 'max-h-[78vh]'
+          } custom-scrollbar border border-white/5 rounded-xl`}
+        >
           <table className="w-full text-left text-xs border-collapse">
             <thead className="sticky top-0 bg-[#0d1017] z-10 shadow-sm">
               <tr className="border-b border-white/10 text-gray-400 font-bold uppercase text-[10px]">
