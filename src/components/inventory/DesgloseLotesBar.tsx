@@ -142,19 +142,6 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
             />
             <button
               type="button"
-              onClick={onClaimLote}
-              disabled={claimingLote || !operadorNombre.trim() || !loteInput.trim()}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              {claimingLote ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Plus className="w-3.5 h-3.5" />
-              )}
-              <span>Tomar Lote</span>
-            </button>
-            <button
-              type="button"
               onClick={handleTopReplace}
               disabled={
                 claimingLote ||
@@ -171,6 +158,19 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
             >
               <Repeat className="w-3.5 h-3.5" />
               <span>Cambiar Lote</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClaimLote}
+              disabled={claimingLote || !operadorNombre.trim() || !loteInput.trim()}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              {claimingLote ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Plus className="w-3.5 h-3.5" />
+              )}
+              <span>Tomar Lote</span>
             </button>
           </div>
         </div>
