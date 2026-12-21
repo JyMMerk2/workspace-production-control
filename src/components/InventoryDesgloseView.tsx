@@ -1068,6 +1068,36 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     [parsedLotesActivos, operadorNombre]
   );
 
+  const findConflictingLote = useCallback(
+    (loteStr: string, ignoreId?: string): ParsedLoteActivo | null => {
+      const rawNorm = loteStr.trim().toUpperCase();
+      const { qty, locationFilter } = parseLoteTarget(loteStr);
+
+      for (const existing of parsedLotesActivos) {
+        if (ignoreId && existing.id === ignoreId) continue;
+
+        if (existing.lote.trim().toUpperCase() === rawNorm) {
+          return existing;
+        }
+
+        if (qty !== null && existing.targetQty !== null && qty === existing.targetQty) {
+          if (!locationFilter || !existing.targetLocation) {
+            return existing;
+          }
+          if (
+            locationFilter === existing.targetLocation ||
+            locationFilter.startsWith(`${existing.targetLocation}-`) ||
+            existing.targetLocation.startsWith(`${locationFilter}-`)
+          ) {
+            return existing;
+          }
+        }
+      }
+      return null;
+    },
+    [parsedLotesActivos]
+  );
+
   const syncLotesToLocalAndBroadcast = useCallback((nextLotes: LoteActivo[]) => {
     setLotesActivos(nextLotes);
     try {
@@ -1086,6 +1116,16 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       });
       return;
     }
+
+    const conflict = findConflictingLote(lote);
+    if (conflict) {
+      setNotification({
+        type: 'error',
+        text: `El lote "${lote}" ya está tomado por ${conflict.usuario} (${conflict.lote}). Elige otro o usa "Cambiar Lote".`,
+      });
+      return;
+    }
+
     try {
       localStorage.setItem('nave6_operador_lote', user);
     } catch {}
@@ -1108,6 +1148,61 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       setNotification({ type: 'error', text: 'Error al registrar lote: ' + err.message });
     } finally {
       setClaimingLote(false);
+    }
+  };
+
+  const handleReplaceLote = async (oldId: string, newLote: string): Promise<boolean> => {
+    const user = operadorNombre.trim();
+    const lote = newLote.trim();
+    if (!user || !lote) {
+      setNotification({
+        type: 'error',
+        text: 'Escribe tu nombre y el nuevo grupo o cantidad para cambiar el lote.',
+      });
+      return false;
+    }
+
+    const conflict = findConflictingLote(lote, oldId);
+    if (conflict) {
+      setNotification({
+        type: 'error',
+        text: `El lote "${lote}" ya está tomado por ${conflict.usuario} (${conflict.lote}).`,
+      });
+      return false;
+    }
+
+    try {
+      localStorage.setItem('nave6_operador_lote', user);
+    } catch {}
+
+    setClaimingLote(true);
+    setReleasingLoteId(oldId);
+    setNotification(null);
+    try {
+      await updateSheetRowGAS({ action: 'RELEASE_LOTE', id: oldId });
+      const res = await updateSheetRowGAS({ action: 'CLAIM_LOTE', usuario: user, lote });
+      if (res && res.success && Array.isArray(res.lotes)) {
+        if (res.version) {
+          serverVersionRef.current = res.version;
+          cachedDesgloseVersion = res.version;
+        }
+        syncLotesToLocalAndBroadcast(res.lotes);
+        setLoteInput('');
+        setNotification({
+          type: 'success',
+          text: `Lote actualizado a "${lote}" correctamente.`,
+        });
+        return true;
+      } else {
+        setNotification({ type: 'error', text: res?.error || 'No se pudo cambiar el lote.' });
+        return false;
+      }
+    } catch (err: any) {
+      setNotification({ type: 'error', text: 'Error al cambiar lote: ' + err.message });
+      return false;
+    } finally {
+      setClaimingLote(false);
+      setReleasingLoteId(null);
     }
   };
 
@@ -2421,6 +2516,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         onLoteInputChange={setLoteInput}
         claimingLote={claimingLote}
         onClaimLote={handleClaimLote}
+        onReplaceLote={handleReplaceLote}
         releasingLoteId={releasingLoteId}
         onReleaseLote={handleReleaseLote}
         activeMatchIndices={activeMatchIndices}
