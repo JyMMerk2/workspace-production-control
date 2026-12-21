@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Users,
   Plus,
@@ -8,6 +8,9 @@ import {
   X,
   ArrowUp,
   ArrowDown,
+  Edit2,
+  Check,
+  Repeat,
 } from 'lucide-react';
 import { LoteActivo, SheetRowItem, UserColorTheme } from './desgloseTypes';
 
@@ -28,6 +31,7 @@ interface DesgloseLotesBarProps {
   onLoteInputChange: (val: string) => void;
   claimingLote: boolean;
   onClaimLote: () => void;
+  onReplaceLote: (oldId: string, newLote: string) => Promise<boolean> | boolean;
   releasingLoteId: string | null;
   onReleaseLote: (id: string) => void;
   activeMatchIndices: Record<string, number>;
@@ -48,6 +52,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
   onLoteInputChange,
   claimingLote,
   onClaimLote,
+  onReplaceLote,
   releasingLoteId,
   onReleaseLote,
   activeMatchIndices,
@@ -55,6 +60,47 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
   lotesBarPosition,
   onToggleLotesBarPosition,
 }) => {
+  const [editingLoteId, setEditingLoteId] = useState<string | null>(null);
+  const [editingLoteValue, setEditingLoteValue] = useState<string>('');
+  const [replacingInChip, setReplacingInChip] = useState<boolean>(false);
+
+  const normalizedUser = operadorNombre.trim().toLowerCase();
+  const userLotes = parsedLotesActivos.filter(
+    (l) => l.usuario.trim().toLowerCase() === normalizedUser
+  );
+  const latestUserLote =
+    userLotes.length > 0 ? userLotes[userLotes.length - 1] : null;
+
+  const handleStartEdit = (lote: ParsedLoteActivo) => {
+    setEditingLoteId(lote.id);
+    setEditingLoteValue(lote.lote);
+  };
+
+  const handleCancelEdit = () => {
+    setEditingLoteId(null);
+    setEditingLoteValue('');
+  };
+
+  const handleConfirmInlineReplace = async (oldId: string) => {
+    const nextVal = editingLoteValue.trim();
+    if (!nextVal) return;
+    setReplacingInChip(true);
+    try {
+      const ok = await onReplaceLote(oldId, nextVal);
+      if (ok) {
+        setEditingLoteId(null);
+        setEditingLoteValue('');
+      }
+    } finally {
+      setReplacingInChip(false);
+    }
+  };
+
+  const handleTopReplace = async () => {
+    if (!latestUserLote || !loteInput.trim()) return;
+    await onReplaceLote(latestUserLote.id, loteInput.trim());
+  };
+
   return (
     <>
       {/* Ventana Colaborativa de Lotes / Grupos Activos en Tiempo Real */}
@@ -107,6 +153,25 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
               )}
               <span>Tomar Lote</span>
             </button>
+            <button
+              type="button"
+              onClick={handleTopReplace}
+              disabled={
+                claimingLote ||
+                !operadorNombre.trim() ||
+                !loteInput.trim() ||
+                !latestUserLote
+              }
+              title={
+                latestUserLote
+                  ? `Cambiar tu lote "${latestUserLote.lote}" por el nuevo valor`
+                  : 'Primero debes tener un lote activo para cambiarlo'
+              }
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-[#0b0e14] border border-amber-500/40 font-black text-xs transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <Repeat className="w-3.5 h-3.5" />
+              <span>Cambiar Lote</span>
+            </button>
           </div>
         </div>
 
@@ -134,6 +199,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
 
             {parsedLotesActivos.map((itemLote) => {
               const isReleasing = releasingLoteId === itemLote.id;
+              const isEditing = editingLoteId === itemLote.id;
               const { theme } = itemLote;
               const currentMatchIdx = Math.min(
                 activeMatchIndices[itemLote.id] ?? 0,
@@ -151,66 +217,117 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                   <span className={`font-black ${theme.chipText}`}>
                     {itemLote.usuario} ({itemLote.initials}):
                   </span>
-                  <span className="font-black text-white">{itemLote.lote}</span>
-                  {itemLote.targetQty !== null && (
-                    <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/40 border border-white/15 text-[10px] font-mono font-black text-emerald-300">
-                      <span>
-                        {itemLote.matchCount > 0
-                          ? `${currentMatchIdx + 1}/${itemLote.matchCount} ${
-                              itemLote.matchCount === 1 ? 'ítem' : 'ítems'
-                            }`
-                          : '0 ítems'}
-                      </span>
-                      {itemLote.matchCount > 0 && (
-                        <div className="inline-flex items-center border-l border-white/15 pl-1 ml-0.5 gap-0.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onJumpToMatch(
-                                itemLote.id,
-                                itemLote.matchedRows,
-                                -1
-                              )
-                            }
-                            title="Ir al ítem anterior de este lote"
-                            className="p-0.5 rounded hover:bg-white/15 text-gray-200 hover:text-white cursor-pointer"
-                          >
-                            <ChevronUp className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onJumpToMatch(
-                                itemLote.id,
-                                itemLote.matchedRows,
-                                1
-                              )
-                            }
-                            title="Ir al siguiente ítem de este lote"
-                            className="p-0.5 rounded hover:bg-white/15 text-gray-200 hover:text-white cursor-pointer"
-                          >
-                            <ChevronDown className="w-3 h-3" />
-                          </button>
+
+                  {isEditing ? (
+                    <div className="inline-flex items-center gap-1">
+                      <input
+                        type="text"
+                        autoFocus
+                        value={editingLoteValue}
+                        disabled={replacingInChip}
+                        onChange={(e) => setEditingLoteValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleConfirmInlineReplace(itemLote.id);
+                          if (e.key === 'Escape') handleCancelEdit();
+                        }}
+                        className="w-24 px-1.5 py-0.5 rounded-md bg-black/50 border border-white/25 text-xs font-black text-white outline-none focus:border-[#00f2fe]"
+                      />
+                      <button
+                        type="button"
+                        disabled={replacingInChip || !editingLoteValue.trim()}
+                        onClick={() => handleConfirmInlineReplace(itemLote.id)}
+                        title="Guardar nuevo lote"
+                        className="p-0.5 rounded-md text-emerald-300 hover:bg-emerald-500/20 cursor-pointer disabled:opacity-40"
+                      >
+                        {replacingInChip ? (
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Check className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={replacingInChip}
+                        onClick={handleCancelEdit}
+                        title="Cancelar edición"
+                        className="p-0.5 rounded-md text-gray-300 hover:text-rose-400 hover:bg-rose-500/20 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <span className="font-black text-white">{itemLote.lote}</span>
+                      {itemLote.targetQty !== null && (
+                        <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/40 border border-white/15 text-[10px] font-mono font-black text-emerald-300">
+                          <span>
+                            {itemLote.matchCount > 0
+                              ? `${currentMatchIdx + 1}/${itemLote.matchCount} ${
+                                  itemLote.matchCount === 1 ? 'ítem' : 'ítems'
+                                }`
+                              : '0 ítems'}
+                          </span>
+                          {itemLote.matchCount > 0 && (
+                            <div className="inline-flex items-center border-l border-white/15 pl-1 ml-0.5 gap-0.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onJumpToMatch(
+                                    itemLote.id,
+                                    itemLote.matchedRows,
+                                    -1
+                                  )
+                                }
+                                title="Ir al ítem anterior de este lote"
+                                className="p-0.5 rounded hover:bg-white/15 text-gray-200 hover:text-white cursor-pointer"
+                              >
+                                <ChevronUp className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onJumpToMatch(
+                                    itemLote.id,
+                                    itemLote.matchedRows,
+                                    1
+                                  )
+                                }
+                                title="Ir al siguiente ítem de este lote"
+                                className="p-0.5 rounded hover:bg-white/15 text-gray-200 hover:text-white cursor-pointer"
+                              >
+                                <ChevronDown className="w-3 h-3" />
+                              </button>
+                            </div>
+                          )}
                         </div>
                       )}
-                    </div>
+                      <span className="text-[10px] font-mono text-gray-300/80">
+                        ({itemLote.hora})
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isReleasing}
+                        onClick={() => handleStartEdit(itemLote)}
+                        title="Cambiar este lote por otro"
+                        className="p-0.5 rounded-md text-gray-300 hover:text-amber-300 hover:bg-amber-500/20 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <Edit2 className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isReleasing}
+                        onClick={() => onReleaseLote(itemLote.id)}
+                        title="Liberar lote al terminar"
+                        className="ml-0.5 p-0.5 rounded-md text-gray-300 hover:text-rose-400 hover:bg-rose-500/20 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {isReleasing ? (
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <X className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </>
                   )}
-                  <span className="text-[10px] font-mono text-gray-300/80">
-                    ({itemLote.hora})
-                  </span>
-                  <button
-                    type="button"
-                    disabled={isReleasing}
-                    onClick={() => onReleaseLote(itemLote.id)}
-                    title="Liberar lote al terminar"
-                    className="ml-0.5 p-0.5 rounded-md text-gray-300 hover:text-rose-400 hover:bg-rose-500/20 transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    {isReleasing ? (
-                      <RefreshCw className="w-3 h-3 animate-spin" />
-                    ) : (
-                      <X className="w-3.5 h-3.5" />
-                    )}
-                  </button>
                 </div>
               );
             })}
