@@ -1,6 +1,20 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createClient } from '@supabase/supabase-js';
-import { RefreshCw, Clock, Sparkles, CheckCircle2, AlertCircle, X, ArrowLeft } from 'lucide-react';
+import {
+  RefreshCw,
+  Clock,
+  Sparkles,
+  CheckCircle2,
+  AlertCircle,
+  X,
+  ArrowLeft,
+  Search,
+  StickyNote,
+  Plus,
+  Trash2,
+  Users,
+  Lock,
+} from 'lucide-react';
 import { TabType, DashboardData, ThemeType } from './types';
 import { Header } from './components/Header';
 import { CollaboratorProfileGlobalHost } from './components/CollaboratorProfileModal';
@@ -42,19 +56,33 @@ import {
   fetchLiveDashboardData,
   forceGlobalDashboardUpgrade,
 } from './data/dashboardService';
+import { updateSheetRowGAS } from './components/inventory/desgloseHelpers';
 
 const SUPABASE_URL = 'https://qpozgkxdzcixjkjblntd.supabase.co';
-const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInJlZiI6InFwb3pna3hkemNpeGpramJsbnRkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg0NDAzMjEsImV4cCI6MjEwNDAxNjMyMX0.RYHR0XYeG6-YGI8zmird9FF-KP67_CmVsVpv5gYTS5o';
+const SUPABASE_KEY =
+  'eyJhbGciOiJIUzI1NiIsInJlZiI6InFwb3pna3hkemNpeGpramJsbnRkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg0NDAzMjEsImV4cCI6MjEwNDAxNjMyMX0.RYHR0XYeG6-YGI8zmird9FF-KP67_CmVsVpv5gYTS5o';
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const SAVED_NAV_STATE_KEY = 'boombah_active_nav_state_v1';
 const GLOBAL_APP_VERSION_KEY = 'boombah_global_app_version';
 const SNOOZE_DURATION_MS = 60 * 1000; // 1 minuto
+const SHARED_NOTES_DB_ID = 'global_nave6_shared_notes';
+const SHARED_NOTES_CACHE_KEY = 'nave6_shared_notes_cache_v1';
 
 interface SavedNavState {
   tab: TabType;
   subGid?: string;
   title: string;
+}
+
+interface InventorySharedNote {
+  id: string;
+  author: string;
+  text: string;
+  scope: 'ALL' | 'SELECTED';
+  sharedWith: string[];
+  createdAt: string;
+  timestamp: number;
 }
 
 function getInitialNavState(): SavedNavState {
@@ -106,15 +134,27 @@ const MemoizedFeaturesTicker = React.memo(FeaturesTicker);
 
 export default function App() {
   const [authenticatedUser, setAuthenticatedUser] = useState<string | null>(() => {
-    return sessionStorage.getItem('authenticated_user') || localStorage.getItem('authenticated_user') || null;
+    return (
+      sessionStorage.getItem('authenticated_user') ||
+      localStorage.getItem('authenticated_user') ||
+      null
+    );
   });
 
   const [userEmail, setUserEmail] = useState<string | null>(() => {
-    return sessionStorage.getItem('authenticated_email') || localStorage.getItem('authenticated_email') || null;
+    return (
+      sessionStorage.getItem('authenticated_email') ||
+      localStorage.getItem('authenticated_email') ||
+      null
+    );
   });
 
   const [userPicture, setUserPicture] = useState<string | null>(() => {
-    return sessionStorage.getItem('authenticated_picture') || localStorage.getItem('authenticated_picture') || null;
+    return (
+      sessionStorage.getItem('authenticated_picture') ||
+      localStorage.getItem('authenticated_picture') ||
+      null
+    );
   });
 
   const [isAuthChecking, setIsAuthChecking] = useState<boolean>(true);
@@ -141,6 +181,197 @@ export default function App() {
 
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
   const [headerVisible, setHeaderVisible] = useState<boolean>(true);
+
+  // === Paneles globales de Inventario: Consultar Ítem (Izquierda) & Notas Compartidas (Derecha) ===
+  const [showInvLookupDrawer, setShowInvLookupDrawer] = useState<boolean>(false);
+  const [invLookupQuery, setInvLookupQuery] = useState<string>('');
+  const [invLookupLoading, setInvLookupLoading] = useState<boolean>(false);
+  const [invLookupResults, setInvLookupResults] = useState<any[]>([]);
+  const [invLookupSearched, setInvLookupSearched] = useState<boolean>(false);
+
+  const [showInvNotesDrawer, setShowInvNotesDrawer] = useState<boolean>(false);
+  const [invNotes, setInvNotes] = useState<InventorySharedNote[]>(() => {
+    try {
+      const saved = localStorage.getItem(SHARED_NOTES_CACHE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+  const [invNoteText, setInvNoteText] = useState<string>('');
+  const [invNoteScope, setInvNoteScope] = useState<'ALL' | 'SELECTED'>('ALL');
+  const [invNoteSharedInput, setInvNoteSharedInput] = useState<string>('');
+  const [invNoteSaving, setInvNoteSaving] = useState<boolean>(false);
+
+  const isInventoryModule = useMemo(() => {
+    const t = String(activeTab);
+    return (
+      t === 'inventario-nave-6' ||
+      t === 'inventario-desglose' ||
+      t === 'inventario-pase' ||
+      t === 'inventario-kpi'
+    );
+  }, [activeTab]);
+
+  const currentUserUpper = String(authenticatedUser || '').trim().toUpperCase();
+
+  const knownCollaborators = useMemo(() => {
+    try {
+      const raw = localStorage.getItem('boombah_user_profiles_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return Object.keys(parsed || {})
+          .map((u) => u.trim().toUpperCase())
+          .filter(Boolean)
+          .sort();
+      }
+    } catch {}
+    return currentUserUpper ? [currentUserUpper] : [];
+  }, [currentUserUpper]);
+
+  const loadSharedNotes = useCallback(async () => {
+    try {
+      const { data } = await supabase
+        .from('boombah_announcements')
+        .select('message')
+        .eq('id', SHARED_NOTES_DB_ID)
+        .maybeSingle();
+      if (data?.message) {
+        const parsed = JSON.parse(data.message);
+        if (Array.isArray(parsed)) {
+          setInvNotes(parsed);
+          try {
+            localStorage.setItem(SHARED_NOTES_CACHE_KEY, JSON.stringify(parsed));
+          } catch {}
+        }
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (!authenticatedUser) return;
+    loadSharedNotes();
+    const channel = supabase
+      .channel('nave6-shared-notes-channel')
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'boombah_announcements',
+          filter: `id=eq.${SHARED_NOTES_DB_ID}`,
+        },
+        (payload) => {
+          const row = payload.new as any;
+          if (row?.message) {
+            try {
+              const parsed = JSON.parse(row.message);
+              if (Array.isArray(parsed)) {
+                setInvNotes(parsed);
+                try {
+                  localStorage.setItem(SHARED_NOTES_CACHE_KEY, JSON.stringify(parsed));
+                } catch {}
+              }
+            } catch {}
+          }
+        }
+      )
+      .subscribe();
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [authenticatedUser, loadSharedNotes]);
+
+  const persistSharedNotes = useCallback(
+    async (nextNotes: InventorySharedNote[]) => {
+      setInvNotes(nextNotes);
+      try {
+        localStorage.setItem(SHARED_NOTES_CACHE_KEY, JSON.stringify(nextNotes));
+      } catch {}
+      try {
+        await supabase.from('boombah_announcements').upsert({
+          id: SHARED_NOTES_DB_ID,
+          message: JSON.stringify(nextNotes),
+          active: true,
+          priority: 'AVISO',
+          updated_by: currentUserUpper || 'OPERADOR',
+          updated_at: new Date().toISOString(),
+        });
+      } catch {}
+    },
+    [currentUserUpper]
+  );
+
+  const handleAddSharedNote = async () => {
+    const cleanText = invNoteText.trim();
+    if (!cleanText || !currentUserUpper) return;
+    const sharedList =
+      invNoteScope === 'SELECTED'
+        ? Array.from(
+            new Set(
+              invNoteSharedInput
+                .split(',')
+                .map((s) => s.trim().toUpperCase())
+                .filter(Boolean)
+            )
+          )
+        : [];
+    const newNote: InventorySharedNote = {
+      id: `note_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      author: currentUserUpper,
+      text: cleanText,
+      scope: invNoteScope,
+      sharedWith: sharedList,
+      createdAt: new Date().toLocaleString('es-DO', {
+        day: '2-digit',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+      timestamp: Date.now(),
+    };
+    setInvNoteSaving(true);
+    try {
+      await persistSharedNotes([newNote, ...invNotes]);
+      setInvNoteText('');
+      setInvNoteSharedInput('');
+    } finally {
+      setInvNoteSaving(false);
+    }
+  };
+
+  const handleDeleteSharedNote = async (id: string) => {
+    await persistSharedNotes(invNotes.filter((n) => n.id !== id));
+  };
+
+  const visibleInvNotes = useMemo(() => {
+    return invNotes.filter((n) => {
+      if (n.scope === 'ALL') return true;
+      if (n.author.trim().toUpperCase() === currentUserUpper) return true;
+      return n.sharedWith.some((u) => {
+        const nu = u.trim().toUpperCase();
+        return nu === currentUserUpper || currentUserUpper.includes(nu);
+      });
+    });
+  }, [invNotes, currentUserUpper]);
+
+  const handleRunInvLookup = async () => {
+    const q = invLookupQuery.trim();
+    if (!q) return;
+    setInvLookupLoading(true);
+    setInvLookupSearched(true);
+    try {
+      const res = await updateSheetRowGAS({ action: 'SEARCH_ITEM', query: q });
+      const list = Array.isArray(res?.items) ? res.items : res?.item ? [res.item] : [];
+      setInvLookupResults(list);
+    } catch {
+      setInvLookupResults([]);
+    } finally {
+      setInvLookupLoading(false);
+    }
+  };
 
   const isJuanMercado = useMemo(() => {
     const normUser = String(authenticatedUser || '')
@@ -245,8 +476,8 @@ export default function App() {
       tabStr === 'dashboard-live'
         ? 'DASHBOARD EN VIVO (Pantalla de Inicio)'
         : isEmbeddedSheet
-          ? `Sheet • ${currentTabTitle}`
-          : currentTabTitle || tabStr.toUpperCase();
+        ? `Sheet • ${currentTabTitle}`
+        : currentTabTitle || tabStr.toUpperCase();
 
     publishProductionPresence(
       authenticatedUser,
@@ -308,7 +539,7 @@ export default function App() {
   }, [currentTheme]);
 
   const toggleTheme = () => {
-    setDarkMode(prevMode => {
+    setDarkMode((prevMode) => {
       const nextMode = !prevMode;
       localStorage.setItem('theme_mode', nextMode ? 'dark' : 'light');
       return nextMode;
@@ -320,14 +551,20 @@ export default function App() {
 
     const initializeAuth = async () => {
       try {
-        const { data: { session } } = await supabase.auth.getSession();
-        
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+
         if (session?.user && isMounted) {
           const email = session.user.email || '';
           const phone = session.user.phone || session.user.user_metadata?.phone || '';
-          const rawName = session.user.user_metadata?.full_name || session.user.user_metadata?.name || email.split('@')[0];
+          const rawName =
+            session.user.user_metadata?.full_name ||
+            session.user.user_metadata?.name ||
+            email.split('@')[0];
           const name = rawName.toUpperCase();
-          const picture = session.user.user_metadata?.avatar_url || session.user.user_metadata?.picture || '';
+          const picture =
+            session.user.user_metadata?.avatar_url || session.user.user_metadata?.picture || '';
 
           sessionStorage.setItem('authenticated_user', name);
           sessionStorage.setItem('authenticated_email', email);
@@ -347,7 +584,9 @@ export default function App() {
           return;
         }
 
-        const localUser = sessionStorage.getItem('authenticated_user') || localStorage.getItem('authenticated_user');
+        const localUser =
+          sessionStorage.getItem('authenticated_user') ||
+          localStorage.getItem('authenticated_user');
         if (localUser && isMounted) {
           setAuthenticatedUser(localUser);
         }
@@ -360,15 +599,21 @@ export default function App() {
 
     initializeAuth();
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
       if (!isMounted) return;
 
       if ((event === 'SIGNED_IN' || event === 'INITIAL_SESSION') && session?.user) {
         const email = session.user.email || '';
         const phone = session.user.phone || session.user.user_metadata?.phone || '';
-        const rawName = session.user.user_metadata?.full_name || session.user.user_metadata?.name || email.split('@')[0];
+        const rawName =
+          session.user.user_metadata?.full_name ||
+          session.user.user_metadata?.name ||
+          email.split('@')[0];
         const name = rawName.toUpperCase();
-        const picture = session.user.user_metadata?.avatar_url || session.user.user_metadata?.picture || '';
+        const picture =
+          session.user.user_metadata?.avatar_url || session.user.user_metadata?.picture || '';
 
         sessionStorage.setItem('authenticated_user', name);
         sessionStorage.setItem('authenticated_email', email);
@@ -610,10 +855,13 @@ export default function App() {
     [activeTab, activeSubTabGid, currentTabTitle, handleSelectTab]
   );
 
-  const handleOpenUpdatesHistory = useCallback((selectedTitle?: string) => {
-    setSelectedUpdateTitle(selectedTitle || null);
-    handleSelectTab('updates-history' as TabType, undefined, 'NOVEDADES E HISTORIAL');
-  }, [handleSelectTab]);
+  const handleOpenUpdatesHistory = useCallback(
+    (selectedTitle?: string) => {
+      setSelectedUpdateTitle(selectedTitle || null);
+      handleSelectTab('updates-history' as TabType, undefined, 'NOVEDADES E HISTORIAL');
+    },
+    [handleSelectTab]
+  );
 
   const handleLoginSuccess = (username: string, email?: string, picture?: string) => {
     sessionStorage.setItem('authenticated_user', username);
@@ -685,38 +933,41 @@ export default function App() {
   const matchCaptura = textoContenedor.match(/CAPTURADO:\s*(\d+)/i);
   const matchResta = textoContenedor.match(/RESTA:\s*(\d+)/i);
 
-  const totalOrdenesDia = matchTotal 
-    ? parseInt(matchTotal[1], 10) 
-    : (dashboardData?.kpiOrdenesDia?.total ?? (dashboardData as any)?.kpiOrdenesDia?.ordenesTotal ?? 147);
+  const totalOrdenesDia = matchTotal
+    ? parseInt(matchTotal[1], 10)
+    : dashboardData?.kpiOrdenesDia?.total ?? (dashboardData as any)?.kpiOrdenesDia?.ordenesTotal ?? 147;
 
-  const capturadoOrdenesDia = matchCaptura 
-    ? parseInt(matchCaptura[1], 10) 
-    : (dashboardData?.kpiOrdenesDia?.captura ?? (dashboardData as any)?.kpiOrdenesDia?.ordenesCapturado ?? 35);
+  const capturadoOrdenesDia = matchCaptura
+    ? parseInt(matchCaptura[1], 10)
+    : dashboardData?.kpiOrdenesDia?.captura ??
+      (dashboardData as any)?.kpiOrdenesDia?.ordenesCapturado ??
+      35;
 
-  const restaOrdenesDia = matchResta 
-    ? parseInt(matchResta[1], 10) 
-    : (totalOrdenesDia - capturadoOrdenesDia);
+  const restaOrdenesDia = matchResta
+    ? parseInt(matchResta[1], 10)
+    : totalOrdenesDia - capturadoOrdenesDia;
 
-  const rawPct = 
-    dashboardData?.contenedor?.pctAcumulado ?? 
-    dashboardData?.contenedorPctAcumulado ?? 
-    (dashboardData as any)?.porcentajeAcumuladoTotal ?? 
+  const rawPct =
+    dashboardData?.contenedor?.pctAcumulado ??
+    dashboardData?.contenedorPctAcumulado ??
+    (dashboardData as any)?.porcentajeAcumuladoTotal ??
     0;
 
-  const pctContenedor = (typeof rawPct === 'number' && rawPct > 0 && rawPct <= 2.5) 
-    ? Number((rawPct * 100).toFixed(2)) 
-    : Number(rawPct);
+  const pctContenedor =
+    typeof rawPct === 'number' && rawPct > 0 && rawPct <= 2.5
+      ? Number((rawPct * 100).toFixed(2))
+      : Number(rawPct);
 
-  const ordenesMochilas = 
-    dashboardData?.kpiMochilas?.ordenes ?? 
-    dashboardData?.kpiMochilas?.ordenesAbiertas ?? 
-    (dashboardData as any)?.mochilasAbiertas ?? 
+  const ordenesMochilas =
+    dashboardData?.kpiMochilas?.ordenes ??
+    dashboardData?.kpiMochilas?.ordenesAbiertas ??
+    (dashboardData as any)?.mochilasAbiertas ??
     44;
 
-  const ordenesApparel = 
-    dashboardData?.kpiApparel?.ordenes ?? 
-    dashboardData?.kpiApparel?.ordenesAbiertas ?? 
-    (dashboardData as any)?.apparelAbiertas ?? 
+  const ordenesApparel =
+    dashboardData?.kpiApparel?.ordenes ??
+    dashboardData?.kpiApparel?.ordenesAbiertas ??
+    (dashboardData as any)?.apparelAbiertas ??
     27;
 
   const showUpdateReminderModal = Boolean(pendingRemoteVersion) && snoozedUntil === 0;
@@ -754,8 +1005,229 @@ export default function App() {
         }}
       />
 
-      {/* Ficha Ejecutiva Global de Colaborador (se abre al darle clic a cualquier avatar/foto en la app) */}
+      {/* Ficha Ejecutiva Global de Colaborador */}
       <CollaboratorProfileGlobalHost onNavigateToLocation={handleNavigateToUserLocation} />
+
+      {/* Panel lateral izquierdo global de Inventario: Consultar Ítem */}
+      {isInventoryModule && showInvLookupDrawer && (
+        <div className="fixed top-16 left-0 bottom-0 w-full max-w-sm bg-[#0d1017]/98 border-r border-cyan-500/35 shadow-2xl z-[80] flex flex-col backdrop-blur-md">
+          <div className="p-3.5 border-b border-white/10 flex items-center justify-between bg-[#12161f]">
+            <div className="flex items-center gap-2 text-cyan-300 font-black text-xs uppercase tracking-wide">
+              <Search className="w-4 h-4" />
+              <span>Consulta Rápida de Ítems</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowInvLookupDrawer(false)}
+              className="p-1 rounded-lg hover:bg-white/10 text-gray-400 hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="p-3 border-b border-white/10 flex gap-2">
+            <input
+              type="text"
+              autoFocus
+              placeholder="Código, SKU o descripción..."
+              value={invLookupQuery}
+              onChange={(e) => setInvLookupQuery(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && handleRunInvLookup()}
+              className="flex-1 px-3 py-1.5 rounded-xl bg-[#12161f] border border-white/15 text-xs text-white placeholder-gray-500 focus:border-[#00f2fe] outline-none"
+            />
+            <button
+              type="button"
+              onClick={handleRunInvLookup}
+              disabled={invLookupLoading || !invLookupQuery.trim()}
+              className="px-3 py-1.5 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs cursor-pointer disabled:opacity-40"
+            >
+              {invLookupLoading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : 'Buscar'}
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-2">
+            {invLookupLoading ? (
+              <div className="text-center py-8 text-xs text-[#00f2fe] font-bold">
+                Consultando inventario...
+              </div>
+            ) : invLookupResults.length > 0 ? (
+              invLookupResults.map((it, idx) => (
+                <div
+                  key={`${it.colB_Codigo || idx}_${idx}`}
+                  className="p-2.5 rounded-xl bg-[#12161f] border border-white/10 text-xs space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-black text-cyan-300">
+                      {it.colB_Codigo || '—'}
+                    </span>
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                      Ubi: {it.colH_Ubicacion || '-'}
+                    </span>
+                  </div>
+                  <div className="font-bold text-white leading-snug">{it.colC_Item || '—'}</div>
+                  <div className="flex flex-wrap gap-2 text-[10px] font-mono text-gray-300 pt-1 border-t border-white/5">
+                    <span>NS: {it.colD_NetSuite ?? 0}</span>
+                    <span className="text-emerald-300">Inv: {it.colE_Newsoft ?? 0}</span>
+                    <span className="text-rose-300">Sal: {it.colG_Salida ?? 0}</span>
+                    <span className="text-purple-300">N7: {it.colN_Nave7 ?? 0}</span>
+                  </div>
+                </div>
+              ))
+            ) : invLookupSearched ? (
+              <div className="text-center py-8 text-xs text-gray-400">
+                No se encontraron ítems para "{invLookupQuery}".
+              </div>
+            ) : (
+              <div className="text-center py-8 text-xs text-gray-500">
+                Escribe un código o SKU y presiona Enter para consultar desde cualquier pestaña de Inventario.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Panel lateral derecho global de Inventario: Notas Compartidas Permanentes */}
+      {isInventoryModule && showInvNotesDrawer && (
+        <div className="fixed top-16 right-0 bottom-0 w-full max-w-sm bg-[#0d1017]/98 border-l border-amber-500/35 shadow-2xl z-[80] flex flex-col backdrop-blur-md">
+          <div className="p-3.5 border-b border-white/10 flex items-center justify-between bg-[#12161f]">
+            <div className="flex items-center gap-2 text-amber-300 font-black text-xs uppercase tracking-wide">
+              <StickyNote className="w-4 h-4" />
+              <span>Notas Compartidas ({visibleInvNotes.length})</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowInvNotesDrawer(false)}
+              className="p-1 rounded-lg hover:bg-white/10 text-gray-400 hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="p-3 border-b border-white/10 space-y-2 bg-[#12161f]/60">
+            <textarea
+              rows={3}
+              placeholder="Escribe una nota permanente (no se borra al cambiar de día)..."
+              value={invNoteText}
+              onChange={(e) => setInvNoteText(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-[#0d1017] border border-white/15 text-xs text-white placeholder-gray-500 focus:border-amber-400 outline-none resize-none"
+            />
+            <div className="flex items-center gap-2 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setInvNoteScope('ALL')}
+                className={`flex-1 inline-flex items-center justify-center gap-1 py-1 rounded-lg border font-bold cursor-pointer ${
+                  invNoteScope === 'ALL'
+                    ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                    : 'bg-white/5 border-white/10 text-gray-400'
+                }`}
+              >
+                <Users className="w-3 h-3" />
+                <span>Todos</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setInvNoteScope('SELECTED')}
+                className={`flex-1 inline-flex items-center justify-center gap-1 py-1 rounded-lg border font-bold cursor-pointer ${
+                  invNoteScope === 'SELECTED'
+                    ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
+                    : 'bg-white/5 border-white/10 text-gray-400'
+                }`}
+              >
+                <Lock className="w-3 h-3" />
+                <span>Específicos</span>
+              </button>
+            </div>
+            {invNoteScope === 'SELECTED' && (
+              <div className="space-y-1.5">
+                <input
+                  type="text"
+                  placeholder="Usuarios separados por coma..."
+                  value={invNoteSharedInput}
+                  onChange={(e) => setInvNoteSharedInput(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-[#0d1017] border border-white/15 text-[11px] text-white placeholder-gray-500 focus:border-amber-400 outline-none"
+                />
+                {knownCollaborators.length > 0 && (
+                  <div className="flex flex-wrap gap-1 max-h-16 overflow-y-auto custom-scrollbar">
+                    {knownCollaborators.map((u) => (
+                      <button
+                        key={u}
+                        type="button"
+                        onClick={() => {
+                          const current = invNoteSharedInput
+                            .split(',')
+                            .map((s) => s.trim().toUpperCase())
+                            .filter(Boolean);
+                          if (!current.includes(u)) {
+                            setInvNoteSharedInput([...current, u].join(', '));
+                          }
+                        }}
+                        className="px-1.5 py-0.5 rounded bg-white/5 hover:bg-amber-500/20 text-[9px] font-mono text-gray-300 border border-white/10 cursor-pointer"
+                      >
+                        +{u}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={handleAddSharedNote}
+              disabled={invNoteSaving || !invNoteText.trim()}
+              className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#0b0e14] font-black text-xs cursor-pointer disabled:opacity-40"
+            >
+              {invNoteSaving ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Plus className="w-3.5 h-3.5" />
+              )}
+              <span>Guardar Nota Permanente</span>
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-2.5">
+            {visibleInvNotes.length === 0 ? (
+              <div className="text-center py-8 text-xs text-gray-500">
+                No hay notas visibles para tu usuario.
+              </div>
+            ) : (
+              visibleInvNotes.map((note) => (
+                <div
+                  key={note.id}
+                  className="p-3 rounded-xl bg-[#12161f] border border-white/10 space-y-1.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                      <span className="font-black text-amber-300">{note.author}</span>
+                      <span className="text-gray-500 font-mono">• {note.createdAt}</span>
+                      <span
+                        className={`px-1.5 py-0.2 rounded font-bold border ${
+                          note.scope === 'ALL'
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                            : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                        }`}
+                      >
+                        {note.scope === 'ALL'
+                          ? 'Todos'
+                          : `Con: ${note.sharedWith.join(', ') || 'Solo tú'}`}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteSharedNote(note.id)}
+                      title="Borrar nota manualmente"
+                      className="p-1 rounded-md text-gray-400 hover:text-rose-400 hover:bg-rose-500/15 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <p className="text-xs text-gray-200 whitespace-pre-wrap leading-relaxed">
+                    {note.text}
+                  </p>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Botón flotante Volver cuando se navegó desde KPIs hacia el módulo de un colaborador */}
       {returnNavHistory && (
@@ -842,7 +1314,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Modal de Aviso de Actualización Disponible (Actualizar Ahora o Aplazar 1 minuto) */}
+      {/* Modal de Aviso de Actualización Disponible */}
       {showUpdateReminderModal && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
           <div className="bg-[#12161f] border-2 border-[#00f2fe]/60 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-[0_0_40px_rgba(0,242,254,0.25)]">
@@ -890,7 +1362,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Píldora discreta en esquina inferior izquierda mientras corre el minuto aplazado */}
+      {/* Píldora discreta mientras corre el minuto aplazado */}
       {pendingRemoteVersion && snoozedUntil > 0 && (
         <button
           type="button"
@@ -917,8 +1389,39 @@ export default function App() {
         />
 
         <main className="flex-1 min-w-0 flex flex-col overflow-y-auto custom-scrollbar pt-16">
-          {activeTab !== 'inventario-desglose' && <MemoizedProductionToolbar />}
-          <MemoizedFeaturesTicker onOpenHistory={handleOpenUpdatesHistory} />
+          {!isInventoryModule && <MemoizedProductionToolbar />}
+          {!isInventoryModule && <MemoizedFeaturesTicker onOpenHistory={handleOpenUpdatesHistory} />}
+
+          {/* Barra superior fija compacta de Inventario (ocupa el lugar de Novedades) */}
+          {isInventoryModule && (
+            <div className="sticky top-0 z-30 bg-[#0d1017]/95 backdrop-blur-md border-b border-white/10 px-3 md:px-5 py-1.5 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowInvLookupDrawer((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border text-xs font-bold transition-all cursor-pointer ${
+                  showInvLookupDrawer
+                    ? 'bg-[#00f2fe]/20 border-[#00f2fe]/50 text-[#00f2fe]'
+                    : 'bg-white/5 border-white/10 text-gray-300 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <Search className="w-3.5 h-3.5" />
+                <span>Consultar Ítem</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowInvNotesDrawer((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border text-xs font-bold transition-all cursor-pointer ${
+                  showInvNotesDrawer
+                    ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
+                    : 'bg-white/5 border-white/10 text-gray-300 hover:bg-white/10 hover:text-amber-300'
+                }`}
+              >
+                <StickyNote className="w-3.5 h-3.5" />
+                <span>Notas Compartidas ({visibleInvNotes.length})</span>
+              </button>
+            </div>
+          )}
 
           <div className="p-3 md:p-5 w-full max-w-[1920px] mx-auto">
             {/* 1. Dashboard en Vivo */}
