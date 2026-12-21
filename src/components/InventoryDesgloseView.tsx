@@ -994,18 +994,18 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     }
   };
 
-  const parsedLotesActivos: ParsedLoteActivo[] = useMemo(() => {
-    const userColorMap = new Map<string, UserColorTheme>();
-    let colorIdx = 0;
+  const getStableUserTheme = (userKey: string): UserColorTheme => {
+    let hash = 0;
+    for (let i = 0; i < userKey.length; i++) {
+      hash = (hash * 31 + userKey.charCodeAt(i)) >>> 0;
+    }
+    return USER_COLOR_PALETTE[hash % USER_COLOR_PALETTE.length];
+  };
 
+  const parsedLotesActivos: ParsedLoteActivo[] = useMemo(() => {
     return lotesActivos.map((itemLote) => {
       const userKey = itemLote.usuario.trim().toLowerCase();
-      let theme = userColorMap.get(userKey);
-      if (!theme) {
-        theme = USER_COLOR_PALETTE[colorIdx % USER_COLOR_PALETTE.length];
-        userColorMap.set(userKey, theme);
-        colorIdx++;
-      }
+      const theme = getStableUserTheme(userKey);
 
       const { qty, locationFilter } = parseLoteTarget(itemLote.lote);
       const matchedRows: SheetRowItem[] = [];
@@ -2801,7 +2801,11 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                       }}
                       className={`transition-colors ${
                         highlightedRowNum === row.rowNumber
-                          ? 'bg-[#00f2fe]/15 ring-1 ring-[#00f2fe]/50'
+                          ? matchedLote
+                            ? `${matchedLote.theme.badgeBg} ring-1 ${matchedLote.theme.badgeBorder}`
+                            : 'bg-[#00f2fe]/15 ring-1 ring-[#00f2fe]/50'
+                          : matchedLote
+                          ? `${matchedLote.theme.badgeBg} border-l-4 ${matchedLote.theme.badgeBorder} hover:brightness-110`
                           : row.enRevision
                           ? 'bg-orange-500/5 hover:bg-orange-500/10'
                           : 'hover:bg-white/5'
