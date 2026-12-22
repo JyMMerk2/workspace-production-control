@@ -51,6 +51,7 @@ export interface Nave6ActivityEvent {
     | 'CERRADO'
     | 'DIGITADO'
     | 'EDICION'
+    | 'ACTUALIZADO'
     | 'SLACK'
     | 'CREACION'
     | 'ELIMINADO'
@@ -1266,6 +1267,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     let cerrados = 0;
     let validados = 0;
     let ediciones = 0;
+    let actualizados = 0;
     let creados = 0;
     let eliminados = 0;
     let restaurados = 0;
@@ -1284,6 +1286,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       else if (ev.accion === 'CERRADO') cerrados++;
       else if (ev.accion === 'VALIDADO') validados++;
       else if (ev.accion === 'EDICION') ediciones++;
+      else if (ev.accion === 'ACTUALIZADO') actualizados++;
       else if (ev.accion === 'CREACION') creados++;
       else if (ev.accion === 'ELIMINADO') eliminados++;
       else if (ev.accion === 'RESTAURADO') restaurados++;
@@ -1322,6 +1325,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       cerrados,
       validados,
       ediciones,
+      actualizados,
       creados,
       eliminados,
       restaurados,
@@ -1346,6 +1350,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         cerrados: number;
         digitados: number;
         ediciones: number;
+        actualizados: number;
         creados: number;
         eliminados: number;
         restaurados: number;
@@ -1381,6 +1386,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
           cerrados: 0,
           digitados: 0,
           ediciones: 0,
+          actualizados: 0,
           creados: 0,
           eliminados: 0,
           restaurados: 0,
@@ -1413,6 +1419,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       else if (ev.accion === 'CERRADO') stat.cerrados++;
       else if (ev.accion === 'DIGITADO') stat.digitados++;
       else if (ev.accion === 'EDICION') stat.ediciones++;
+      else if (ev.accion === 'ACTUALIZADO') stat.actualizados++;
       else if (ev.accion === 'CREACION') stat.creados++;
       else if (ev.accion === 'ELIMINADO') stat.eliminados++;
       else if (ev.accion === 'RESTAURADO') stat.restaurados++;
@@ -1572,6 +1579,12 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         return (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-[10px] font-black">
             <CheckCircle2 className="w-3 h-3" /> VALIDADO CONTEO
+          </span>
+        );
+      case 'ACTUALIZADO':
+        return (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-300/40 text-cyan-200 text-[10px] font-black">
+            <RefreshCw className="w-3 h-3" /> ACTUALIZADO
           </span>
         );
       case 'CREACION':
@@ -1953,7 +1966,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
               </span>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-11 gap-2">
               <div className="p-3 rounded-xl bg-[#0d1017] border border-[#00f2fe]/40">
                 <div className="text-[10px] font-black uppercase text-[#00f2fe]">
                   Total {periodSummary.label}
@@ -2002,6 +2015,14 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                   {periodSummary.ediciones.toLocaleString()}
                 </div>
                 <div className="text-[9px] text-gray-400">Cant. / Ubi.</div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#0d1017] border border-cyan-300/25">
+                <div className="text-[10px] font-black uppercase text-cyan-200">Actualizados</div>
+                <div className="text-lg font-black text-cyan-200 mt-0.5">
+                  {periodSummary.actualizados.toLocaleString()}
+                </div>
+                <div className="text-[9px] text-gray-400">Cant. Actualizada</div>
               </div>
 
               <div className="p-3 rounded-xl bg-[#0d1017] border border-sky-500/25">
@@ -2270,8 +2291,8 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                         </div>
                       </div>
 
-                      {/* 2 Líneas de 4 Indicadores clicables individualmente */}
-                      <div className="grid grid-cols-4 gap-1.5 text-center pt-2 border-t border-white/10">
+                      {/* Indicadores clicables individualmente */}
+                      <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 text-center pt-2 border-t border-white/10">
                         <button
                           type="button"
                           onClick={(e) => {
@@ -2329,6 +2350,21 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                           <div className="text-[10px] text-gray-400 font-bold">Ediciones</div>
                           <div className="text-sm font-black text-amber-300 mt-0.5">
                             {u.ediciones.toLocaleString()}
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenOperatorDetail(u.usuario, 'ACTUALIZADO');
+                          }}
+                          title="Filtrar solo Actualizados"
+                          className="p-2 rounded-lg bg-[#12161f] border border-cyan-300/20 hover:border-cyan-300 hover:bg-cyan-500/15 transition-colors cursor-pointer"
+                        >
+                          <div className="text-[10px] text-gray-400 font-bold">Actualizados</div>
+                          <div className="text-sm font-black text-cyan-200 mt-0.5">
+                            {u.actualizados.toLocaleString()}
                           </div>
                         </button>
 
@@ -2660,6 +2696,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                 <option value="DIGITADO">Digitado Newsoft (Col O)</option>
                 <option value="CERRADO">Cerrado con Candado (Col I)</option>
                 <option value="VALIDADO">Validado Conteo (Col A)</option>
+                <option value="ACTUALIZADO">Actualizados (Marca Quitada)</option>
                 <option value="CREACION">Creación de Artículo</option>
                 <option value="ELIMINADO">Eliminado</option>
                 <option value="RESTAURADO">Restaurado</option>
