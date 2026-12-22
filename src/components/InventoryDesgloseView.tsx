@@ -2950,8 +2950,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
   return (
     <div
-      className={`relative space-y-4 ${
-        lotesBarPosition === 'bottom' && parsedLotesActivos.length > 0 ? 'pb-24' : 'pb-12'
+      className={`relative w-full space-y-2.5 ${
+        lotesBarPosition === 'bottom' && parsedLotesActivos.length > 0 ? 'pb-24' : 'pb-4'
       }`}
     >
       {/* Overlay bloqueante de carga mientras se guarda en Google Sheets */}
@@ -2971,7 +2971,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
       {/* Barra Superior con Controles */}
       {showTopBars && (
-        <div className="flex flex-wrap items-center justify-between gap-3 bg-[#12161f] p-4 rounded-2xl border border-white/10 shadow-lg">
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-[#12161f] p-3.5 rounded-2xl border border-white/10 shadow-lg">
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400">
               <FileSpreadsheet className="w-5 h-5" />
@@ -3083,8 +3083,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       )}
 
       {/* Tabla Completa */}
-      <div className="bg-[#12161f] border border-white/10 rounded-2xl p-5 shadow-lg flex flex-col">
-        <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+      <div className="w-full bg-[#12161f] border border-white/10 rounded-xl p-2.5 sm:p-3 shadow-lg flex flex-col">
+        <div className="flex flex-wrap items-start justify-between gap-2 mb-2.5">
           <div className="flex flex-col gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex flex-wrap items-center bg-[#0d1017] rounded-xl border border-white/10 p-1 text-xs gap-1">
@@ -3416,7 +3416,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
         {/* BARRA DE ACCIONES MASIVAS GLOBAL (visible en todas las pestañas cuando hay filas marcadas) */}
         {selectedRows.length > 0 && (
-          <div className="mb-3 p-2.5 rounded-xl bg-[#0d1017] border border-[#00f2fe]/40 flex flex-wrap items-center justify-between gap-2 shadow-lg">
+          <div className="mb-2.5 p-2.5 rounded-xl bg-[#0d1017] border border-[#00f2fe]/40 flex flex-wrap items-center justify-between gap-2 shadow-lg">
             <div className="flex items-center gap-2 text-xs">
               <span className="px-2.5 py-1 rounded-lg bg-[#00f2fe]/20 text-[#00f2fe] font-mono font-black">
                 {selectedRows.length} seleccionada{selectedRows.length > 1 ? 's' : ''}
@@ -3528,8 +3528,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         )}
 
         <div
-          className={`overflow-x-auto min-h-[500px] ${
-            showTopBars ? 'max-h-[65vh]' : 'max-h-[78vh]'
+          className={`w-full overflow-x-auto overflow-y-auto min-h-[420px] ${
+            showTopBars ? 'max-h-[calc(100vh-290px)]' : 'max-h-[calc(100vh-185px)]'
           } custom-scrollbar border border-white/5 rounded-xl`}
         >
           <table className="w-full text-left text-xs border-collapse">
@@ -4075,7 +4075,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         </div>
 
         {/* Paginación Inferior + Botón de Papelera Externa */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-4 mt-3 border-t border-white/10 text-xs text-gray-400">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2.5 mt-2 border-t border-white/10 text-xs text-gray-400">
           <span>
             Mostrando <strong>{paginatedItems.length}</strong> de{' '}
             <strong>{filteredItems.length.toLocaleString()}</strong> artículos
