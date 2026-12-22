@@ -1650,60 +1650,69 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     if (targets.length === 0 || clearingActualizado) return;
     setClearingActualizado(true);
     setNotification(null);
-    const chunkSize = 3;
     let updatedCount = 0;
+    const failedCodes: string[] = [];
     const overridesMap = getOverridesMap();
     const overrideExpires = Date.now() + 15000;
     const updatedMap = new Map<number, SheetRowItem>();
 
     try {
-      for (let i = 0; i < targets.length; i += chunkSize) {
-        const chunk = targets.slice(i, i + chunkSize);
-        await Promise.all(
-          chunk.map(async (row) => {
-            const nuevoComentario = limpiarEtiquetaActualizado(row.comentario);
-            try {
-              const res = await postSheetRowGAS('UPDATE_ITEM', {
-                rowNumber: row.rowNumber,
-                codigo: row.codigo,
-                colL: nuevoComentario,
-                ...(row.candado ? { forceUnlock: true } : {}),
+      // Secuencial (1 en 1) para evitar colisiones/bloqueos en Google Apps Script
+      for (const row of targets) {
+        const nuevoComentario = limpiarEtiquetaActualizado(row.comentario);
+        try {
+          const res = await postSheetRowGAS('UPDATE_ITEM', {
+            rowNumber: row.rowNumber,
+            codigo: row.codigo,
+            colL: nuevoComentario,
+            ...(row.candado ? { forceUnlock: true } : {}),
+          });
+          if (res && res.success) {
+            if (res.version) {
+              serverVersionRef.current = res.version;
+              cachedDesgloseVersion = res.version;
+            }
+            const patched: SheetRowItem = {
+              ...row,
+              comentario: nuevoComentario,
+              cantidadActualizada: esCantidadActualizada(nuevoComentario),
+            };
+            updatedMap.set(row.rowNumber, patched);
+            if (row.codigo) {
+              overridesMap.set(row.codigo.trim().toUpperCase(), {
+                item: patched,
+                expiresAt: overrideExpires,
               });
-              if (res && res.success) {
-                if (res.version) {
-                  serverVersionRef.current = res.version;
-                  cachedDesgloseVersion = res.version;
-                }
-                const patched: SheetRowItem = {
-                  ...row,
-                  comentario: nuevoComentario,
-                  cantidadActualizada: esCantidadActualizada(nuevoComentario),
-                };
-                updatedMap.set(row.rowNumber, patched);
-                if (row.codigo) {
-                  overridesMap.set(row.codigo.trim().toUpperCase(), {
-                    item: patched,
-                    expiresAt: overrideExpires,
-                  });
-                }
-                updatedCount++;
-              }
-            } catch {}
-          })
-        );
+            }
+            updatedCount++;
+          } else {
+            failedCodes.push(row.codigo || `Fila ${row.rowNumber}`);
+          }
+        } catch {
+          failedCodes.push(row.codigo || `Fila ${row.rowNumber}`);
+        }
       }
 
       if (updatedMap.size > 0) {
         setAndCacheItems((prev) => prev.map((it) => updatedMap.get(it.rowNumber) || it));
+        // Solo desmarca los que se limpiaron correctamente
         setSelectedActualizadoRows((prev) => prev.filter((rn) => !updatedMap.has(rn)));
+      }
+
+      if (failedCodes.length === 0 && updatedCount > 0) {
         setNotification({
           type: 'success',
           text: `Se quitó la marca "Actualizado" de ${updatedCount} artículo(s) en Google Sheets.`,
         });
+      } else if (updatedCount > 0 && failedCodes.length > 0) {
+        setNotification({
+          type: 'error',
+          text: `Se actualizó ${updatedCount} artículo(s), pero falló: ${failedCodes.join(', ')}. Siguen seleccionados para reintentar.`,
+        });
       } else {
         setNotification({
           type: 'error',
-          text: 'No se pudo quitar la marca "Actualizado". Verifica conexión e inténtalo de nuevo.',
+          text: `No se pudo quitar la marca "Actualizado" (${failedCodes.join(', ')}). Verifica conexión e inténtalo de nuevo.`,
         });
       }
     } finally {
@@ -3018,26 +3027,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                   </span>
                 </button>
               )}
-
-              {filterStatus === 'ACTUALIZADA' && selectedActualizadoRows.length > 0 && (
-                <button
-                  type="button"
-                  disabled={clearingActualizado}
-                  onClick={() => {
-                    const rowSet = new Set(selectedActualizadoRows);
-                    const targets = items.filter((it) => rowSet.has(it.rowNumber));
-                    handleClearActualizadoRows(targets);
-                  }}
-                  className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500 text-cyan-200 hover:text-black border border-cyan-400/50 font-black text-xs transition-all cursor-pointer disabled:opacity-50"
-                >
-                  {clearingActualizado ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <X className="w-3.5 h-3.5" />
-                  )}
-                  <span>Quitar "Actualizado" ({selectedActualizadoRows.length})</span>
-                </button>
-              )}
             </div>
 
             {(filterStatus === 'REVISION' || (showTabPrintPrompt && filteredItems.length > 0)) && (
@@ -3157,6 +3146,26 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                         Imprimir {activeTabLabel} ({filteredItems.length.toLocaleString()})
                       </span>
                     </button>
+
+                    {filterStatus === 'ACTUALIZADA' && selectedActualizadoRows.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={clearingActualizado}
+                        onClick={() => {
+                          const rowSet = new Set(selectedActualizadoRows);
+                          const targets = items.filter((it) => rowSet.has(it.rowNumber));
+                          handleClearActualizadoRows(targets);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500 text-cyan-200 hover:text-black border border-cyan-400/50 text-[11px] font-black transition-all cursor-pointer disabled:opacity-50"
+                      >
+                        {clearingActualizado ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <X className="w-3.5 h-3.5" />
+                        )}
+                        <span>Quitar "Actualizado" ({selectedActualizadoRows.length})</span>
+                      </button>
+                    )}
 
                     {filterStatus === 'OK' && (
                       <>
@@ -3341,18 +3350,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                               <span className="inline-flex items-center gap-1 text-[9px] font-black text-cyan-300 bg-cyan-500/15 px-1.5 py-0.5 rounded border border-cyan-400/40">
                                 <RefreshCw className="w-2.5 h-2.5" />
                                 <span>Cant. Actualizada</span>
-                                <button
-                                  type="button"
-                                  disabled={clearingActualizado}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleClearActualizadoRows([row]);
-                                  }}
-                                  title="Quitar marca de Actualizado"
-                                  className="ml-0.5 hover:text-white cursor-pointer disabled:opacity-40"
-                                >
-                                  <X className="w-2.5 h-2.5" />
-                                </button>
                               </span>
                             </div>
                           )}
