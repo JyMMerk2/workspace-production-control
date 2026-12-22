@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   AlertTriangle,
   BellRing,
+  Loader2,
 } from 'lucide-react';
 import { supabase } from './data/supabaseClient';
 import { TabType, DashboardData, ThemeType } from './types';
@@ -1658,7 +1659,14 @@ export default function App() {
 
         {/* Columna fija izquierda de Inventario: Consulta Rápida de Ítems (w-64, sin tapar nada) */}
         {isInventoryModule && showInvLookupDrawer && (
-          <aside className="w-64 shrink-0 pt-16 bg-[#0d1017] border-r border-cyan-500/30 flex flex-col max-h-screen overflow-hidden">
+          <aside className="relative w-64 shrink-0 pt-16 bg-[#0d1017] border-r border-cyan-500/30 flex flex-col max-h-screen overflow-hidden">
+            {invSavingKey !== null && (
+              <div className="absolute inset-0 z-50 bg-[#0b0e14]/75 backdrop-blur-sm flex flex-col items-center justify-center gap-2 p-4 text-center">
+                <Loader2 className="w-7 h-7 text-[#00f2fe] animate-spin" />
+                <span className="text-xs font-black text-white">Guardando cambios...</span>
+                <span className="text-[10px] text-gray-400">No cierres ni hagas clic.</span>
+              </div>
+            )}
             <div className="p-2.5 border-b border-white/10 flex items-center justify-between bg-[#12161f]">
               <div className="flex items-center gap-1.5 text-cyan-300 font-black text-[11px] uppercase tracking-wide truncate">
                 <Search className="w-3.5 h-3.5 shrink-0" />
@@ -2079,7 +2087,14 @@ export default function App() {
 
         {/* Columna fija derecha de Inventario: Notas Compartidas Permanentes (w-64, sin tapar nada) */}
         {isInventoryModule && showInvNotesDrawer && (
-          <aside className="w-64 shrink-0 pt-16 bg-[#0d1017] border-l border-amber-500/30 flex flex-col max-h-screen overflow-hidden">
+          <aside className="relative w-64 shrink-0 pt-16 bg-[#0d1017] border-l border-amber-500/30 flex flex-col max-h-screen overflow-hidden">
+            {invNoteSaving && (
+              <div className="absolute inset-0 z-50 bg-[#0b0e14]/75 backdrop-blur-sm flex flex-col items-center justify-center gap-2 p-4 text-center">
+                <Loader2 className="w-7 h-7 text-amber-400 animate-spin" />
+                <span className="text-xs font-black text-white">Guardando nota...</span>
+                <span className="text-[10px] text-gray-400">No cierres ni hagas clic.</span>
+              </div>
+            )}
             <div className="p-2.5 border-b border-white/10 flex items-center justify-between bg-[#12161f]">
               <div className="flex items-center gap-1.5 text-amber-300 font-black text-[11px] uppercase tracking-wide truncate">
                 <StickyNote className="w-3.5 h-3.5 shrink-0" />
