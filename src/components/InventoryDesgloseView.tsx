@@ -27,6 +27,8 @@ import {
   Loader2,
   Copy,
   Check,
+  MonitorCheck,
+  Eraser,
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
 import {
@@ -127,7 +129,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const [sendingSlackRow, setSendingSlackRow] = useState<number | null>(null);
   const [archivingZeroRows, setArchivingZeroRows] = useState<boolean>(false);
   const [clearingActualizado, setClearingActualizado] = useState<boolean>(false);
-  const [selectedActualizadoRows, setSelectedActualizadoRows] = useState<number[]>([]);
+  const [bulkActionLabel, setBulkActionLabel] = useState<string>('');
+  const [selectedRows, setSelectedRows] = useState<number[]>([]);
   const [exportingNewsoftCsv, setExportingNewsoftCsv] = useState<boolean>(false);
   const [isNewsoftCsvModalOpen, setIsNewsoftCsvModalOpen] = useState<boolean>(false);
   const [newsoftProgressState, setNewsoftProgressState] = useState<{
@@ -1646,83 +1649,260 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     );
   };
 
-  const handleClearActualizadoRows = async (targets: SheetRowItem[]) => {
-    if (targets.length === 0 || clearingActualizado) return;
+  // === Acciones masivas globales (secuenciales 1 en 1 para evitar colisiones en GAS) ===
+  const executeBulkAction = async (
+    actionType:
+      | 'CLEAR_ACTUALIZADO'
+      | 'CLEAR_COMMENT'
+      | 'SEND_SLACK'
+      | 'MARK_VALIDADO'
+      | 'MARK_CERRADO'
+      | 'MARK_DIGITADO'
+  ) => {
+    if (selectedRows.length === 0 || clearingActualizado) return;
+    const rowSet = new Set(selectedRows);
+    const targets = items.filter((it) => rowSet.has(it.rowNumber));
+    if (targets.length === 0) return;
+
+    const labelMap: Record<typeof actionType, string> = {
+      CLEAR_ACTUALIZADO: 'Quitando marca "Actualizado"...',
+      CLEAR_COMMENT: 'Borrando comentarios...',
+      SEND_SLACK: 'Enviando alertas a Slack...',
+      MARK_VALIDADO: 'Marcando como Validado (Col A)...',
+      MARK_CERRADO: 'Cerrando con candado (Col I)...',
+      MARK_DIGITADO: 'Marcando como Digitado (Col O)...',
+    };
+
     setClearingActualizado(true);
+    setBulkActionLabel(labelMap[actionType]);
     setNotification(null);
+
     let updatedCount = 0;
+    let skippedCount = 0;
     const failedCodes: string[] = [];
     const overridesMap = getOverridesMap();
     const overrideExpires = Date.now() + 15000;
     const updatedMap = new Map<number, SheetRowItem>();
+    const nextMetaMap = { ...digitadoMetaMap };
+    let metaChanged = false;
+    const fechaHora = new Date().toLocaleString('es-DO', {
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
 
     try {
-      // Secuencial (1 en 1) para evitar colisiones/bloqueos en Google Apps Script
       for (const row of targets) {
-        const nuevoComentario = limpiarEtiquetaActualizado(row.comentario);
+        if (actionType === 'MARK_CERRADO' && !tieneDiferenciaCero(row)) {
+          skippedCount++;
+          continue;
+        }
+
         try {
-          const res = await postSheetRowGAS('UPDATE_ITEM', {
-            rowNumber: row.rowNumber,
-            codigo: row.codigo,
-            colL: nuevoComentario,
-            ...(row.candado ? { forceUnlock: true } : {}),
-          });
-          if (res && res.success) {
-            if (res.version) {
-              serverVersionRef.current = res.version;
-              cachedDesgloseVersion = res.version;
+          if (actionType === 'SEND_SLACK') {
+            const res = await postSheetRowGAS('SEND_SLACK_ALERT', {
+              rowNumber: row.rowNumber,
+              codigo: row.codigo,
+              item: row.item,
+              ubicacion: row.ubicacion,
+              ns: row.ns,
+              almacen: row.almacen,
+              salida: row.salida,
+              nave7: row.nave7,
+              newsoft: row.newsoft,
+              dif: row.dif,
+              comentario: row.comentario,
+            });
+            if (res && res.success) {
+              if (res.version) {
+                serverVersionRef.current = res.version;
+                cachedDesgloseVersion = res.version;
+              }
+              const comentarioActualizado =
+                res.nuevoComentario ||
+                (tieneMarcaRevision(row.comentario)
+                  ? row.comentario
+                  : `[REVISIÓN SLACK] ${row.comentario}`.trim());
+              const patched: SheetRowItem = {
+                ...row,
+                validado: true,
+                candado: false,
+                enRevision: true,
+                comentario: comentarioActualizado,
+              };
+              updatedMap.set(row.rowNumber, patched);
+              if (row.codigo) {
+                overridesMap.set(row.codigo.trim().toUpperCase(), {
+                  item: patched,
+                  expiresAt: overrideExpires,
+                });
+              }
+              recordOperatorActivity('SLACK', patched);
+              updatedCount++;
+            } else {
+              failedCodes.push(row.codigo || `Fila ${row.rowNumber}`);
             }
-            const patched: SheetRowItem = {
-              ...row,
-              comentario: nuevoComentario,
-              cantidadActualizada: esCantidadActualizada(nuevoComentario),
-            };
-            updatedMap.set(row.rowNumber, patched);
-            if (row.codigo) {
-              overridesMap.set(row.codigo.trim().toUpperCase(), {
-                item: patched,
-                expiresAt: overrideExpires,
-              });
+          } else if (actionType === 'MARK_DIGITADO') {
+            const res = await postSheetRowGAS('TOGGLE_DIGITADO', {
+              rowNumber: row.rowNumber,
+              codigo: row.codigo,
+              digitado: true,
+              usuario: activeUserLabel,
+            });
+            if (res && res.success) {
+              if (res.version) {
+                serverVersionRef.current = res.version;
+                cachedDesgloseVersion = res.version;
+              }
+              const patched: SheetRowItem = { ...row, digitado: true };
+              updatedMap.set(row.rowNumber, patched);
+              if (row.codigo) {
+                overridesMap.set(row.codigo.trim().toUpperCase(), {
+                  item: patched,
+                  expiresAt: overrideExpires,
+                });
+              }
+              nextMetaMap[`${row.rowNumber}_${row.codigo}`] = {
+                usuario: activeUserLabel,
+                fechaHora,
+                timestamp: Date.now(),
+              };
+              metaChanged = true;
+              recordOperatorActivity('DIGITADO', patched);
+              updatedCount++;
+            } else {
+              failedCodes.push(row.codigo || `Fila ${row.rowNumber}`);
             }
-            recordOperatorActivity('EDICION', patched);
-            updatedCount++;
           } else {
-            failedCodes.push(row.codigo || `Fila ${row.rowNumber}`);
+            let payload: Record<string, any> = {
+              rowNumber: row.rowNumber,
+              codigo: row.codigo,
+            };
+            let patched: SheetRowItem = { ...row };
+            let activityType: Nave6ActivityEvent['accion'] = 'EDICION';
+
+            if (actionType === 'CLEAR_ACTUALIZADO') {
+              const nuevoComentario = limpiarEtiquetaActualizado(row.comentario);
+              payload = {
+                ...payload,
+                colL: nuevoComentario,
+                ...(row.candado ? { forceUnlock: true } : {}),
+              };
+              patched = {
+                ...row,
+                comentario: nuevoComentario,
+                cantidadActualizada: esCantidadActualizada(nuevoComentario),
+              };
+              activityType = 'ACTUALIZADO';
+            } else if (actionType === 'CLEAR_COMMENT') {
+              payload = {
+                ...payload,
+                colL: '',
+                ...(row.candado ? { forceUnlock: true } : {}),
+              };
+              patched = {
+                ...row,
+                comentario: '',
+                enRevision: false,
+                cantidadActualizada: false,
+              };
+              activityType = 'EDICION';
+            } else if (actionType === 'MARK_VALIDADO') {
+              payload = {
+                ...payload,
+                colA: true,
+                ...(row.candado ? { forceUnlock: true } : {}),
+              };
+              patched = { ...row, validado: true };
+              activityType = 'VALIDADO';
+            } else if (actionType === 'MARK_CERRADO') {
+              const comentarioFinal = limpiarEtiquetaRevision(row.comentario);
+              payload = {
+                ...payload,
+                colA: true,
+                colI: true,
+                colO: true,
+                usuario: activeUserLabel,
+                ...(comentarioFinal !== row.comentario ? { colL: comentarioFinal } : {}),
+              };
+              patched = {
+                ...row,
+                validado: true,
+                candado: true,
+                digitado: true,
+                enRevision: false,
+                comentario: comentarioFinal,
+              };
+              nextMetaMap[`${row.rowNumber}_${row.codigo}`] = {
+                usuario: activeUserLabel,
+                fechaHora,
+                timestamp: Date.now(),
+              };
+              metaChanged = true;
+              activityType = 'CERRADO';
+            }
+
+            const res = await postSheetRowGAS('UPDATE_ITEM', payload);
+            if (res && res.success) {
+              if (res.version) {
+                serverVersionRef.current = res.version;
+                cachedDesgloseVersion = res.version;
+              }
+              updatedMap.set(row.rowNumber, patched);
+              if (row.codigo) {
+                overridesMap.set(row.codigo.trim().toUpperCase(), {
+                  item: patched,
+                  expiresAt: overrideExpires,
+                });
+              }
+              recordOperatorActivity(activityType, patched);
+              updatedCount++;
+            } else {
+              failedCodes.push(row.codigo || `Fila ${row.rowNumber}`);
+            }
           }
         } catch {
           failedCodes.push(row.codigo || `Fila ${row.rowNumber}`);
         }
       }
 
+      if (metaChanged) {
+        persistDigitadoMeta(nextMetaMap);
+      }
+
       if (updatedMap.size > 0) {
         setAndCacheItems((prev) => prev.map((it) => updatedMap.get(it.rowNumber) || it));
-        // Solo desmarca los que se limpiaron correctamente
-        setSelectedActualizadoRows((prev) => prev.filter((rn) => !updatedMap.has(rn)));
+        setSelectedRows((prev) => prev.filter((rn) => !updatedMap.has(rn)));
       }
+
+      const skipNote =
+        skippedCount > 0 ? ` (${skippedCount} omitida(s) porque su DIF ≠ 0)` : '';
 
       if (failedCodes.length === 0 && updatedCount > 0) {
         setNotification({
           type: 'success',
-          text: `Se quitó la marca "Actualizado" de ${updatedCount} artículo(s) en Google Sheets.`,
+          text: `Listo: ${updatedCount} artículo(s) actualizado(s)${skipNote}.`,
         });
       } else if (updatedCount > 0 && failedCodes.length > 0) {
         setNotification({
           type: 'error',
-          text: `Se actualizó ${updatedCount} artículo(s), pero falló: ${failedCodes.join(', ')}. Siguen seleccionados para reintentar.`,
+          text: `Se actualizó ${updatedCount} artículo(s)${skipNote}, pero falló: ${failedCodes.join(', ')}. Siguen seleccionados.`,
         });
       } else {
         setNotification({
           type: 'error',
-          text: `No se pudo quitar la marca "Actualizado" (${failedCodes.join(', ')}). Verifica conexión e inténtalo de nuevo.`,
+          text: `No se pudo completar la acción${skipNote}${failedCodes.length ? ` (${failedCodes.join(', ')})` : ''}.`,
         });
       }
     } finally {
       setClearingActualizado(false);
+      setBulkActionLabel('');
     }
   };
 
-  const handleToggleSelectActualizadoRow = (rowNumber: number) => {
-    setSelectedActualizadoRows((prev) =>
+  const handleToggleSelectRow = (rowNumber: number) => {
+    setSelectedRows((prev) =>
       prev.includes(rowNumber) ? prev.filter((n) => n !== rowNumber) : [...prev, rowNumber]
     );
   };
@@ -1755,6 +1935,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     }
 
     setAndCacheItems((prev) => prev.filter((it) => !targetRowSet.has(it.rowNumber)));
+    setSelectedRows((prev) => prev.filter((rn) => !targetRowSet.has(rn)));
     setArchiveZeroTargets(null);
     setArchiveZeroPinInput('');
     setArchiveZeroPinError(false);
@@ -1776,7 +1957,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         }
         const movedCount = Number(res.deletedCount) || targetsToMove.length;
         for (const movedItem of targetsToMove.slice(0, 10)) {
-          recordOperatorActivity('EDICION', movedItem, 0);
+          recordOperatorActivity('ELIMINADO', movedItem, 0);
         }
         setNotification({
           type: 'success',
@@ -1824,7 +2005,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         }
         if (target.codigo) getDeletedMap().delete(target.codigo.trim().toUpperCase());
         recordOperatorActivity(
-          'EDICION',
+          'RESTAURADO',
           {
             rowNumber: target.filaOriginal,
             validado: false,
@@ -2260,20 +2441,26 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     archiveZeroTargets,
   ]);
 
-  const allPageActualizadosSelected = useMemo(() => {
-    if (filterStatus !== 'ACTUALIZADA' || paginatedItems.length === 0) return false;
-    return paginatedItems.every((r) => selectedActualizadoRows.includes(r.rowNumber));
-  }, [filterStatus, paginatedItems, selectedActualizadoRows]);
+  const allPageRowsSelected = useMemo(() => {
+    if (paginatedItems.length === 0) return false;
+    return paginatedItems.every((r) => selectedRows.includes(r.rowNumber));
+  }, [paginatedItems, selectedRows]);
 
-  const handleToggleSelectAllPageActualizados = () => {
+  const handleToggleSelectAllPageRows = () => {
     const pageRowNumbers = paginatedItems.map((r) => r.rowNumber);
-    if (allPageActualizadosSelected) {
+    if (allPageRowsSelected) {
       const pageSet = new Set(pageRowNumbers);
-      setSelectedActualizadoRows((prev) => prev.filter((rn) => !pageSet.has(rn)));
+      setSelectedRows((prev) => prev.filter((rn) => !pageSet.has(rn)));
     } else {
-      setSelectedActualizadoRows((prev) => Array.from(new Set([...prev, ...pageRowNumbers])));
+      setSelectedRows((prev) => Array.from(new Set([...prev, ...pageRowNumbers])));
     }
   };
+
+  const hasSelectedActualizado = useMemo(() => {
+    if (selectedRows.length === 0) return false;
+    const setSel = new Set(selectedRows);
+    return items.some((it) => setSel.has(it.rowNumber) && it.cantidadActualizada);
+  }, [selectedRows, items]);
 
   const persistClosedCsvBatches = useCallback(
     async (nextBatches: NewsoftCsvClosedBatchLog[]) => {
@@ -2613,9 +2800,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       setRevisionUbicacionesSelected([]);
       setRevisionUbiDropdownOpen(false);
     }
-    if (tab !== 'ACTUALIZADA') {
-      setSelectedActualizadoRows([]);
-    }
+    setSelectedRows([]);
     setCurrentPage(1);
     setSelectedCell(null);
     setShowTabPrintPrompt(true);
@@ -2725,7 +2910,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const savingOverlayLabel = archivingZeroRows
     ? 'Moviendo artículo(s) a Papelera...'
     : clearingActualizado
-    ? 'Quitando marca "Actualizado" en Google Sheets...'
+    ? bulkActionLabel || 'Procesando acción masiva en Google Sheets...'
     : restoringInProgress
     ? 'Restaurando artículo desde Papelera...'
     : savingNewItem
@@ -3148,26 +3333,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                       </span>
                     </button>
 
-                    {filterStatus === 'ACTUALIZADA' && selectedActualizadoRows.length > 0 && (
-                      <button
-                        type="button"
-                        disabled={clearingActualizado}
-                        onClick={() => {
-                          const rowSet = new Set(selectedActualizadoRows);
-                          const targets = items.filter((it) => rowSet.has(it.rowNumber));
-                          handleClearActualizadoRows(targets);
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500 text-cyan-200 hover:text-black border border-cyan-400/50 text-[11px] font-black transition-all cursor-pointer disabled:opacity-50"
-                      >
-                        {clearingActualizado ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <X className="w-3.5 h-3.5" />
-                        )}
-                        <span>Quitar "Actualizado" ({selectedActualizadoRows.length})</span>
-                      </button>
-                    )}
-
                     {filterStatus === 'OK' && (
                       <>
                         <button
@@ -3226,6 +3391,106 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           </div>
         </div>
 
+        {/* BARRA DE ACCIONES MASIVAS GLOBAL (visible en todas las pestañas cuando hay filas marcadas) */}
+        {selectedRows.length > 0 && (
+          <div className="mb-3 p-2.5 rounded-xl bg-[#0d1017] border border-[#00f2fe]/40 flex flex-wrap items-center justify-between gap-2 shadow-lg">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="px-2.5 py-1 rounded-lg bg-[#00f2fe]/20 text-[#00f2fe] font-mono font-black">
+                {selectedRows.length} seleccionada{selectedRows.length > 1 ? 's' : ''}
+              </span>
+              <span className="text-gray-400 hidden sm:inline">Elige qué acción aplicar:</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(filterStatus === 'ACTUALIZADA' || hasSelectedActualizado) && (
+                <button
+                  type="button"
+                  disabled={clearingActualizado}
+                  onClick={() => executeBulkAction('CLEAR_ACTUALIZADO')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500 text-cyan-200 hover:text-black border border-cyan-400/50 text-[11px] font-black transition-all cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Quitar "Actualizado"</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={clearingActualizado}
+                onClick={() => executeBulkAction('CLEAR_COMMENT')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500 text-amber-200 hover:text-black border border-amber-400/50 text-[11px] font-black transition-all cursor-pointer disabled:opacity-50"
+              >
+                <Eraser className="w-3.5 h-3.5" />
+                <span>Borrar comentario</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={clearingActualizado}
+                onClick={() => executeBulkAction('SEND_SLACK')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#4A154B]/70 hover:bg-[#611f69] text-purple-100 hover:text-white border border-purple-400/40 text-[11px] font-black transition-all cursor-pointer disabled:opacity-50"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Enviar a Slack</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={clearingActualizado}
+                onClick={() => executeBulkAction('MARK_VALIDADO')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500 text-emerald-300 hover:text-black border border-emerald-400/45 text-[11px] font-black transition-all cursor-pointer disabled:opacity-50"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Validado</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={clearingActualizado}
+                onClick={() => executeBulkAction('MARK_CERRADO')}
+                title="Cierra con candado (solo en las filas cuya DIF sea 0)"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500 text-rose-300 hover:text-white border border-rose-400/45 text-[11px] font-black transition-all cursor-pointer disabled:opacity-50"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>Cerrado</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={clearingActualizado}
+                onClick={() => executeBulkAction('MARK_DIGITADO')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500 text-sky-200 hover:text-black border border-sky-400/45 text-[11px] font-black transition-all cursor-pointer disabled:opacity-50"
+              >
+                <MonitorCheck className="w-3.5 h-3.5" />
+                <span>Digitado</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={clearingActualizado || archivingZeroRows}
+                onClick={() => {
+                  const rowSet = new Set(selectedRows);
+                  const targets = items.filter((it) => rowSet.has(it.rowNumber));
+                  handlePromptArchiveZero(targets);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-500/20 hover:bg-red-600 text-red-300 hover:text-white border border-red-400/45 text-[11px] font-black transition-all cursor-pointer disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Eliminar</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSelectedRows([])}
+                title="Quitar selección"
+                className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-gray-300 hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         <div
           className={`overflow-x-auto min-h-[500px] ${
             showTopBars ? 'max-h-[65vh]' : 'max-h-[78vh]'
@@ -3237,18 +3502,16 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 <th className="py-3 px-3">
                   <div className="flex flex-col items-start gap-1">
                     <span>Estado</span>
-                    {filterStatus === 'ACTUALIZADA' && (
-                      <label className="inline-flex items-center gap-1 text-[9px] text-cyan-300 font-bold normal-case cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={allPageActualizadosSelected}
-                          onChange={handleToggleSelectAllPageActualizados}
-                          title="Seleccionar todos en esta página"
-                          className="w-3 h-3 accent-[#00f2fe] rounded cursor-pointer shrink-0"
-                        />
-                        <span>Sel. todos</span>
-                      </label>
-                    )}
+                    <label className="inline-flex items-center gap-1 text-[9px] text-cyan-300 font-bold normal-case cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={allPageRowsSelected}
+                        onChange={handleToggleSelectAllPageRows}
+                        title="Seleccionar todos en esta página"
+                        className="w-3 h-3 accent-[#00f2fe] rounded cursor-pointer shrink-0"
+                      />
+                      <span>Sel. todos</span>
+                    </label>
                   </div>
                 </th>
                 <th className="py-3 px-3 text-center">Digitado (Col O)</th>
@@ -3290,7 +3553,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                   const isSendingSlack = sendingSlackRow === row.rowNumber;
                   const matchedLote = getMatchLoteForRow(row);
                   const digitadoMeta = digitadoMetaMap[`${row.rowNumber}_${row.codigo}`];
-                  const isSelectedActualizado = selectedActualizadoRows.includes(row.rowNumber);
+                  const isRowSelected = selectedRows.includes(row.rowNumber);
                   const isCodigoSelected =
                     selectedCell?.rowNumber === row.rowNumber && selectedCell.col === 'codigo';
                   const isItemSelected =
@@ -3305,7 +3568,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                         rowRefs.current[row.rowNumber] = el;
                       }}
                       className={`transition-colors ${
-                        isSelectedActualizado
+                        isRowSelected
                           ? 'bg-cyan-500/15'
                           : highlightedRowNum === row.rowNumber
                           ? matchedLote
@@ -3337,23 +3600,21 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                               <Clock className="w-3 h-3" /> Pendiente
                             </span>
                           )}
-                          {row.cantidadActualizada && (
-                            <div className="inline-flex items-center gap-1.5">
-                              {filterStatus === 'ACTUALIZADA' && (
-                                <input
-                                  type="checkbox"
-                                  checked={isSelectedActualizado}
-                                  onChange={() => handleToggleSelectActualizadoRow(row.rowNumber)}
-                                  title="Seleccionar para quitar Actualizado"
-                                  className="w-3.5 h-3.5 accent-[#00f2fe] rounded cursor-pointer shrink-0"
-                                />
-                              )}
+                          <div className="inline-flex items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={isRowSelected}
+                              onChange={() => handleToggleSelectRow(row.rowNumber)}
+                              title="Seleccionar fila para acciones masivas"
+                              className="w-3.5 h-3.5 accent-[#00f2fe] rounded cursor-pointer shrink-0"
+                            />
+                            {row.cantidadActualizada && (
                               <span className="inline-flex items-center gap-1 text-[9px] font-black text-cyan-300 bg-cyan-500/15 px-1.5 py-0.5 rounded border border-cyan-400/40">
                                 <RefreshCw className="w-2.5 h-2.5" />
                                 <span>Cant. Actualizada</span>
                               </span>
-                            </div>
-                          )}
+                            )}
+                          </div>
                         </div>
                       </td>
 
