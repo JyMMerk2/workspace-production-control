@@ -22,6 +22,7 @@ import {
   Archive,
   Plus,
   Trash2,
+  Loader2,
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
 import { Nave6ActivityEvent } from './InventarioKpiUsuariosView';
@@ -2616,7 +2617,24 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
               onClose={handleCerrarFormulario}
             />
           ) : selectedItem ? (
-            <div className="bg-[#12161f] border border-amber-500/30 rounded-2xl p-4 shadow-xl space-y-4">
+            <div className="relative bg-[#12161f] border border-amber-500/30 rounded-2xl p-4 shadow-xl space-y-4 overflow-hidden">
+              {/* Overlay de carga que bloquea clics mientras se guarda en Google Sheets */}
+              {saving && (
+                <div className="absolute inset-0 z-50 bg-[#0b0e14]/80 backdrop-blur-sm flex flex-col items-center justify-center gap-3 p-6 text-center rounded-2xl">
+                  <div className="p-4 rounded-2xl bg-[#12161f] border border-emerald-500/40 shadow-[0_0_30px_rgba(16,185,129,0.25)] flex flex-col items-center gap-3 max-w-xs w-full">
+                    <Loader2 className="w-9 h-9 text-emerald-400 animate-spin" />
+                    <div className="space-y-1">
+                      <p className="text-sm font-black text-white">
+                        Guardando en Google Sheets...
+                      </p>
+                      <p className="text-[11px] text-gray-400">
+                        No cierres ni hagas clic hasta que termine.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Barra Superior con Estatus y Botón X de Cierre */}
               <div className="flex items-center justify-between gap-2">
                 {isLocked ? (
@@ -2966,7 +2984,11 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     disabled={saving || isLocked || !hasIndividualChanges}
                     className="px-7 py-2.5 rounded-xl bg-emerald-500 text-black font-black text-xs hover:bg-emerald-400 shadow-[0_0_20px_rgba(16,185,129,0.3)] transition-all cursor-pointer flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
                   >
-                    <Save className="w-4 h-4" />
+                    {saving ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Save className="w-4 h-4" />
+                    )}
                     <span>
                       {saving
                         ? 'Guardando en Sheets...'
