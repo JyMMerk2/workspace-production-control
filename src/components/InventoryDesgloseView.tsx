@@ -1652,6 +1652,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   // === Acciones masivas globales (secuenciales 1 en 1 para evitar colisiones en GAS) ===
   const executeBulkAction = async (
     actionType:
+      | 'CLEAR_REVISION'
       | 'CLEAR_ACTUALIZADO'
       | 'CLEAR_COMMENT'
       | 'SEND_SLACK'
@@ -1665,6 +1666,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     if (targets.length === 0) return;
 
     const labelMap: Record<typeof actionType, string> = {
+      CLEAR_REVISION: 'Quitando marca de Revisión (manteniendo el resto)...',
       CLEAR_ACTUALIZADO: 'Quitando marca "Actualizado"...',
       CLEAR_COMMENT: 'Borrando comentarios...',
       SEND_SLACK: 'Enviando alertas a Slack...',
@@ -1782,7 +1784,21 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             let patched: SheetRowItem = { ...row };
             let activityType: Nave6ActivityEvent['accion'] = 'EDICION';
 
-            if (actionType === 'CLEAR_ACTUALIZADO') {
+            if (actionType === 'CLEAR_REVISION') {
+              const nuevoComentario = limpiarEtiquetaRevision(row.comentario);
+              payload = {
+                ...payload,
+                colL: nuevoComentario,
+                ...(row.candado ? { forceUnlock: true } : {}),
+              };
+              patched = {
+                ...row,
+                comentario: nuevoComentario,
+                enRevision: false,
+                cantidadActualizada: esCantidadActualizada(nuevoComentario),
+              };
+              activityType = 'EDICION';
+            } else if (actionType === 'CLEAR_ACTUALIZADO') {
               const nuevoComentario = limpiarEtiquetaActualizado(row.comentario);
               payload = {
                 ...payload,
@@ -1794,7 +1810,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 comentario: nuevoComentario,
                 cantidadActualizada: esCantidadActualizada(nuevoComentario),
               };
-              activityType = 'ACTUALIZADO';
+              activityType = 'EDICION';
             } else if (actionType === 'CLEAR_COMMENT') {
               payload = {
                 ...payload,
@@ -2167,7 +2183,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     for (const it of items) {
       if ((Number(it.nave7) || 0) > 0) nave7++;
       if ((Number(it.ns) || 0) === 0 && (Number(it.newsoft) || 0) === 0) enCero++;
-      if (it.cantidadActualizada) actualizadas++;
+      // Prioridad: Revisión siempre por encima de Cantidades Actualizadas
+      if (it.cantidadActualizada && !it.enRevision) actualizadas++;
       if (it.validado && it.candado) cerrados++;
       else if (it.enRevision) revision++;
       else if (it.cantidadActualizada) {
@@ -2222,7 +2239,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       if (filterStatus === 'PENDIENTE') return !it.validado && !it.candado;
       if (filterStatus === 'OK')
         return it.validado && !it.candado && !it.enRevision && !it.cantidadActualizada;
-      if (filterStatus === 'ACTUALIZADA') return it.cantidadActualizada;
+      if (filterStatus === 'ACTUALIZADA') return it.cantidadActualizada && !it.enRevision;
       if (filterStatus === 'REVISION') {
         if (!it.enRevision) return false;
         if (revisionUbicacionesSelected.length > 0) {
@@ -2460,6 +2477,12 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     if (selectedRows.length === 0) return false;
     const setSel = new Set(selectedRows);
     return items.some((it) => setSel.has(it.rowNumber) && it.cantidadActualizada);
+  }, [selectedRows, items]);
+
+  const hasSelectedRevision = useMemo(() => {
+    if (selectedRows.length === 0) return false;
+    const setSel = new Set(selectedRows);
+    return items.some((it) => setSel.has(it.rowNumber) && it.enRevision);
   }, [selectedRows, items]);
 
   const persistClosedCsvBatches = useCallback(
@@ -3402,6 +3425,19 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              {(filterStatus === 'REVISION' || hasSelectedRevision) && (
+                <button
+                  type="button"
+                  disabled={clearingActualizado}
+                  onClick={() => executeBulkAction('CLEAR_REVISION')}
+                  title="Borra únicamente la etiqueta de Revisión y deja el resto del comentario"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-orange-500/20 hover:bg-orange-500 text-orange-200 hover:text-black border border-orange-400/50 text-[11px] font-black transition-all cursor-pointer disabled:opacity-50"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Revisado</span>
+                </button>
+              )}
+
               {(filterStatus === 'ACTUALIZADA' || hasSelectedActualizado) && (
                 <button
                   type="button"
