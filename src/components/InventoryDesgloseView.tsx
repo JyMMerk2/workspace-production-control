@@ -1797,7 +1797,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 enRevision: false,
                 cantidadActualizada: esCantidadActualizada(nuevoComentario),
               };
-              activityType = 'EDICION';
+              activityType = 'REVISADO';
             } else if (actionType === 'CLEAR_ACTUALIZADO') {
               const nuevoComentario = limpiarEtiquetaActualizado(row.comentario);
               payload = {
@@ -1810,7 +1810,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 comentario: nuevoComentario,
                 cantidadActualizada: esCantidadActualizada(nuevoComentario),
               };
-              activityType = 'EDICION';
+              activityType = 'ACTUALIZADO';
             } else if (actionType === 'CLEAR_COMMENT') {
               payload = {
                 ...payload,
