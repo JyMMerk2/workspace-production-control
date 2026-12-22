@@ -24,6 +24,7 @@ import {
   Printer,
   MapPin,
   History,
+  Loader2,
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
 import {
@@ -2453,12 +2454,54 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
   const safeBatchCount = Math.min(filteredItems.length, MAX_ARCHIVE_BATCH);
 
+  const isSavingOverlayActive = Boolean(
+    updatingRow !== null ||
+      updatingDigitadoRow !== null ||
+      sendingSlackRow !== null ||
+      archivingZeroRows ||
+      savingNewItem ||
+      restoringInProgress ||
+      claimingLote ||
+      releasingLoteId !== null
+  );
+
+  const savingOverlayLabel = archivingZeroRows
+    ? 'Moviendo artículo(s) a Papelera...'
+    : restoringInProgress
+    ? 'Restaurando artículo desde Papelera...'
+    : savingNewItem
+    ? 'Guardando nuevo ítem en Google Sheets...'
+    : sendingSlackRow !== null
+    ? 'Enviando alerta a Slack...'
+    : updatingDigitadoRow !== null
+    ? 'Actualizando Digitado (Col O)...'
+    : claimingLote
+    ? 'Registrando lote activo...'
+    : releasingLoteId !== null
+    ? 'Liberando lote activo...'
+    : 'Guardando cambios en Google Sheets...';
+
   return (
     <div
-      className={`space-y-4 ${
+      className={`relative space-y-4 ${
         lotesBarPosition === 'bottom' && parsedLotesActivos.length > 0 ? 'pb-24' : 'pb-12'
       }`}
     >
+      {/* Overlay bloqueante de carga mientras se guarda en Google Sheets */}
+      {isSavingOverlayActive && (
+        <div className="fixed inset-0 z-[120] bg-[#0b0e14]/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="p-5 rounded-2xl bg-[#12161f] border border-emerald-500/40 shadow-[0_0_30px_rgba(16,185,129,0.25)] flex flex-col items-center gap-3 max-w-xs w-full text-center">
+            <Loader2 className="w-9 h-9 text-emerald-400 animate-spin" />
+            <div className="space-y-1">
+              <p className="text-sm font-black text-white">{savingOverlayLabel}</p>
+              <p className="text-[11px] text-gray-400">
+                No cierres ni hagas clic hasta que termine.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Barra Superior con Controles */}
       {showTopBars && (
         <div className="flex flex-wrap items-center justify-between gap-3 bg-[#12161f] p-4 rounded-2xl border border-white/10 shadow-lg">
