@@ -95,6 +95,10 @@ const esCantidadActualizada = (comentario: string): boolean => {
   );
 };
 
+const tieneMarcaRevision = (comentario: string): boolean => {
+  return /\[?revisi[óo]n/i.test(String(comentario || ''));
+};
+
 let cachedDesgloseItems: SheetRowItem[] = [];
 let cachedDesgloseVersion = '';
 let cachedDesgloseSyncTime = '';
@@ -560,7 +564,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               const difVal = cols[5] !== undefined && cols[5] !== '' ? cols[5] : finalNewsoftVal - nsVal;
               const ubicacion = cols[7] || cols[6] || '-';
               const comentario = cols[11] || '';
-              const enRevision = isValid && !isLocked && /\[REVISIÓN/i.test(comentario);
+              const enRevision = isValid && !isLocked && tieneMarcaRevision(comentario);
               const cantidadActualizada = esCantidadActualizada(comentario);
 
               let builtItem: SheetRowItem = {
@@ -630,7 +634,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 const isLocked = toBoolFlag(r[8]);
                 const isDigitado = toBoolFlag(isFull ? r[14] : r[11]);
                 const comentario = String(isFull ? r[11] ?? '' : r[9] ?? '');
-                const enRevision = isValid && !isLocked && /\[REVISIÓN/i.test(comentario);
+                const enRevision = isValid && !isLocked && tieneMarcaRevision(comentario);
                 const cantidadActualizada = esCantidadActualizada(comentario);
                 const nsVal = toCleanNumber(r[3]);
                 const almacenEVal = toCleanNumber(r[4]);
@@ -671,7 +675,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 const isLocked = toBoolFlag(entry.candado ?? entry.colI_Candado);
                 const isDigitado = toBoolFlag(entry.digitado ?? entry.colO_Digitado);
                 const comentario = String(entry.comentario ?? entry.colL_Comentario ?? '');
-                const enRevision = isValid && !isLocked && /\[REVISIÓN/i.test(comentario);
+                const enRevision = isValid && !isLocked && tieneMarcaRevision(comentario);
                 const cantidadActualizada = esCantidadActualizada(comentario);
                 const nsVal = toCleanNumber(entry.ns ?? entry.colD_NetSuite);
                 const almacenEVal = toCleanNumber(entry.almacen ?? entry.colE_Newsoft);
@@ -1278,7 +1282,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         const bal = alm - sal + nav7;
         const difNum = bal - ns;
         const com = m.colL_Comentario !== undefined ? String(m.colL_Comentario) : row.comentario;
-        const enRev = isColA && !isColI && /\[REVISIÓN/i.test(com);
+        const enRev = isColA && !isColI && tieneMarcaRevision(com);
         const cantidadActualizada = esCantidadActualizada(com);
 
         const patched: SheetRowItem = {
@@ -1417,7 +1421,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         }
         const comentarioActualizado =
           res.nuevoComentario ||
-          (/\[REVISIÓN/i.test(row.comentario)
+          (tieneMarcaRevision(row.comentario)
             ? row.comentario
             : `[REVISIÓN SLACK] ${row.comentario}`.trim());
         const patched: SheetRowItem = {
@@ -1599,7 +1603,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     setEditingCommentRow(null);
     const val = editingCommentValue.trim();
     if (row.candado || val === row.comentario.trim()) return;
-    const sigueEnRevision = row.validado && !row.candado && /\[REVISIÓN/i.test(val);
+    const sigueEnRevision = row.validado && !row.candado && tieneMarcaRevision(val);
     const salioDeRevision = row.enRevision && !sigueEnRevision;
     await updateRowField(
       row,
