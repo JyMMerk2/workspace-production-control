@@ -1392,6 +1392,39 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     );
   };
 
+  const handleClearSizeRevisionComment = (rowNumber: number) => {
+    setBreakdownHasPendingChanges(true);
+    setSizeBreakdownRows((prev) =>
+      prev.map((r) =>
+        !r.isNew && r.item.rowNumber === rowNumber
+          ? {
+              ...r,
+              item: {
+                ...r.item,
+                colL_Comentario: limpiarEtiquetaRevision(r.item.colL_Comentario || ''),
+              },
+            }
+          : r
+      )
+    );
+  };
+
+  const handleClearAllSizeRevisionComments = () => {
+    setBreakdownHasPendingChanges(true);
+    setSizeBreakdownRows((prev) =>
+      prev.map((r) => {
+        if (r.isNew || (r.item.isLocked && !isUnlockedByPin)) return r;
+        return {
+          ...r,
+          item: {
+            ...r.item,
+            colL_Comentario: limpiarEtiquetaRevision(r.item.colL_Comentario || ''),
+          },
+        };
+      })
+    );
+  };
+
   const handleSaveSizeBreakdown = async () => {
     if (sizeBreakdownRows.length === 0 || saving || !breakdownHasPendingChanges) return;
 
@@ -2522,6 +2555,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
               onAgregarFilaSize={handleAgregarFilaSize}
               onEliminarFilaNuevaSize={handleEliminarFilaNuevaSize}
               onPromptRemoveExistingSize={(it) => handlePromptArchiveZero(it, 'SIZE_REMOVE')}
+              onClearRevisionComment={handleClearSizeRevisionComment}
+              onClearAllRevisionComments={handleClearAllSizeRevisionComments}
               onUpdateField={handleUpdateSizeBreakdownField}
               onSave={handleSaveSizeBreakdown}
               onClose={handleCerrarFormulario}
