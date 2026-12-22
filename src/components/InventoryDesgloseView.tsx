@@ -25,8 +25,6 @@ import {
   MapPin,
   History,
   Loader2,
-  Copy,
-  Check,
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
 import {
@@ -98,6 +96,16 @@ const esCantidadActualizada = (comentario: string): boolean => {
   );
 };
 
+const limpiarEtiquetaActualizado = (comentario: string): string => {
+  return String(comentario || '')
+    .replace(/\[CANTIDAD\s+(ACTUALIZAD|SUMAD)[^\]]*\]/gi, '')
+    .replace(/(?:cantid[a-z]{1,4}|qty)\s*(?:actualizad[oa]s?|sumad[oa]s?)/gi, '')
+    .replace(/\bactualizad[oa]s?\b/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s\-•,|/]+|[\s\-•,|/]+$/g, '')
+    .trim();
+};
+
 const tieneMarcaRevision = (comentario: string): boolean => {
   return /\[?revisi[óo]n/i.test(String(comentario || ''));
 };
@@ -116,6 +124,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const [updatingDigitadoRow, setUpdatingDigitadoRow] = useState<number | null>(null);
   const [sendingSlackRow, setSendingSlackRow] = useState<number | null>(null);
   const [archivingZeroRows, setArchivingZeroRows] = useState<boolean>(false);
+  const [clearingActualizado, setClearingActualizado] = useState<boolean>(false);
+  const [selectedActualizadoRows, setSelectedActualizadoRows] = useState<number[]>([]);
   const [exportingNewsoftCsv, setExportingNewsoftCsv] = useState<boolean>(false);
   const [isNewsoftCsvModalOpen, setIsNewsoftCsvModalOpen] = useState<boolean>(false);
   const [newsoftProgressState, setNewsoftProgressState] = useState<{
@@ -147,14 +157,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
-
-  // === Navegación con teclado y copia rápida (Ctrl+C) en Código / Item ===
-  const [selectedCell, setSelectedCell] = useState<{
-    rowNumber: number;
-    col: 'codigo' | 'item';
-  } | null>(null);
-  const [copiedCellKey, setCopiedCellKey] = useState<string | null>(null);
-  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [digitadoMetaMap, setDigitadoMetaMap] = useState<Record<string, DigitadoMeta>>(() => {
     try {
@@ -352,6 +354,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         updatingDigitadoRow !== null ||
         sendingSlackRow !== null ||
         archivingZeroRows ||
+        clearingActualizado ||
         exportingNewsoftCsv ||
         newsoftProgressState !== null ||
         unlockTargetRow !== null ||
@@ -375,6 +378,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     updatingDigitadoRow,
     sendingSlackRow,
     archivingZeroRows,
+    clearingActualizado,
     exportingNewsoftCsv,
     newsoftProgressState,
     unlockTargetRow,
@@ -1613,12 +1617,12 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const handleSaveComment = async (row: SheetRowItem) => {
     setEditingCommentRow(null);
     const val = editingCommentValue.trim();
-    if (row.candado || val === row.comentario.trim()) return;
+    if (val === row.comentario.trim()) return;
     const sigueEnRevision = row.validado && !row.candado && tieneMarcaRevision(val);
     const salioDeRevision = row.enRevision && !sigueEnRevision;
     await updateRowField(
       row,
-      { colL: val },
+      { colL: val, ...(row.candado ? { forceUnlock: true } : {}) },
       (r) => ({
         ...r,
         comentario: val,
@@ -1629,6 +1633,77 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       salioDeRevision
         ? `Comentario del ítem ${row.codigo} actualizado y cerrado de Revisión.`
         : `Comentario del ítem ${row.codigo} actualizado en Google Sheets.`
+    );
+  };
+
+  const handleClearActualizadoRows = async (targets: SheetRowItem[]) => {
+    if (targets.length === 0 || clearingActualizado) return;
+    setClearingActualizado(true);
+    setNotification(null);
+    const chunkSize = 3;
+    let updatedCount = 0;
+    const overridesMap = getOverridesMap();
+    const overrideExpires = Date.now() + 15000;
+    const updatedMap = new Map<number, SheetRowItem>();
+
+    try {
+      for (let i = 0; i < targets.length; i += chunkSize) {
+        const chunk = targets.slice(i, i + chunkSize);
+        await Promise.all(
+          chunk.map(async (row) => {
+            const nuevoComentario = limpiarEtiquetaActualizado(row.comentario);
+            try {
+              const res = await postSheetRowGAS('UPDATE_ITEM', {
+                rowNumber: row.rowNumber,
+                codigo: row.codigo,
+                colL: nuevoComentario,
+                ...(row.candado ? { forceUnlock: true } : {}),
+              });
+              if (res && res.success) {
+                if (res.version) {
+                  serverVersionRef.current = res.version;
+                  cachedDesgloseVersion = res.version;
+                }
+                const patched: SheetRowItem = {
+                  ...row,
+                  comentario: nuevoComentario,
+                  cantidadActualizada: esCantidadActualizada(nuevoComentario),
+                };
+                updatedMap.set(row.rowNumber, patched);
+                if (row.codigo) {
+                  overridesMap.set(row.codigo.trim().toUpperCase(), {
+                    item: patched,
+                    expiresAt: overrideExpires,
+                  });
+                }
+                updatedCount++;
+              }
+            } catch {}
+          })
+        );
+      }
+
+      if (updatedMap.size > 0) {
+        setAndCacheItems((prev) => prev.map((it) => updatedMap.get(it.rowNumber) || it));
+        setSelectedActualizadoRows((prev) => prev.filter((rn) => !updatedMap.has(rn)));
+        setNotification({
+          type: 'success',
+          text: `Se quitó la marca "Actualizado" de ${updatedCount} artículo(s) en Google Sheets.`,
+        });
+      } else {
+        setNotification({
+          type: 'error',
+          text: 'No se pudo quitar la marca "Actualizado". Verifica conexión e inténtalo de nuevo.',
+        });
+      }
+    } finally {
+      setClearingActualizado(false);
+    }
+  };
+
+  const handleToggleSelectActualizadoRow = (rowNumber: number) => {
+    setSelectedActualizadoRows((prev) =>
+      prev.includes(rowNumber) ? prev.filter((n) => n !== rowNumber) : [...prev, rowNumber]
     );
   };
 
@@ -2033,138 +2108,20 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     return filteredItems.slice(start, start + pageSize);
   }, [filteredItems, currentPage, pageSize]);
 
-  // Helper para copiar texto al portapapeles y mostrar confirmación breve
-  const copyTextToClipboard = useCallback(
-    async (text: string, cellKey: string) => {
-      try {
-        if (navigator.clipboard && window.isSecureContext) {
-          await navigator.clipboard.writeText(text);
-        } else {
-          const ta = document.createElement('textarea');
-          ta.value = text;
-          ta.style.position = 'fixed';
-          ta.style.left = '-9999px';
-          document.body.appendChild(ta);
-          ta.focus();
-          ta.select();
-          document.execCommand('copy');
-          document.body.removeChild(ta);
-        }
-        setCopiedCellKey(cellKey);
-        if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
-        copiedTimerRef.current = setTimeout(() => setCopiedCellKey(null), 1100);
-      } catch {}
-    },
-    []
-  );
+  const allPageActualizadosSelected = useMemo(() => {
+    if (filterStatus !== 'ACTUALIZADA' || paginatedItems.length === 0) return false;
+    return paginatedItems.every((r) => selectedActualizadoRows.includes(r.rowNumber));
+  }, [filterStatus, paginatedItems, selectedActualizadoRows]);
 
-  useEffect(() => {
-    return () => {
-      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
-    };
-  }, []);
-
-  // Navegación con Enter / Flechas y copia con Ctrl+C en Código e Item
-  useEffect(() => {
-    const handleGridKeyDown = (e: KeyboardEvent) => {
-      if (!selectedCell || paginatedItems.length === 0) return;
-
-      // No interferir si hay un modal abierto o el usuario está escribiendo en un input
-      if (
-        isPinModalOpen ||
-        isNewItemModalOpen ||
-        isTrashModalOpen ||
-        isTabPrintModalOpen ||
-        isNewsoftCsvModalOpen ||
-        isNewsoftHistoryModalOpen ||
-        Boolean(unlockTargetRow) ||
-        Boolean(archiveZeroTargets)
-      ) {
-        return;
-      }
-
-      const active = document.activeElement as HTMLElement | null;
-      if (
-        active &&
-        (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT')
-      ) {
-        return;
-      }
-
-      const currentIdx = paginatedItems.findIndex((r) => r.rowNumber === selectedCell.rowNumber);
-      if (currentIdx === -1) return;
-
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
-        const selection = window.getSelection()?.toString() || '';
-        if (selection.length > 0) return; // Respetar si el usuario subrayó texto manualmente
-        const currentRow = paginatedItems[currentIdx];
-        const valueToCopy =
-          selectedCell.col === 'codigo' ? currentRow.codigo : currentRow.item;
-        e.preventDefault();
-        copyTextToClipboard(valueToCopy, `${selectedCell.rowNumber}_${selectedCell.col}`);
-        return;
-      }
-
-      if (e.key === 'ArrowDown' || e.key === 'Enter') {
-        e.preventDefault();
-        const nextIdx = Math.min(paginatedItems.length - 1, currentIdx + 1);
-        const nextRow = paginatedItems[nextIdx];
-        if (nextRow) {
-          setSelectedCell({ rowNumber: nextRow.rowNumber, col: selectedCell.col });
-          rowRefs.current[nextRow.rowNumber]?.scrollIntoView({
-            block: 'nearest',
-            behavior: 'smooth',
-          });
-        }
-        return;
-      }
-
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        const prevIdx = Math.max(0, currentIdx - 1);
-        const prevRow = paginatedItems[prevIdx];
-        if (prevRow) {
-          setSelectedCell({ rowNumber: prevRow.rowNumber, col: selectedCell.col });
-          rowRefs.current[prevRow.rowNumber]?.scrollIntoView({
-            block: 'nearest',
-            behavior: 'smooth',
-          });
-        }
-        return;
-      }
-
-      if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        setSelectedCell({ rowNumber: selectedCell.rowNumber, col: 'item' });
-        return;
-      }
-
-      if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        setSelectedCell({ rowNumber: selectedCell.rowNumber, col: 'codigo' });
-        return;
-      }
-
-      if (e.key === 'Escape') {
-        setSelectedCell(null);
-      }
-    };
-
-    window.addEventListener('keydown', handleGridKeyDown);
-    return () => window.removeEventListener('keydown', handleGridKeyDown);
-  }, [
-    selectedCell,
-    paginatedItems,
-    copyTextToClipboard,
-    isPinModalOpen,
-    isNewItemModalOpen,
-    isTrashModalOpen,
-    isTabPrintModalOpen,
-    isNewsoftCsvModalOpen,
-    isNewsoftHistoryModalOpen,
-    unlockTargetRow,
-    archiveZeroTargets,
-  ]);
+  const handleToggleSelectAllPageActualizados = () => {
+    const pageRowNumbers = paginatedItems.map((r) => r.rowNumber);
+    if (allPageActualizadosSelected) {
+      const pageSet = new Set(pageRowNumbers);
+      setSelectedActualizadoRows((prev) => prev.filter((rn) => !pageSet.has(rn)));
+    } else {
+      setSelectedActualizadoRows((prev) => Array.from(new Set([...prev, ...pageRowNumbers])));
+    }
+  };
 
   const persistClosedCsvBatches = useCallback(
     async (nextBatches: NewsoftCsvClosedBatchLog[]) => {
@@ -2504,8 +2461,10 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       setRevisionUbicacionesSelected([]);
       setRevisionUbiDropdownOpen(false);
     }
+    if (tab !== 'ACTUALIZADA') {
+      setSelectedActualizadoRows([]);
+    }
     setCurrentPage(1);
-    setSelectedCell(null);
     setShowTabPrintPrompt(true);
   };
 
@@ -2603,6 +2562,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       updatingDigitadoRow !== null ||
       sendingSlackRow !== null ||
       archivingZeroRows ||
+      clearingActualizado ||
       savingNewItem ||
       restoringInProgress ||
       claimingLote ||
@@ -2611,6 +2571,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
   const savingOverlayLabel = archivingZeroRows
     ? 'Moviendo artículo(s) a Papelera...'
+    : clearingActualizado
+    ? 'Quitando marca "Actualizado" en Google Sheets...'
     : restoringInProgress
     ? 'Restaurando artículo desde Papelera...'
     : savingNewItem
@@ -2913,6 +2875,26 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                   </span>
                 </button>
               )}
+
+              {filterStatus === 'ACTUALIZADA' && selectedActualizadoRows.length > 0 && (
+                <button
+                  type="button"
+                  disabled={clearingActualizado}
+                  onClick={() => {
+                    const rowSet = new Set(selectedActualizadoRows);
+                    const targets = items.filter((it) => rowSet.has(it.rowNumber));
+                    handleClearActualizadoRows(targets);
+                  }}
+                  className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500 text-cyan-200 hover:text-black border border-cyan-400/50 font-black text-xs transition-all cursor-pointer disabled:opacity-50"
+                >
+                  {clearingActualizado ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <X className="w-3.5 h-3.5" />
+                  )}
+                  <span>Quitar "Actualizado" ({selectedActualizadoRows.length})</span>
+                </button>
+              )}
             </div>
 
             {(filterStatus === 'REVISION' || (showTabPrintPrompt && filteredItems.length > 0)) && (
@@ -3099,7 +3081,20 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           <table className="w-full text-left text-xs border-collapse">
             <thead className="sticky top-0 bg-[#0d1017] z-10 shadow-sm">
               <tr className="border-b border-white/10 text-gray-400 font-bold uppercase text-[10px]">
-                <th className="py-3 px-3">Estado</th>
+                <th className="py-3 px-3">
+                  <div className="flex items-center gap-2">
+                    {filterStatus === 'ACTUALIZADA' && (
+                      <input
+                        type="checkbox"
+                        checked={allPageActualizadosSelected}
+                        onChange={handleToggleSelectAllPageActualizados}
+                        title="Seleccionar todos en esta página"
+                        className="w-3.5 h-3.5 accent-[#00f2fe] rounded cursor-pointer shrink-0"
+                      />
+                    )}
+                    <span>Estado</span>
+                  </div>
+                </th>
                 <th className="py-3 px-3 text-center">Digitado (Col O)</th>
                 <th className="py-3 px-3 text-center">Candado (Col I)</th>
                 <th className="py-3 px-3">Código Componente</th>
@@ -3139,12 +3134,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                   const isSendingSlack = sendingSlackRow === row.rowNumber;
                   const matchedLote = getMatchLoteForRow(row);
                   const digitadoMeta = digitadoMetaMap[`${row.rowNumber}_${row.codigo}`];
-                  const isCodigoSelected =
-                    selectedCell?.rowNumber === row.rowNumber && selectedCell.col === 'codigo';
-                  const isItemSelected =
-                    selectedCell?.rowNumber === row.rowNumber && selectedCell.col === 'item';
-                  const isCodigoCopied = copiedCellKey === `${row.rowNumber}_codigo`;
-                  const isItemCopied = copiedCellKey === `${row.rowNumber}_item`;
+                  const isSelectedActualizado = selectedActualizadoRows.includes(row.rowNumber);
 
                   return (
                     <tr
@@ -3153,7 +3143,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                         rowRefs.current[row.rowNumber] = el;
                       }}
                       className={`transition-colors ${
-                        highlightedRowNum === row.rowNumber
+                        isSelectedActualizado
+                          ? 'bg-cyan-500/15'
+                          : highlightedRowNum === row.rowNumber
                           ? matchedLote
                             ? `${matchedLote.theme.badgeBg} ring-1 ${matchedLote.theme.badgeBorder}`
                             : 'bg-[#00f2fe]/15 ring-1 ring-[#00f2fe]/50'
@@ -3165,30 +3157,55 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                       }`}
                     >
                       <td className="py-2.5 px-3">
-                        {row.validado && row.candado ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-black text-rose-400 bg-rose-500/10 px-2 py-0.5 rounded border border-rose-500/30">
-                            <ShieldCheck className="w-3 h-3" /> Cerrado
-                          </span>
-                        ) : row.enRevision ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-black text-orange-300 bg-orange-500/15 px-2 py-0.5 rounded border border-orange-500/40">
-                            <AlertTriangle className="w-3 h-3" /> Revisión
-                          </span>
-                        ) : row.validado ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-black text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">
-                            <CheckCircle2 className="w-3 h-3" /> OK
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-black text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/30">
-                            <Clock className="w-3 h-3" /> Pendiente
-                          </span>
-                        )}
-                        {row.cantidadActualizada && (
-                          <div className="mt-1">
-                            <span className="inline-flex items-center gap-1 text-[9px] font-black text-cyan-300 bg-cyan-500/15 px-1.5 py-0.5 rounded border border-cyan-400/40">
-                              <RefreshCw className="w-2.5 h-2.5" /> Cant. Actualizada
-                            </span>
+                        <div className="flex items-start gap-2">
+                          {filterStatus === 'ACTUALIZADA' && (
+                            <input
+                              type="checkbox"
+                              checked={isSelectedActualizado}
+                              onChange={() => handleToggleSelectActualizadoRow(row.rowNumber)}
+                              className="mt-0.5 w-3.5 h-3.5 accent-[#00f2fe] rounded cursor-pointer shrink-0"
+                            />
+                          )}
+                          <div>
+                            {row.validado && row.candado ? (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-black text-rose-400 bg-rose-500/10 px-2 py-0.5 rounded border border-rose-500/30">
+                                <ShieldCheck className="w-3 h-3" /> Cerrado
+                              </span>
+                            ) : row.enRevision ? (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-black text-orange-300 bg-orange-500/15 px-2 py-0.5 rounded border border-orange-500/40">
+                                <AlertTriangle className="w-3 h-3" /> Revisión
+                              </span>
+                            ) : row.validado ? (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-black text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">
+                                <CheckCircle2 className="w-3 h-3" /> OK
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-black text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/30">
+                                <Clock className="w-3 h-3" /> Pendiente
+                              </span>
+                            )}
+                            {row.cantidadActualizada && (
+                              <div className="mt-1">
+                                <span className="inline-flex items-center gap-1 text-[9px] font-black text-cyan-300 bg-cyan-500/15 px-1.5 py-0.5 rounded border border-cyan-400/40">
+                                  <RefreshCw className="w-2.5 h-2.5" />
+                                  <span>Cant. Actualizada</span>
+                                  <button
+                                    type="button"
+                                    disabled={clearingActualizado}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleClearActualizadoRows([row]);
+                                    }}
+                                    title="Quitar marca de Actualizado"
+                                    className="ml-0.5 hover:text-white cursor-pointer disabled:opacity-40"
+                                  >
+                                    <X className="w-2.5 h-2.5" />
+                                  </button>
+                                </span>
+                              </div>
+                            )}
                           </div>
-                        )}
+                        </div>
                       </td>
 
                       <td className="py-2.5 px-3 text-center">
@@ -3266,63 +3283,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                         )}
                       </td>
 
-                      {/* Celda navegable y copiable: Código Componente */}
-                      <td
-                        onClick={() =>
-                          setSelectedCell({ rowNumber: row.rowNumber, col: 'codigo' })
-                        }
-                        onDoubleClick={() =>
-                          copyTextToClipboard(row.codigo, `${row.rowNumber}_codigo`)
-                        }
-                        title="Clic para seleccionar (Flechas/Enter para mover, Ctrl+C para copiar)"
-                        className={`py-2.5 px-3 font-mono font-bold cursor-pointer select-text transition-all rounded-md ${
-                          isCodigoSelected
-                            ? 'bg-[#00f2fe]/15 text-[#00f2fe] ring-2 ring-[#00f2fe]/80'
-                            : 'text-gray-300 hover:bg-white/5'
-                        }`}
-                      >
-                        <div className="inline-flex items-center gap-1.5">
-                          <span>{row.codigo}</span>
-                          {isCodigoCopied ? (
-                            <span className="inline-flex items-center gap-0.5 text-[9px] font-sans font-black px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300">
-                              <Check className="w-2.5 h-2.5" /> OK
-                            </span>
-                          ) : (
-                            isCodigoSelected && (
-                              <Copy className="w-3 h-3 text-[#00f2fe]/70 shrink-0" />
-                            )
-                          )}
-                        </div>
-                      </td>
-
-                      {/* Celda navegable y copiable: Item NT/NS Descripción */}
-                      <td
-                        onClick={() =>
-                          setSelectedCell({ rowNumber: row.rowNumber, col: 'item' })
-                        }
-                        onDoubleClick={() =>
-                          copyTextToClipboard(row.item, `${row.rowNumber}_item`)
-                        }
-                        title="Clic para seleccionar (Flechas/Enter para mover, Ctrl+C para copiar)"
-                        className={`py-2.5 px-3 font-bold cursor-pointer select-text transition-all rounded-md ${
-                          isItemSelected
-                            ? 'bg-[#00f2fe]/15 text-[#00f2fe] ring-2 ring-[#00f2fe]/80'
-                            : 'text-white hover:bg-white/5'
-                        }`}
-                      >
-                        <div className="inline-flex items-center gap-1.5">
-                          <span>{row.item}</span>
-                          {isItemCopied ? (
-                            <span className="inline-flex items-center gap-0.5 text-[9px] font-sans font-black px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300 shrink-0">
-                              <Check className="w-2.5 h-2.5" /> OK
-                            </span>
-                          ) : (
-                            isItemSelected && (
-                              <Copy className="w-3 h-3 text-[#00f2fe]/70 shrink-0" />
-                            )
-                          )}
-                        </div>
-                      </td>
+                      <td className="py-2.5 px-3 font-mono font-bold text-gray-300">{row.codigo}</td>
+                      <td className="py-2.5 px-3 text-white font-bold">{row.item}</td>
 
                       <td className="py-2.5 px-3 text-right font-mono">
                         {editingNsRow === row.rowNumber ? (
@@ -3555,25 +3517,22 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                         ) : (
                           <div
                             onClick={() => {
-                              if (!row.candado && !isRowUpdating) {
+                              if (!isRowUpdating) {
                                 setEditingCommentRow(row.rowNumber);
                                 setEditingCommentValue(row.comentario);
                               }
                             }}
-                            className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg ${
-                              row.candado
-                                ? 'text-gray-400'
-                                : row.enRevision
-                                ? 'text-orange-300 hover:bg-orange-500/15 cursor-pointer group font-semibold'
-                                : 'hover:bg-amber-500/15 hover:text-amber-200 cursor-pointer group'
+                            title="Clic para editar comentario"
+                            className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg cursor-pointer group ${
+                              row.enRevision
+                                ? 'text-orange-300 hover:bg-orange-500/15 font-semibold'
+                                : 'hover:bg-amber-500/15 hover:text-amber-200'
                             }`}
                           >
                             <span className="truncate">
                               {row.comentario || <span className="text-gray-600">—</span>}
                             </span>
-                            {!row.candado && (
-                              <Edit2 className="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-100 text-amber-400" />
-                            )}
+                            <Edit2 className="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-100 text-amber-400" />
                           </div>
                         )}
                       </td>
@@ -3619,11 +3578,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           <span>
             Mostrando <strong>{paginatedItems.length}</strong> de{' '}
             <strong>{filteredItems.length.toLocaleString()}</strong> artículos
-            {selectedCell && (
-              <span className="ml-2 text-[#00f2fe] font-mono text-[11px]">
-                • Flechas / Enter para navegar • Ctrl+C para copiar
-              </span>
-            )}
           </span>
           <div className="flex flex-wrap items-center gap-3">
             <button
