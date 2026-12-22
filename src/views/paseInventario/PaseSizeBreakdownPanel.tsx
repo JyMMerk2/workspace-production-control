@@ -181,7 +181,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
   const canModifySizes = isCreatingBreakdown || isEditingStructure;
 
   return (
-    <div className="relative bg-[#12161f] border border-emerald-500/40 rounded-2xl p-4 shadow-xl space-y-4 overflow-hidden">
+    <div className="relative bg-[#12161f] border border-emerald-500/40 rounded-2xl p-3.5 shadow-xl space-y-3.5 overflow-hidden">
       {/* Overlay de carga que bloquea clics mientras se guarda en Google Sheets */}
       {saving && (
         <div className="absolute inset-0 z-50 bg-[#0b0e14]/80 backdrop-blur-sm flex flex-col items-center justify-center gap-3 p-6 text-center rounded-2xl">
@@ -360,20 +360,20 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
 
       {/* Tabla de Size Breakdown */}
       <div className="bg-[#0d1017] border border-white/10 rounded-xl overflow-hidden">
-        <div className="overflow-x-auto max-h-[360px] custom-scrollbar">
+        <div className="overflow-x-auto max-h-[380px] custom-scrollbar">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-[#161b26] border-b border-white/10 text-[10px] font-black uppercase text-gray-400 sticky top-0 z-10">
-                <th className="py-2.5 px-3">Size</th>
-                <th className="py-2.5 px-2">Código (Col B)</th>
-                <th className="py-2.5 px-2 text-center text-indigo-400 w-24">NetSuite (D)</th>
-                <th className="py-2.5 px-2 text-center text-amber-400 w-24">Qty Almacén (E)</th>
-                <th className="py-2.5 px-2 text-center text-rose-400 w-20">Salida (G)</th>
-                <th className="py-2.5 px-2 text-center text-purple-400 w-20">Nave 7 (N)</th>
-                <th className="py-2.5 px-2 text-center text-cyan-400">Newsoft</th>
-                <th className="py-2.5 px-2 text-center text-[#00f2fe]">DIF (F)</th>
-                <th className="py-2.5 px-2 text-left text-gray-300 min-w-[140px]">Comentario (L)</th>
-                <th className="py-2.5 px-2 text-center min-w-[165px]">Estado (Col A / I)</th>
+                <th className="py-2 px-2">Size</th>
+                <th className="py-2 px-1.5">Código</th>
+                <th className="py-2 px-1 text-center text-indigo-400 w-16">NS (D)</th>
+                <th className="py-2 px-1 text-center text-amber-400 w-16">Alm (E)</th>
+                <th className="py-2 px-1 text-center text-rose-400 w-14">Sal (G)</th>
+                <th className="py-2 px-1 text-center text-purple-400 w-14">N7 (N)</th>
+                <th className="py-2 px-1.5 text-center text-cyan-400">Newsoft</th>
+                <th className="py-2 px-1.5 text-center text-[#00f2fe]">DIF</th>
+                <th className="py-2 px-1.5 text-left text-gray-300 min-w-[110px]">Comentario (L)</th>
+                <th className="py-2 px-1.5 text-center min-w-[130px]">Estado (A / I)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5">
@@ -416,7 +416,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                         : 'hover:bg-white/[0.04]'
                     }`}
                   >
-                    <td className="py-2 px-3 font-black font-mono whitespace-nowrap">
+                    <td className="py-1.5 px-2 font-black font-mono whitespace-nowrap">
                       {draft.isNew ? (
                         <input
                           ref={(el) => {
@@ -428,11 +428,11 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                           onFocus={activateRowFocus}
                           onKeyDown={(e) => handleBreakdownCellKeyDown(e, idx, 'sizeLabel')}
                           onChange={(e) => onUpdateField(rowKey, 'sizeLabel', e.target.value)}
-                          className="w-16 bg-[#12161f] border border-[#00f2fe]/40 focus:border-[#00f2fe] rounded-lg py-1 px-2 text-xs font-mono font-black text-amber-300 uppercase outline-none"
+                          className="w-14 bg-[#12161f] border border-[#00f2fe]/40 focus:border-[#00f2fe] rounded-lg py-1 px-1.5 text-xs font-mono font-black text-amber-300 uppercase outline-none"
                         />
                       ) : (
                         <span
-                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md ${
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md ${
                             isRowActive
                               ? 'bg-amber-400 text-black font-black shadow-sm'
                               : 'text-amber-300'
@@ -444,7 +444,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                     </td>
 
                     <td
-                      className={`py-2 px-2 font-mono text-[11px] ${
+                      className={`py-1.5 px-1.5 font-mono text-[11px] whitespace-nowrap ${
                         isRowActive ? 'text-white font-bold' : 'text-gray-300'
                       }`}
                     >
@@ -455,18 +455,18 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                           }}
                           type="text"
                           value={draft.colB}
-                          placeholder="Código Col B..."
+                          placeholder="Código..."
                           onFocus={activateRowFocus}
                           onKeyDown={(e) => handleBreakdownCellKeyDown(e, idx, 'colB')}
                           onChange={(e) => onUpdateField(rowKey, 'colB', e.target.value)}
-                          className="w-28 bg-[#12161f] border border-[#00f2fe]/40 focus:border-[#00f2fe] rounded-lg py-1 px-2 text-xs font-mono text-white outline-none"
+                          className="w-24 bg-[#12161f] border border-[#00f2fe]/40 focus:border-[#00f2fe] rounded-lg py-1 px-1.5 text-xs font-mono text-white outline-none"
                         />
                       ) : (
                         draft.colB
                       )}
                     </td>
 
-                    <td className="py-1.5 px-2 text-center">
+                    <td className="py-1.5 px-1 text-center">
                       <input
                         ref={(el) => {
                           breakdownInputRefs.current[`colD_${idx}`] = el;
@@ -477,7 +477,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                         onFocus={activateRowFocus}
                         onKeyDown={(e) => handleBreakdownCellKeyDown(e, idx, 'colD')}
                         onChange={(e) => onUpdateField(rowKey, 'colD', e.target.value)}
-                        className={`w-20 rounded-lg py-1.5 px-2 text-center font-bold text-white outline-none disabled:opacity-50 transition-all ${
+                        className={`w-16 rounded-lg py-1 px-1 text-center font-bold text-white outline-none disabled:opacity-50 transition-all ${
                           isRowActive
                             ? 'bg-[#0b0e14] border-2 border-indigo-400 ring-2 ring-indigo-400/30'
                             : 'bg-[#12161f] border border-indigo-500/40 focus:border-indigo-400'
@@ -485,7 +485,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                       />
                     </td>
 
-                    <td className="py-1.5 px-2 text-center">
+                    <td className="py-1.5 px-1 text-center">
                       <input
                         ref={(el) => {
                           breakdownInputRefs.current[`colE_${idx}`] = el;
@@ -496,7 +496,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                         onFocus={activateRowFocus}
                         onKeyDown={(e) => handleBreakdownCellKeyDown(e, idx, 'colE')}
                         onChange={(e) => onUpdateField(rowKey, 'colE', e.target.value)}
-                        className={`w-20 rounded-lg py-1.5 px-2 text-center font-black text-white outline-none disabled:opacity-50 transition-all ${
+                        className={`w-16 rounded-lg py-1 px-1 text-center font-black text-white outline-none disabled:opacity-50 transition-all ${
                           isRowActive
                             ? 'bg-[#0b0e14] border-2 border-amber-400 ring-2 ring-amber-400/30'
                             : 'bg-[#12161f] border border-amber-500/40 focus:border-amber-400'
@@ -504,7 +504,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                       />
                     </td>
 
-                    <td className="py-1.5 px-2 text-center">
+                    <td className="py-1.5 px-1 text-center">
                       <input
                         ref={(el) => {
                           breakdownInputRefs.current[`colG_${idx}`] = el;
@@ -515,7 +515,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                         onFocus={activateRowFocus}
                         onKeyDown={(e) => handleBreakdownCellKeyDown(e, idx, 'colG')}
                         onChange={(e) => onUpdateField(rowKey, 'colG', e.target.value)}
-                        className={`w-16 rounded-lg py-1.5 px-1.5 text-center font-bold text-white outline-none disabled:opacity-50 transition-all ${
+                        className={`w-14 rounded-lg py-1 px-1 text-center font-bold text-white outline-none disabled:opacity-50 transition-all ${
                           isRowActive
                             ? 'bg-[#0b0e14] border border-rose-400'
                             : 'bg-[#12161f] border border-rose-500/35 focus:border-rose-400'
@@ -523,7 +523,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                       />
                     </td>
 
-                    <td className="py-1.5 px-2 text-center">
+                    <td className="py-1.5 px-1 text-center">
                       <input
                         ref={(el) => {
                           breakdownInputRefs.current[`colN_${idx}`] = el;
@@ -534,7 +534,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                         onFocus={activateRowFocus}
                         onKeyDown={(e) => handleBreakdownCellKeyDown(e, idx, 'colN')}
                         onChange={(e) => onUpdateField(rowKey, 'colN', e.target.value)}
-                        className={`w-16 rounded-lg py-1.5 px-1.5 text-center font-bold text-white outline-none disabled:opacity-50 transition-all ${
+                        className={`w-14 rounded-lg py-1 px-1 text-center font-bold text-white outline-none disabled:opacity-50 transition-all ${
                           isRowActive
                             ? 'bg-[#0b0e14] border border-purple-400'
                             : 'bg-[#12161f] border border-purple-500/35 focus:border-purple-400'
@@ -542,11 +542,11 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                       />
                     </td>
 
-                    <td className="py-2 px-2 text-center font-black text-cyan-300">{bal}</td>
+                    <td className="py-1.5 px-1.5 text-center font-black text-cyan-300">{bal}</td>
 
-                    <td className="py-2 px-2 text-center">
+                    <td className="py-1.5 px-1.5 text-center">
                       <span
-                        className={`inline-block min-w-[34px] px-1.5 py-0.5 rounded font-black text-[11px] ${
+                        className={`inline-block min-w-[28px] px-1.5 py-0.5 rounded font-black text-[11px] ${
                           dif === 0
                             ? 'bg-emerald-500/15 text-emerald-400'
                             : 'bg-rose-500/15 text-rose-400'
@@ -556,7 +556,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                       </span>
                     </td>
 
-                    <td className="py-1.5 px-2">
+                    <td className="py-1.5 px-1.5">
                       <input
                         ref={(el) => {
                           breakdownInputRefs.current[`colL_${idx}`] = el;
@@ -568,7 +568,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                         onFocus={activateRowFocus}
                         onKeyDown={(e) => handleBreakdownCellKeyDown(e, idx, 'colL')}
                         onChange={(e) => onUpdateField(rowKey, 'colL', e.target.value)}
-                        className={`w-36 rounded-lg py-1.5 px-2 text-[11px] text-white outline-none disabled:opacity-50 transition-all ${
+                        className={`w-28 rounded-lg py-1 px-1.5 text-[11px] text-white outline-none disabled:opacity-50 transition-all ${
                           isRowActive
                             ? 'bg-[#0b0e14] border border-amber-400'
                             : 'bg-[#12161f] border border-white/15 focus:border-amber-400'
@@ -576,19 +576,19 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                       />
                     </td>
 
-                    <td className="py-2 px-2 text-center">
+                    <td className="py-1.5 px-1.5 text-center">
                       {draft.isNew ? (
-                        <div className="inline-flex items-center gap-1.5">
+                        <div className="inline-flex items-center gap-1">
                           <label className="inline-flex items-center gap-1 text-[10px] font-bold text-[#00f2fe] cursor-pointer">
                             <input
                               type="checkbox"
                               checked={rowColA}
                               onChange={(e) => onUpdateField(rowKey, 'colA', e.target.checked)}
-                              className="w-3.5 h-3.5 accent-[#00f2fe] rounded cursor-pointer"
+                              className="w-3 h-3 accent-[#00f2fe] rounded cursor-pointer"
                             />
                             <span>Val</span>
                           </label>
-                          <span className="px-1.5 py-0.5 rounded bg-[#00f2fe]/15 text-[#00f2fe] text-[10px] font-black">
+                          <span className="px-1.5 py-0.5 rounded bg-[#00f2fe]/15 text-[#00f2fe] text-[9px] font-black">
                             Nuevo
                           </span>
                           {sizeBreakdownRows.length > 1 && draft.tempId && (
@@ -606,7 +606,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                           )}
                         </div>
                       ) : (
-                        <div className="inline-flex items-center justify-center gap-1.5 flex-wrap">
+                        <div className="inline-flex items-center justify-center gap-1 flex-wrap">
                           {rowLocked ? (
                             <button
                               type="button"
@@ -707,25 +707,25 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
             </tbody>
             <tfoot>
               <tr className="bg-[#161b26] border-t border-white/15 font-black text-xs">
-                <td colSpan={2} className="py-2.5 px-3 text-gray-300 uppercase text-[10px]">
-                  Totales Size Breakdown ({sizeBreakdownRows.length} sizes)
+                <td colSpan={2} className="py-2 px-2 text-gray-300 uppercase text-[10px]">
+                  Totales ({sizeBreakdownRows.length})
                 </td>
-                <td className="py-2.5 px-2 text-center text-indigo-300">
+                <td className="py-2 px-1 text-center text-indigo-300">
                   {breakdownTotals.sumNs}
                 </td>
-                <td className="py-2.5 px-2 text-center text-amber-300">
+                <td className="py-2 px-1 text-center text-amber-300">
                   {breakdownTotals.sumAlm}
                 </td>
-                <td className="py-2.5 px-2 text-center text-rose-300">
+                <td className="py-2 px-1 text-center text-rose-300">
                   {breakdownTotals.sumSal}
                 </td>
-                <td className="py-2.5 px-2 text-center text-purple-300">
+                <td className="py-2 px-1 text-center text-purple-300">
                   {breakdownTotals.sumN7}
                 </td>
-                <td className="py-2.5 px-2 text-center text-cyan-300">
+                <td className="py-2 px-1.5 text-center text-cyan-300">
                   {breakdownTotals.sumBal}
                 </td>
-                <td className="py-2.5 px-2 text-center">
+                <td className="py-2 px-1.5 text-center">
                   <span
                     className={`px-2 py-0.5 rounded ${
                       breakdownTotals.sumDif === 0
