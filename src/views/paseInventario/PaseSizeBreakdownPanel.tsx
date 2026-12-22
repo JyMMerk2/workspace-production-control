@@ -32,12 +32,13 @@ interface PaseSizeBreakdownPanelProps {
   onChangeComentario: (val: string) => void;
   ubicacionesList: string[];
   isUnlockedByPin: boolean;
+  unlockedRowNumbers: number[];
   saving: boolean;
   archivingZeroRows: boolean;
   savingBreakdownProgress: string;
   breakdownHasPendingChanges: boolean;
   leftListItemRefs: React.MutableRefObject<Record<number, HTMLDivElement | null>>;
-  onOpenPinModal: () => void;
+  onOpenPinModal: (rowNumber?: number) => void;
   onAgregarFilaSize: () => void;
   onEliminarFilaNuevaSize: (tempId: string) => void;
   onPromptRemoveExistingSize: (item: InventoryItem) => void;
@@ -71,6 +72,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
   onChangeComentario,
   ubicacionesList,
   isUnlockedByPin,
+  unlockedRowNumbers,
   saving,
   archivingZeroRows,
   savingBreakdownProgress,
@@ -109,16 +111,21 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
   }, [sizeBreakdownRows]);
 
   const breakdownHasSomeLockedRows = useMemo(
-    () => sizeBreakdownRows.some((r) => !r.isNew && r.item.isLocked) && !isUnlockedByPin,
-    [sizeBreakdownRows, isUnlockedByPin]
+    () =>
+      sizeBreakdownRows.some(
+        (r) => !r.isNew && r.item.isLocked && !unlockedRowNumbers.includes(r.item.rowNumber)
+      ) && !isUnlockedByPin,
+    [sizeBreakdownRows, isUnlockedByPin, unlockedRowNumbers]
   );
 
   const breakdownAllRowsLocked = useMemo(
     () =>
       sizeBreakdownRows.length > 0 &&
-      sizeBreakdownRows.every((r) => !r.isNew && r.item.isLocked) &&
+      sizeBreakdownRows.every(
+        (r) => !r.isNew && r.item.isLocked && !unlockedRowNumbers.includes(r.item.rowNumber)
+      ) &&
       !isUnlockedByPin,
-    [sizeBreakdownRows, isUnlockedByPin]
+    [sizeBreakdownRows, isUnlockedByPin, unlockedRowNumbers]
   );
 
   const handleBreakdownCellKeyDown = (
@@ -150,7 +157,8 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
       e.preventDefault();
       const draft = sizeBreakdownRows[rowIndex];
       if (!draft) return;
-      const rowLocked = Boolean(!draft.isNew && draft.item.isLocked && !isUnlockedByPin);
+      const rowUnlocked = isUnlockedByPin || unlockedRowNumbers.includes(draft.item.rowNumber);
+      const rowLocked = Boolean(!draft.isNew && draft.item.isLocked && !rowUnlocked);
       if (rowLocked) return;
 
       const rowKey = draft.isNew ? draft.tempId || rowIndex : draft.item.rowNumber;
@@ -179,7 +187,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
             </div>
             <button
               type="button"
-              onClick={onOpenPinModal}
+              onClick={() => onOpenPinModal()}
               className="px-3 py-1 bg-rose-500 text-white rounded-lg text-xs font-bold flex items-center gap-1 hover:bg-rose-600 transition-colors cursor-pointer"
             >
               <KeyRound className="w-3.5 h-3.5" />
@@ -207,8 +215,8 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
               {breakdownHasSomeLockedRows && (
                 <button
                   type="button"
-                  onClick={onOpenPinModal}
-                  title="Hay tallas cerradas con candado en esta lista. Haz clic para desbloquearlas con PIN."
+                  onClick={() => onOpenPinModal()}
+                  title="Hay tallas cerradas con candado en esta lista. Haz clic para desbloquearlas todas con PIN."
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/20 hover:bg-rose-500 text-rose-300 hover:text-white border border-rose-500/40 text-[10px] font-black cursor-pointer transition-colors"
                 >
                   <Lock className="w-3 h-3" />
@@ -328,7 +336,8 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                 const n7 = Number(draft.colN) || 0;
                 const bal = alm - sal + n7;
                 const dif = bal - ns;
-                const rowLocked = Boolean(!draft.isNew && it.isLocked && !isUnlockedByPin);
+                const rowUnlocked = isUnlockedByPin || unlockedRowNumbers.includes(it.rowNumber);
+                const rowLocked = Boolean(!draft.isNew && it.isLocked && !rowUnlocked);
                 const isRowActive = focusedBreakdownRowKey === rowKey;
                 const currentComment = draft.colL !== undefined ? draft.colL : it.colL_Comentario || '';
                 const hasRevisionTag = /\[REVISI[ÓO]N/i.test(String(currentComment));
@@ -431,7 +440,6 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                         type="number"
                         disabled={rowLocked}
                         value={draft.colE}
-                        tabIndex={idx + 1}
                         onFocus={activateRowFocus}
                         onKeyDown={(e) => handleBreakdownCellKeyDown(e, idx, 'colE')}
                         onChange={(e) => onUpdateField(rowKey, 'colE', e.target.value)}
@@ -542,13 +550,25 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                onOpenPinModal();
+                                onOpenPinModal(it.rowNumber);
                               }}
-                              title="Clic para desbloquear con PIN y abrir este registro"
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/15 hover:bg-rose-500 text-rose-300 hover:text-white border border-rose-500/40 text-[10px] font-bold transition-colors cursor-pointer"
+                              title={
+                                rowUnlocked
+                                  ? 'Esta fila ya está desbloqueada para edición'
+                                  : 'Clic para desbloquear con PIN únicamente esta talla'
+                              }
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold transition-colors cursor-pointer ${
+                                rowUnlocked
+                                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                  : 'bg-rose-500/15 hover:bg-rose-500 text-rose-300 hover:text-white border-rose-500/40'
+                              }`}
                             >
-                              <Lock className="w-3 h-3" />
-                              <span>{isUnlockedByPin ? 'Abierto' : 'Abrir'}</span>
+                              {rowUnlocked ? (
+                                <Unlock className="w-3 h-3" />
+                              ) : (
+                                <Lock className="w-3 h-3" />
+                              )}
+                              <span>{rowUnlocked ? 'Abierto' : 'Abrir'}</span>
                             </button>
                           ) : it.colA_Validado ? (
                             <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-400">
