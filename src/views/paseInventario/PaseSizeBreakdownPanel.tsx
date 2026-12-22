@@ -41,6 +41,8 @@ interface PaseSizeBreakdownPanelProps {
   onAgregarFilaSize: () => void;
   onEliminarFilaNuevaSize: (tempId: string) => void;
   onPromptRemoveExistingSize: (item: InventoryItem) => void;
+  onClearRevisionComment: (rowNumber: number) => void;
+  onClearAllRevisionComments: () => void;
   onUpdateField: (
     rowKey: string | number,
     field: 'sizeLabel' | 'colB' | 'colD' | 'colE' | 'colG' | 'colN',
@@ -78,6 +80,8 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
   onAgregarFilaSize,
   onEliminarFilaNuevaSize,
   onPromptRemoveExistingSize,
+  onClearRevisionComment,
+  onClearAllRevisionComments,
   onUpdateField,
   onSave,
   onClose,
@@ -325,6 +329,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                 const dif = bal - ns;
                 const rowLocked = Boolean(!draft.isNew && it.isLocked && !isUnlockedByPin);
                 const isRowActive = focusedBreakdownRowKey === rowKey;
+                const hasRevisionTag = /\[REVISI[ÓO]N/i.test(String(it.colL_Comentario || ''));
 
                 const activateRowFocus = (e?: React.FocusEvent<HTMLInputElement>) => {
                   onFocusRowKey(rowKey);
@@ -509,17 +514,41 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                           )}
                         </div>
                       ) : (
-                        <div className="inline-flex items-center justify-center gap-1.5">
+                        <div className="inline-flex items-center justify-center gap-1.5 flex-wrap">
                           {it.colI_Candado ? (
-                            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-400">
-                              <Lock className="w-3 h-3" /> Cerrado
-                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenPinModal();
+                              }}
+                              title="Clic para desbloquear con PIN y abrir este registro"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/15 hover:bg-rose-500 text-rose-300 hover:text-white border border-rose-500/40 text-[10px] font-bold transition-colors cursor-pointer"
+                            >
+                              <Lock className="w-3 h-3" />
+                              <span>{isUnlockedByPin ? 'Abierto' : 'Abrir'}</span>
+                            </button>
                           ) : it.colA_Validado ? (
                             <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-400">
                               <Check className="w-3 h-3" /> Validado
                             </span>
                           ) : (
                             <span className="text-[10px] text-gray-500">Pendiente</span>
+                          )}
+
+                          {hasRevisionTag && !it.colI_Candado && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onClearRevisionComment(it.rowNumber);
+                              }}
+                              title={`Borrar etiqueta de revisión: ${it.colL_Comentario}`}
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-orange-500/20 hover:bg-orange-500 text-orange-300 hover:text-black border border-orange-400/40 text-[9px] font-black transition-colors cursor-pointer"
+                            >
+                              <X className="w-2.5 h-2.5" />
+                              <span>Quitar Rev.</span>
+                            </button>
                           )}
 
                           {isEditingStructure && (
@@ -608,9 +637,20 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
         </div>
 
         <div className="space-y-1">
-          <label className="text-[10px] font-bold text-gray-400 uppercase">
-            Col L: Comentario general (opcional)
-          </label>
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-[10px] font-bold text-gray-400 uppercase">
+              Col L: Comentario general (opcional)
+            </label>
+            <button
+              type="button"
+              disabled={breakdownAllRowsLocked}
+              onClick={onClearAllRevisionComments}
+              title="Borra la etiqueta [REVISIÓN] de todas las tallas editables"
+              className="text-[10px] font-bold text-orange-300 hover:text-orange-200 underline cursor-pointer disabled:opacity-40"
+            >
+              Limpiar [REVISIÓN] en todas
+            </button>
+          </div>
           <input
             type="text"
             disabled={breakdownAllRowsLocked}
