@@ -45,7 +45,7 @@ interface PaseSizeBreakdownPanelProps {
   onClearAllRevisionComments: () => void;
   onUpdateField: (
     rowKey: string | number,
-    field: 'sizeLabel' | 'colB' | 'colD' | 'colE' | 'colG' | 'colN',
+    field: 'sizeLabel' | 'colB' | 'colD' | 'colE' | 'colG' | 'colN' | 'colL',
     value: string
   ) => void;
   onSave: () => void;
@@ -124,7 +124,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
   const handleBreakdownCellKeyDown = (
     e: React.KeyboardEvent<HTMLInputElement>,
     rowIndex: number,
-    colField: 'sizeLabel' | 'colB' | 'colD' | 'colE' | 'colG' | 'colN'
+    colField: 'sizeLabel' | 'colB' | 'colD' | 'colE' | 'colG' | 'colN' | 'colL'
   ) => {
     if (e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
@@ -314,6 +314,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                 <th className="py-2.5 px-2 text-center text-purple-400 w-20">Nave 7 (N)</th>
                 <th className="py-2.5 px-2 text-center text-cyan-400">Newsoft</th>
                 <th className="py-2.5 px-2 text-center text-[#00f2fe]">DIF (F)</th>
+                <th className="py-2.5 px-2 text-left text-gray-300 min-w-[140px]">Comentario (L)</th>
                 <th className="py-2.5 px-2 text-center">Estado</th>
               </tr>
             </thead>
@@ -329,7 +330,8 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                 const dif = bal - ns;
                 const rowLocked = Boolean(!draft.isNew && it.isLocked && !isUnlockedByPin);
                 const isRowActive = focusedBreakdownRowKey === rowKey;
-                const hasRevisionTag = /\[REVISI[ÓO]N/i.test(String(it.colL_Comentario || ''));
+                const currentComment = draft.colL !== undefined ? draft.colL : it.colL_Comentario || '';
+                const hasRevisionTag = /\[REVISI[ÓO]N/i.test(String(currentComment));
 
                 const activateRowFocus = (e?: React.FocusEvent<HTMLInputElement>) => {
                   onFocusRowKey(rowKey);
@@ -493,6 +495,26 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                       </span>
                     </td>
 
+                    <td className="py-1.5 px-2">
+                      <input
+                        ref={(el) => {
+                          breakdownInputRefs.current[`colL_${idx}`] = el;
+                        }}
+                        type="text"
+                        disabled={rowLocked}
+                        value={currentComment}
+                        placeholder="Obs. talla..."
+                        onFocus={activateRowFocus}
+                        onKeyDown={(e) => handleBreakdownCellKeyDown(e, idx, 'colL')}
+                        onChange={(e) => onUpdateField(rowKey, 'colL', e.target.value)}
+                        className={`w-36 rounded-lg py-1.5 px-2 text-[11px] text-white outline-none disabled:opacity-50 transition-all ${
+                          isRowActive
+                            ? 'bg-[#0b0e14] border border-amber-400'
+                            : 'bg-[#12161f] border border-white/15 focus:border-amber-400'
+                        }`}
+                      />
+                    </td>
+
                     <td className="py-2 px-2 text-center">
                       {draft.isNew ? (
                         <div className="inline-flex items-center gap-1">
@@ -543,7 +565,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                                 e.stopPropagation();
                                 onClearRevisionComment(it.rowNumber);
                               }}
-                              title={`Borrar etiqueta de revisión: ${it.colL_Comentario}`}
+                              title={`Borrar etiqueta de revisión: ${currentComment}`}
                               className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-orange-500/20 hover:bg-orange-500 text-orange-300 hover:text-black border border-orange-400/40 text-[9px] font-black transition-colors cursor-pointer"
                             >
                               <X className="w-2.5 h-2.5" />
@@ -607,6 +629,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                     {breakdownTotals.sumDif}
                   </span>
                 </td>
+                <td />
                 <td />
               </tr>
             </tfoot>
