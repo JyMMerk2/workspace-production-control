@@ -304,7 +304,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
               <tr className="bg-[#161b26] border-b border-white/10 text-[10px] font-black uppercase text-gray-400 sticky top-0 z-10">
                 <th className="py-2.5 px-3">Size</th>
                 <th className="py-2.5 px-2">Código (Col B)</th>
-                <th className="py-2.5 px-2 text-center text-indigo-400">NS (D)</th>
+                <th className="py-2.5 px-2 text-center text-indigo-400 w-24">NetSuite (D)</th>
                 <th className="py-2.5 px-2 text-center text-amber-400 w-24">Qty Almacén (E)</th>
                 <th className="py-2.5 px-2 text-center text-rose-400 w-20">Salida (G)</th>
                 <th className="py-2.5 px-2 text-center text-purple-400 w-20">Nave 7 (N)</th>
@@ -397,22 +397,23 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                       )}
                     </td>
 
-                    <td className="py-2 px-2 text-center font-bold text-indigo-300">
-                      {draft.isNew ? (
-                        <input
-                          ref={(el) => {
-                            breakdownInputRefs.current[`colD_${idx}`] = el;
-                          }}
-                          type="number"
-                          value={draft.colD}
-                          onFocus={activateRowFocus}
-                          onKeyDown={(e) => handleBreakdownCellKeyDown(e, idx, 'colD')}
-                          onChange={(e) => onUpdateField(rowKey, 'colD', e.target.value)}
-                          className="w-16 bg-[#12161f] border border-indigo-500/40 focus:border-indigo-400 rounded-lg py-1 px-1.5 text-center font-bold text-white outline-none"
-                        />
-                      ) : (
-                        ns
-                      )}
+                    <td className="py-1.5 px-2 text-center">
+                      <input
+                        ref={(el) => {
+                          breakdownInputRefs.current[`colD_${idx}`] = el;
+                        }}
+                        type="number"
+                        disabled={rowLocked}
+                        value={draft.colD}
+                        onFocus={activateRowFocus}
+                        onKeyDown={(e) => handleBreakdownCellKeyDown(e, idx, 'colD')}
+                        onChange={(e) => onUpdateField(rowKey, 'colD', e.target.value)}
+                        className={`w-20 rounded-lg py-1.5 px-2 text-center font-bold text-white outline-none disabled:opacity-50 transition-all ${
+                          isRowActive
+                            ? 'bg-[#0b0e14] border-2 border-indigo-400 ring-2 ring-indigo-400/30'
+                            : 'bg-[#12161f] border border-indigo-500/40 focus:border-indigo-400'
+                        }`}
+                      />
                     </td>
 
                     <td className="py-1.5 px-2 text-center">
