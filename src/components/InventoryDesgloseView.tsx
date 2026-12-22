@@ -86,6 +86,14 @@ import {
 
 export type { Nave6ActivityEvent };
 
+const esCantidadActualizada = (comentario: string): boolean => {
+  const c = String(comentario || '');
+  return (
+    /\[CANTIDAD\s+(ACTUALIZAD|SUMAD)/i.test(c) ||
+    /(?:cantid[a-z]{1,4}|qty)\s*(?:actualizad[oa]s?|sumad[oa]s?)/i.test(c)
+  );
+};
+
 let cachedDesgloseItems: SheetRowItem[] = [];
 let cachedDesgloseVersion = '';
 let cachedDesgloseSyncTime = '';
@@ -552,7 +560,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               const ubicacion = cols[7] || cols[6] || '-';
               const comentario = cols[11] || '';
               const enRevision = isValid && !isLocked && /\[REVISIÓN/i.test(comentario);
-              const cantidadActualizada = /\[CANTIDAD ACTUALIZADA/i.test(comentario);
+              const cantidadActualizada = esCantidadActualizada(comentario);
 
               let builtItem: SheetRowItem = {
                 rowNumber: i + 1,
@@ -622,7 +630,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 const isDigitado = toBoolFlag(isFull ? r[14] : r[11]);
                 const comentario = String(isFull ? r[11] ?? '' : r[9] ?? '');
                 const enRevision = isValid && !isLocked && /\[REVISIÓN/i.test(comentario);
-                const cantidadActualizada = /\[CANTIDAD ACTUALIZADA/i.test(comentario);
+                const cantidadActualizada = esCantidadActualizada(comentario);
                 const nsVal = toCleanNumber(r[3]);
                 const almacenEVal = toCleanNumber(r[4]);
                 const salidaGVal = toCleanNumber(r[6]);
@@ -663,7 +671,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 const isDigitado = toBoolFlag(entry.digitado ?? entry.colO_Digitado);
                 const comentario = String(entry.comentario ?? entry.colL_Comentario ?? '');
                 const enRevision = isValid && !isLocked && /\[REVISIÓN/i.test(comentario);
-                const cantidadActualizada = /\[CANTIDAD ACTUALIZADA/i.test(comentario);
+                const cantidadActualizada = esCantidadActualizada(comentario);
                 const nsVal = toCleanNumber(entry.ns ?? entry.colD_NetSuite);
                 const almacenEVal = toCleanNumber(entry.almacen ?? entry.colE_Newsoft);
                 const salidaGVal = toCleanNumber(entry.salida ?? entry.colG_Salida);
@@ -1270,7 +1278,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         const difNum = bal - ns;
         const com = m.colL_Comentario !== undefined ? String(m.colL_Comentario) : row.comentario;
         const enRev = isColA && !isColI && /\[REVISIÓN/i.test(com);
-        const cantidadActualizada = /\[CANTIDAD ACTUALIZADA/i.test(com);
+        const cantidadActualizada = esCantidadActualizada(com);
 
         const patched: SheetRowItem = {
           ...row,
@@ -1599,7 +1607,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         ...r,
         comentario: val,
         enRevision: sigueEnRevision,
-        cantidadActualizada: /\[CANTIDAD ACTUALIZADA/i.test(val),
+        cantidadActualizada: esCantidadActualizada(val),
       }),
       undefined,
       salioDeRevision
@@ -2704,7 +2712,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                   <span>
                     {archivingZeroRows
                       ? 'Moviendo lote...'
-                      : `Mover lote seguro de ${safeBatchCount} a Papelera (Total: ${filteredItems.length.toLocaleString()})`}
+                      : `Mover lote seguro de ${safeBatchCount} a Papelera (Total: ${filteredItems.toLocaleString ? filteredItems.length.toLocaleString() : filteredItems.length})`}
                   </span>
                 </button>
               )}
