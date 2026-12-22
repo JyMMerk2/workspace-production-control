@@ -19,10 +19,12 @@ export interface SizeBreakdownDraftRow {
   isNew?: boolean;
   item: InventoryItem;
   sizeLabel: string;
+  colA?: boolean;
   colB: string;
   colD: number | string;
   colE: number | string;
   colG: number | string;
+  colI?: boolean;
   colL?: string;
   colN: number | string;
 }
