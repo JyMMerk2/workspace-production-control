@@ -515,10 +515,12 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       return {
         item: it,
         sizeLabel: size || it.colC_Item,
+        colA: Boolean(it.colA_Validado),
         colB: it.colB_Codigo,
         colD: it.colD_NetSuite,
         colE: it.colE_Newsoft,
         colG: it.colG_Salida,
+        colI: Boolean(it.colI_Candado),
         colL: it.colL_Comentario || '',
         colN: it.colN_Nave7,
       };
@@ -569,10 +571,12 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         isLocked: false,
       },
       sizeLabel: size || '',
+      colA: true,
       colB: '',
       colD: 0,
       colE: 0,
       colG: 0,
+      colI: false,
       colL: '',
       colN: 0,
     };
@@ -616,10 +620,12 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         isLocked: false,
       },
       sizeLabel: '',
+      colA: breakdownColA,
       colB: '',
       colD: 0,
       colE: 0,
       colG: 0,
+      colI: false,
       colL: '',
       colN: 0,
     };
@@ -1402,8 +1408,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
   const handleUpdateSizeBreakdownField = (
     rowKey: string | number,
-    field: 'sizeLabel' | 'colB' | 'colD' | 'colE' | 'colG' | 'colN' | 'colL',
-    value: string
+    field: 'sizeLabel' | 'colA' | 'colB' | 'colD' | 'colE' | 'colG' | 'colI' | 'colN' | 'colL',
+    value: string | boolean
   ) => {
     setBreakdownHasPendingChanges(true);
     setSizeBreakdownRows((prev) =>
@@ -1517,7 +1523,10 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       const n7Val = Number(draft.colN) || 0;
       const balVal = (almVal - salVal) + n7Val;
       const difVal = balVal - nsVal;
-      const canLockThisRow = Boolean(breakdownColI && balVal === nsVal);
+      const rowColA = draft.colA !== undefined ? Boolean(draft.colA) : Boolean(orig.colA_Validado);
+      const rowColI = draft.colI !== undefined ? Boolean(draft.colI) : Boolean(orig.colI_Candado);
+      const canLockThisRow = Boolean(rowColI && balVal === nsVal);
+      const finalColA = canLockThisRow ? true : rowColA;
       const codeFinal = String(draft.colB || orig.colB_Codigo).trim();
       const baseComent = breakdownComentario.trim()
         ? breakdownComentario.trim()
@@ -1529,7 +1538,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       batchPayloads.push({
         rowNumber: orig.rowNumber,
         codigo: codeFinal,
-        colA: breakdownColA,
+        colA: finalColA,
         colB: codeFinal,
         colC: orig.colC_Item,
         colD: nsVal,
@@ -1544,7 +1553,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
       updatedMap.set(orig.rowNumber, {
         ...orig,
-        colA_Validado: breakdownColA,
+        colA_Validado: finalColA,
         colB_Codigo: codeFinal,
         colD_NetSuite: nsVal,
         colE_Newsoft: almVal,
@@ -1554,7 +1563,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         colH_Ubicacion: ubicacionFinal !== '-' ? ubicacionFinal : orig.colH_Ubicacion,
         colI_Candado: canLockThisRow,
         colL_Comentario: comentarioFinal,
-        isLocked: Boolean(breakdownColA && canLockThisRow),
+        isLocked: Boolean(finalColA && canLockThisRow),
       });
     }
 
@@ -1611,6 +1620,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         const n7Val = Number(nr.colN) || 0;
         const balVal = (almVal - salVal) + n7Val;
         const difVal = balVal - nsVal;
+        const rowNewColA = nr.colA !== undefined ? Boolean(nr.colA) : breakdownColA;
         const newItemComentario = breakdownComentario.trim() || String(nr.colL || '').trim();
 
         setSavingBreakdownProgress(
@@ -1628,7 +1638,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
             nave7: n7Val,
             ubicacion: ubicacionFinal,
             comentario: newItemComentario,
-            validado: breakdownColA,
+            validado: rowNewColA,
           },
         });
 
@@ -1640,7 +1650,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
         const newInventoryItem: InventoryItem = {
           rowNumber: Number(createRes.rowNumber) || allInventoryRef.current.length + 4,
-          colA_Validado: breakdownColA,
+          colA_Validado: rowNewColA,
           colB_Codigo: codeClean,
           colC_Item: fullItemDesc,
           colD_NetSuite: nsVal,
@@ -2578,11 +2588,35 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
               breakdownColA={breakdownColA}
               onChangeColA={(val) => {
                 setBreakdownColA(val);
+                setSizeBreakdownRows((prev) =>
+                  prev.map((r) => {
+                    const rowUnlocked = isUnlockedByPin || unlockedRowNumbers.includes(r.item.rowNumber);
+                    if (!r.isNew && r.item.isLocked && !rowUnlocked) return r;
+                    return { ...r, colA: val };
+                  })
+                );
                 setBreakdownHasPendingChanges(true);
               }}
               breakdownColI={breakdownColI}
               onChangeColI={(val) => {
                 setBreakdownColI(val);
+                setSizeBreakdownRows((prev) =>
+                  prev.map((r) => {
+                    const rowUnlocked = isUnlockedByPin || unlockedRowNumbers.includes(r.item.rowNumber);
+                    if (r.isNew || (r.item.isLocked && !rowUnlocked)) return r;
+                    const nsVal = Number(r.colD) || 0;
+                    const almVal = Number(r.colE) || 0;
+                    const salVal = Number(r.colG) || 0;
+                    const n7Val = Number(r.colN) || 0;
+                    const balVal = (almVal - salVal) + n7Val;
+                    const cuadra = balVal === nsVal;
+                    return {
+                      ...r,
+                      colI: val ? cuadra : false,
+                      colA: val && cuadra ? true : r.colA,
+                    };
+                  })
+                );
                 setBreakdownHasPendingChanges(true);
               }}
               breakdownUbicacion={breakdownUbicacion}
