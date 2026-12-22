@@ -90,7 +90,8 @@ const esCantidadActualizada = (comentario: string): boolean => {
   const c = String(comentario || '');
   return (
     /\[CANTIDAD\s+(ACTUALIZAD|SUMAD)/i.test(c) ||
-    /(?:cantid[a-z]{1,4}|qty)\s*(?:actualizad[oa]s?|sumad[oa]s?)/i.test(c)
+    /(?:cantid[a-z]{1,4}|qty)\s*(?:actualizad[oa]s?|sumad[oa]s?)/i.test(c) ||
+    /\bactualizad[oa]s?\b/i.test(c)
   );
 };
 
@@ -1878,7 +1879,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       if (it.cantidadActualizada) actualizadas++;
       if (it.validado && it.candado) cerrados++;
       else if (it.enRevision) revision++;
-      else if (it.validado && !it.candado) validadosOk++;
+      else if (it.cantidadActualizada) {
+        // Ya se contabilizó arriba en actualizadas++; no se duplica en validadosOk
+      } else if (it.validado && !it.candado) validadosOk++;
       else pendientes++;
     }
     return { pendientes, validadosOk, revision, actualizadas, cerrados, nave7, enCero };
@@ -1926,7 +1929,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         it.comentario.toLowerCase().includes(q);
       if (!matchSearch) return false;
       if (filterStatus === 'PENDIENTE') return !it.validado && !it.candado;
-      if (filterStatus === 'OK') return it.validado && !it.candado && !it.enRevision;
+      if (filterStatus === 'OK')
+        return it.validado && !it.candado && !it.enRevision && !it.cantidadActualizada;
       if (filterStatus === 'ACTUALIZADA') return it.cantidadActualizada;
       if (filterStatus === 'REVISION') {
         if (!it.enRevision) return false;
@@ -1983,7 +1987,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           it.ubicacion.toLowerCase().includes(q) ||
           it.comentario.toLowerCase().includes(q);
         if (!matchSearch) return false;
-        return effectiveFilter === 'OK' ? it.validado && !it.candado && !it.enRevision : true;
+        return effectiveFilter === 'OK'
+          ? it.validado && !it.candado && !it.enRevision && !it.cantidadActualizada
+          : true;
       });
 
       const targetIndex = targetList.findIndex((it) => it.rowNumber === targetRow.rowNumber);
@@ -2712,7 +2718,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                   <span>
                     {archivingZeroRows
                       ? 'Moviendo lote...'
-                      : `Mover lote seguro de ${safeBatchCount} a Papelera (Total: ${filteredItems.toLocaleString ? filteredItems.length.toLocaleString() : filteredItems.length})`}
+                      : `Mover lote seguro de ${safeBatchCount} a Papelera (Total: ${filteredItems.length.toLocaleString()})`}
                   </span>
                 </button>
               )}
