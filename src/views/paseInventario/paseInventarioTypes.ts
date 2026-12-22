@@ -54,11 +54,14 @@ export function broadcastSyncMessage(payload: Record<string, any>) {
 }
 
 export function limpiarEtiquetaRevision(comentario: string): string {
-  return comentario.replace(/\[REVISIÓN[^\]]*\]\s*/gi, '').trim();
+  return comentario
+    .replace(/\[REVISI[ÓO]N[^\]]*\]\s*/gi, '')
+    .replace(/\brevisi[óo]n\b\s*/gi, '')
+    .trim();
 }
 
 export function tieneMarcaRevision(comentario: string): boolean {
-  return /\[REVISIÓN/i.test(String(comentario || ''));
+  return /\[?revisi[óo]n/i.test(String(comentario || ''));
 }
 
 export function escapeHtml(text: string): string {
