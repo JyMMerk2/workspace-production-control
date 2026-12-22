@@ -23,6 +23,7 @@ export interface SizeBreakdownDraftRow {
   colD: number | string;
   colE: number | string;
   colG: number | string;
+  colL?: string;
   colN: number | string;
 }
 
