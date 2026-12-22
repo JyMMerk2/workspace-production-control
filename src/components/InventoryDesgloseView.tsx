@@ -1684,6 +1684,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 expiresAt: overrideExpires,
               });
             }
+            recordOperatorActivity('EDICION', patched);
             updatedCount++;
           } else {
             failedCodes.push(row.codigo || `Fila ${row.rowNumber}`);
