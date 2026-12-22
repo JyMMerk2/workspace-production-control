@@ -2443,9 +2443,9 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       </div>
 
       {/* Grid: Lista Izquierda | Formulario Derecho */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         {/* LADO IZQUIERDO */}
-        <div className="lg:col-span-4 bg-[#12161f] border border-white/10 rounded-2xl p-4 flex flex-col max-h-[750px]">
+        <div className="xl:col-span-4 bg-[#12161f] border border-white/10 rounded-2xl p-4 flex flex-col max-h-[750px]">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/10 mb-2">
             <span className="text-xs font-black uppercase text-white tracking-wider">
               {sizeBreakdownRows.length > 0 && !isCreatingBreakdown
@@ -2571,7 +2571,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         </div>
 
         {/* LADO DERECHO */}
-        <div className="lg:col-span-8 relative">
+        <div className="xl:col-span-8 relative">
           {sizeBreakdownRows.length > 0 ? (
             <PaseSizeBreakdownPanel
               isCreatingBreakdown={isCreatingBreakdown}
