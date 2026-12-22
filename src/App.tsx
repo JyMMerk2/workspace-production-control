@@ -239,8 +239,8 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
   const [headerVisible, setHeaderVisible] = useState<boolean>(true);
 
-  // === Paneles globales de Inventario: Abiertos por defecto (w-64 en columna fija) ===
-  const [showInvLookupDrawer, setShowInvLookupDrawer] = useState<boolean>(true);
+  // === Paneles globales de Inventario: Ocultos por defecto (w-64 en columna fija) ===
+  const [showInvLookupDrawer, setShowInvLookupDrawer] = useState<boolean>(false);
   const [invLookupQuery, setInvLookupQuery] = useState<string>('');
   const [invLookupLoading, setInvLookupLoading] = useState<boolean>(false);
   const [invLookupResults, setInvLookupResults] = useState<any[]>([]);
@@ -261,7 +261,7 @@ export default function App() {
   } | null>(null);
   const lookupDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const [showInvNotesDrawer, setShowInvNotesDrawer] = useState<boolean>(true);
+  const [showInvNotesDrawer, setShowInvNotesDrawer] = useState<boolean>(false);
   const [invNotes, setInvNotes] = useState<InventorySharedNote[]>(() => {
     try {
       const saved = localStorage.getItem(SHARED_NOTES_CACHE_KEY);
