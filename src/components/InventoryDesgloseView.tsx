@@ -25,6 +25,8 @@ import {
   MapPin,
   History,
   Loader2,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
 import {
@@ -145,6 +147,14 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  // === Navegación con teclado y copia rápida (Ctrl+C) en Código / Item ===
+  const [selectedCell, setSelectedCell] = useState<{
+    rowNumber: number;
+    col: 'codigo' | 'item';
+  } | null>(null);
+  const [copiedCellKey, setCopiedCellKey] = useState<string | null>(null);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [digitadoMetaMap, setDigitadoMetaMap] = useState<Record<string, DigitadoMeta>>(() => {
     try {
@@ -2023,6 +2033,139 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     return filteredItems.slice(start, start + pageSize);
   }, [filteredItems, currentPage, pageSize]);
 
+  // Helper para copiar texto al portapapeles y mostrar confirmación breve
+  const copyTextToClipboard = useCallback(
+    async (text: string, cellKey: string) => {
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.left = '-9999px';
+          document.body.appendChild(ta);
+          ta.focus();
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+        }
+        setCopiedCellKey(cellKey);
+        if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = setTimeout(() => setCopiedCellKey(null), 1100);
+      } catch {}
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
+
+  // Navegación con Enter / Flechas y copia con Ctrl+C en Código e Item
+  useEffect(() => {
+    const handleGridKeyDown = (e: KeyboardEvent) => {
+      if (!selectedCell || paginatedItems.length === 0) return;
+
+      // No interferir si hay un modal abierto o el usuario está escribiendo en un input
+      if (
+        isPinModalOpen ||
+        isNewItemModalOpen ||
+        isTrashModalOpen ||
+        isTabPrintModalOpen ||
+        isNewsoftCsvModalOpen ||
+        isNewsoftHistoryModalOpen ||
+        Boolean(unlockTargetRow) ||
+        Boolean(archiveZeroTargets)
+      ) {
+        return;
+      }
+
+      const active = document.activeElement as HTMLElement | null;
+      if (
+        active &&
+        (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT')
+      ) {
+        return;
+      }
+
+      const currentIdx = paginatedItems.findIndex((r) => r.rowNumber === selectedCell.rowNumber);
+      if (currentIdx === -1) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+        const selection = window.getSelection()?.toString() || '';
+        if (selection.length > 0) return; // Respetar si el usuario subrayó texto manualmente
+        const currentRow = paginatedItems[currentIdx];
+        const valueToCopy =
+          selectedCell.col === 'codigo' ? currentRow.codigo : currentRow.item;
+        e.preventDefault();
+        copyTextToClipboard(valueToCopy, `${selectedCell.rowNumber}_${selectedCell.col}`);
+        return;
+      }
+
+      if (e.key === 'ArrowDown' || e.key === 'Enter') {
+        e.preventDefault();
+        const nextIdx = Math.min(paginatedItems.length - 1, currentIdx + 1);
+        const nextRow = paginatedItems[nextIdx];
+        if (nextRow) {
+          setSelectedCell({ rowNumber: nextRow.rowNumber, col: selectedCell.col });
+          rowRefs.current[nextRow.rowNumber]?.scrollIntoView({
+            block: 'nearest',
+            behavior: 'smooth',
+          });
+        }
+        return;
+      }
+
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        const prevIdx = Math.max(0, currentIdx - 1);
+        const prevRow = paginatedItems[prevIdx];
+        if (prevRow) {
+          setSelectedCell({ rowNumber: prevRow.rowNumber, col: selectedCell.col });
+          rowRefs.current[prevRow.rowNumber]?.scrollIntoView({
+            block: 'nearest',
+            behavior: 'smooth',
+          });
+        }
+        return;
+      }
+
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setSelectedCell({ rowNumber: selectedCell.rowNumber, col: 'item' });
+        return;
+      }
+
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setSelectedCell({ rowNumber: selectedCell.rowNumber, col: 'codigo' });
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        setSelectedCell(null);
+      }
+    };
+
+    window.addEventListener('keydown', handleGridKeyDown);
+    return () => window.removeEventListener('keydown', handleGridKeyDown);
+  }, [
+    selectedCell,
+    paginatedItems,
+    copyTextToClipboard,
+    isPinModalOpen,
+    isNewItemModalOpen,
+    isTrashModalOpen,
+    isTabPrintModalOpen,
+    isNewsoftCsvModalOpen,
+    isNewsoftHistoryModalOpen,
+    unlockTargetRow,
+    archiveZeroTargets,
+  ]);
+
   const persistClosedCsvBatches = useCallback(
     async (nextBatches: NewsoftCsvClosedBatchLog[]) => {
       const trimmed = nextBatches.slice(0, 60);
@@ -2362,6 +2505,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       setRevisionUbiDropdownOpen(false);
     }
     setCurrentPage(1);
+    setSelectedCell(null);
     setShowTabPrintPrompt(true);
   };
 
@@ -2995,6 +3139,12 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                   const isSendingSlack = sendingSlackRow === row.rowNumber;
                   const matchedLote = getMatchLoteForRow(row);
                   const digitadoMeta = digitadoMetaMap[`${row.rowNumber}_${row.codigo}`];
+                  const isCodigoSelected =
+                    selectedCell?.rowNumber === row.rowNumber && selectedCell.col === 'codigo';
+                  const isItemSelected =
+                    selectedCell?.rowNumber === row.rowNumber && selectedCell.col === 'item';
+                  const isCodigoCopied = copiedCellKey === `${row.rowNumber}_codigo`;
+                  const isItemCopied = copiedCellKey === `${row.rowNumber}_item`;
 
                   return (
                     <tr
@@ -3116,8 +3266,63 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                         )}
                       </td>
 
-                      <td className="py-2.5 px-3 font-mono font-bold text-gray-300">{row.codigo}</td>
-                      <td className="py-2.5 px-3 text-white font-bold">{row.item}</td>
+                      {/* Celda navegable y copiable: Código Componente */}
+                      <td
+                        onClick={() =>
+                          setSelectedCell({ rowNumber: row.rowNumber, col: 'codigo' })
+                        }
+                        onDoubleClick={() =>
+                          copyTextToClipboard(row.codigo, `${row.rowNumber}_codigo`)
+                        }
+                        title="Clic para seleccionar (Flechas/Enter para mover, Ctrl+C para copiar)"
+                        className={`py-2.5 px-3 font-mono font-bold cursor-pointer select-text transition-all rounded-md ${
+                          isCodigoSelected
+                            ? 'bg-[#00f2fe]/15 text-[#00f2fe] ring-2 ring-[#00f2fe]/80'
+                            : 'text-gray-300 hover:bg-white/5'
+                        }`}
+                      >
+                        <div className="inline-flex items-center gap-1.5">
+                          <span>{row.codigo}</span>
+                          {isCodigoCopied ? (
+                            <span className="inline-flex items-center gap-0.5 text-[9px] font-sans font-black px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300">
+                              <Check className="w-2.5 h-2.5" /> OK
+                            </span>
+                          ) : (
+                            isCodigoSelected && (
+                              <Copy className="w-3 h-3 text-[#00f2fe]/70 shrink-0" />
+                            )
+                          )}
+                        </div>
+                      </td>
+
+                      {/* Celda navegable y copiable: Item NT/NS Descripción */}
+                      <td
+                        onClick={() =>
+                          setSelectedCell({ rowNumber: row.rowNumber, col: 'item' })
+                        }
+                        onDoubleClick={() =>
+                          copyTextToClipboard(row.item, `${row.rowNumber}_item`)
+                        }
+                        title="Clic para seleccionar (Flechas/Enter para mover, Ctrl+C para copiar)"
+                        className={`py-2.5 px-3 font-bold cursor-pointer select-text transition-all rounded-md ${
+                          isItemSelected
+                            ? 'bg-[#00f2fe]/15 text-[#00f2fe] ring-2 ring-[#00f2fe]/80'
+                            : 'text-white hover:bg-white/5'
+                        }`}
+                      >
+                        <div className="inline-flex items-center gap-1.5">
+                          <span>{row.item}</span>
+                          {isItemCopied ? (
+                            <span className="inline-flex items-center gap-0.5 text-[9px] font-sans font-black px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300 shrink-0">
+                              <Check className="w-2.5 h-2.5" /> OK
+                            </span>
+                          ) : (
+                            isItemSelected && (
+                              <Copy className="w-3 h-3 text-[#00f2fe]/70 shrink-0" />
+                            )
+                          )}
+                        </div>
+                      </td>
 
                       <td className="py-2.5 px-3 text-right font-mono">
                         {editingNsRow === row.rowNumber ? (
@@ -3414,6 +3619,11 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           <span>
             Mostrando <strong>{paginatedItems.length}</strong> de{' '}
             <strong>{filteredItems.length.toLocaleString()}</strong> artículos
+            {selectedCell && (
+              <span className="ml-2 text-[#00f2fe] font-mono text-[11px]">
+                • Flechas / Enter para navegar • Ctrl+C para copiar
+              </span>
+            )}
           </span>
           <div className="flex flex-wrap items-center gap-3">
             <button
