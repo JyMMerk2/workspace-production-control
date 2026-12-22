@@ -181,7 +181,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
   const canModifySizes = isCreatingBreakdown || isEditingStructure;
 
   return (
-    <div className="relative bg-[#12161f] border border-emerald-500/40 rounded-2xl p-3.5 shadow-xl space-y-3.5 overflow-hidden">
+    <div className="relative h-full flex flex-col bg-[#12161f] border border-emerald-500/40 rounded-2xl p-3.5 shadow-xl space-y-3.5 overflow-hidden">
       {/* Overlay de carga que bloquea clics mientras se guarda en Google Sheets */}
       {saving && (
         <div className="absolute inset-0 z-50 bg-[#0b0e14]/80 backdrop-blur-sm flex flex-col items-center justify-center gap-3 p-6 text-center rounded-2xl">
@@ -200,7 +200,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
       )}
 
       {/* Cabecera con botón Edit para activar Agregar / Quitar Size */}
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-2 shrink-0">
         {breakdownAllRowsLocked ? (
           <div className="flex-1 p-2.5 bg-rose-500/15 border border-rose-500/40 rounded-xl flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-rose-300 text-xs font-bold">
@@ -317,7 +317,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
 
       {/* Nombre base editable al crear nuevo Size Breakdown */}
       {isCreatingBreakdown && (
-        <div className="space-y-1">
+        <div className="space-y-1 shrink-0">
           <label className="text-[10px] font-bold text-[#00f2fe] uppercase">
             Estilo + Color / Nombre Base del Ítem (se le añadirá "-SIZE" si indicas talla)
           </label>
@@ -332,7 +332,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
       )}
 
       {/* Casillas globales Col A y Col I */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-[#0d1017] rounded-xl border border-white/10">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-[#0d1017] rounded-xl border border-white/10 shrink-0">
         <label className="flex items-center gap-2 text-xs font-bold text-white cursor-pointer">
           <input
             type="checkbox"
@@ -359,7 +359,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
       </div>
 
       {/* Vista Responsive: Tarjetas en pantallas estrechas (md:hidden) */}
-      <div className="md:hidden space-y-2 max-h-[420px] overflow-y-auto custom-scrollbar pr-0.5">
+      <div className="md:hidden flex-1 space-y-2 max-h-[580px] overflow-y-auto custom-scrollbar pr-0.5">
         {sizeBreakdownRows.map((draft, idx) => {
           const it = draft.item;
           const rowKey = draft.isNew ? draft.tempId || idx : it.rowNumber;
@@ -644,8 +644,8 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
       </div>
 
       {/* Tabla de Size Breakdown en escritorio (hidden md:block) */}
-      <div className="hidden md:block bg-[#0d1017] border border-white/10 rounded-xl overflow-hidden">
-        <div className="overflow-x-auto max-h-[380px] custom-scrollbar">
+      <div className="hidden md:flex md:flex-col flex-1 min-h-0 bg-[#0d1017] border border-white/10 rounded-xl overflow-hidden">
+        <div className="overflow-x-auto overflow-y-auto flex-1 max-h-[580px] custom-scrollbar">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-[#161b26] border-b border-white/10 text-[10px] font-black uppercase text-gray-400 sticky top-0 z-10">
@@ -1030,7 +1030,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
       </div>
 
       {/* Ubicación y Comentario general */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 shrink-0">
         <div className="space-y-1">
           <label className="text-[10px] font-bold text-gray-400 uppercase flex items-center gap-1">
             <MapPin className="w-3.5 h-3.5 text-amber-400" /> Col H: Ubicación (Size Breakdown)
@@ -1078,7 +1078,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
       </div>
 
       {/* Botonera Guardar */}
-      <div className="pt-3 flex flex-wrap justify-between items-center gap-2 border-t border-white/10">
+      <div className="pt-3 flex flex-wrap justify-between items-center gap-2 border-t border-white/10 shrink-0">
         <button
           type="button"
           onClick={onClose}
