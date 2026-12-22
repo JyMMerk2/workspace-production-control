@@ -7,7 +7,6 @@ import {
   MapPin,
   KeyRound,
   X,
-  Check,
   Plus,
   Trash2,
   Loader2,
@@ -47,8 +46,8 @@ interface PaseSizeBreakdownPanelProps {
   onClearAllRevisionComments: () => void;
   onUpdateField: (
     rowKey: string | number,
-    field: 'sizeLabel' | 'colB' | 'colD' | 'colE' | 'colG' | 'colN' | 'colL',
-    value: string
+    field: 'sizeLabel' | 'colA' | 'colB' | 'colD' | 'colE' | 'colG' | 'colI' | 'colN' | 'colL',
+    value: string | boolean
   ) => void;
   onSave: () => void;
   onClose: () => void;
@@ -341,7 +340,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                 <th className="py-2.5 px-2 text-center text-cyan-400">Newsoft</th>
                 <th className="py-2.5 px-2 text-center text-[#00f2fe]">DIF (F)</th>
                 <th className="py-2.5 px-2 text-left text-gray-300 min-w-[140px]">Comentario (L)</th>
-                <th className="py-2.5 px-2 text-center">Estado</th>
+                <th className="py-2.5 px-2 text-center min-w-[165px]">Estado (Col A / I)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5">
@@ -354,11 +353,14 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                 const n7 = Number(draft.colN) || 0;
                 const bal = alm - sal + n7;
                 const dif = bal - ns;
+                const canLockThisRow = dif === 0;
                 const rowUnlocked = isUnlockedByPin || unlockedRowNumbers.includes(it.rowNumber);
                 const rowLocked = Boolean(!draft.isNew && it.isLocked && !rowUnlocked);
                 const isRowActive = focusedBreakdownRowKey === rowKey;
                 const currentComment = draft.colL !== undefined ? draft.colL : it.colL_Comentario || '';
                 const hasRevisionTag = /\[?revisi[óo]n/i.test(String(currentComment));
+                const rowColA = draft.colA !== undefined ? Boolean(draft.colA) : Boolean(it.colA_Validado);
+                const rowColI = draft.colI !== undefined ? Boolean(draft.colI) : Boolean(it.colI_Candado);
 
                 const activateRowFocus = (e?: React.FocusEvent<HTMLInputElement>) => {
                   onFocusRowKey(rowKey);
@@ -543,7 +545,16 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
 
                     <td className="py-2 px-2 text-center">
                       {draft.isNew ? (
-                        <div className="inline-flex items-center gap-1">
+                        <div className="inline-flex items-center gap-1.5">
+                          <label className="inline-flex items-center gap-1 text-[10px] font-bold text-[#00f2fe] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={rowColA}
+                              onChange={(e) => onUpdateField(rowKey, 'colA', e.target.checked)}
+                              className="w-3.5 h-3.5 accent-[#00f2fe] rounded cursor-pointer"
+                            />
+                            <span>Val</span>
+                          </label>
                           <span className="px-1.5 py-0.5 rounded bg-[#00f2fe]/15 text-[#00f2fe] text-[10px] font-black">
                             Nuevo
                           </span>
@@ -563,40 +574,65 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                         </div>
                       ) : (
                         <div className="inline-flex items-center justify-center gap-1.5 flex-wrap">
-                          {it.colI_Candado ? (
+                          {rowLocked ? (
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 onOpenPinModal(it.rowNumber);
                               }}
-                              title={
-                                rowUnlocked
-                                  ? 'Esta fila ya está desbloqueada para edición'
-                                  : 'Clic para desbloquear con PIN únicamente esta talla'
-                              }
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold transition-colors cursor-pointer ${
-                                rowUnlocked
-                                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                                  : 'bg-rose-500/15 hover:bg-rose-500 text-rose-300 hover:text-white border-rose-500/40'
-                              }`}
+                              title="Clic para desbloquear con PIN únicamente esta talla"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/15 hover:bg-rose-500 text-rose-300 hover:text-white border border-rose-500/40 text-[10px] font-bold transition-colors cursor-pointer"
                             >
-                              {rowUnlocked ? (
-                                <Unlock className="w-3 h-3" />
-                              ) : (
-                                <Lock className="w-3 h-3" />
-                              )}
-                              <span>{rowUnlocked ? 'Abierto' : 'Abrir'}</span>
+                              <Lock className="w-3 h-3" />
+                              <span>Abrir</span>
                             </button>
-                          ) : it.colA_Validado ? (
-                            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-400">
-                              <Check className="w-3 h-3" /> Validado
-                            </span>
                           ) : (
-                            <span className="text-[10px] text-gray-500">Pendiente</span>
+                            <>
+                              <label
+                                title="Marcar/desmarcar Validado (Col A) solo en esta talla"
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-[10px] font-bold text-emerald-300 cursor-pointer select-none"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={rowColA}
+                                  onChange={(e) => onUpdateField(rowKey, 'colA', e.target.checked)}
+                                  className="w-3 h-3 accent-emerald-400 rounded cursor-pointer"
+                                />
+                                <span>Val</span>
+                              </label>
+
+                              <label
+                                title={
+                                  canLockThisRow
+                                    ? 'Cerrar/abrir Candado (Col I) solo en esta talla'
+                                    : 'Requiere DIF = 0 para cerrar candado'
+                                }
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold select-none ${
+                                  canLockThisRow
+                                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-300 cursor-pointer'
+                                    : 'bg-white/5 border-white/10 text-gray-500 opacity-50 cursor-not-allowed'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  disabled={!canLockThisRow}
+                                  checked={canLockThisRow && rowColI}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    onUpdateField(rowKey, 'colI', checked);
+                                    if (checked && !rowColA) {
+                                      onUpdateField(rowKey, 'colA', true);
+                                    }
+                                  }}
+                                  className="w-3 h-3 accent-amber-400 rounded cursor-pointer disabled:cursor-not-allowed"
+                                />
+                                <span>Cerrar</span>
+                              </label>
+                            </>
                           )}
 
-                          {hasRevisionTag && !it.colI_Candado && (
+                          {hasRevisionTag && !rowColI && (
                             <button
                               type="button"
                               onClick={(e) => {
