@@ -117,8 +117,10 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   const [colL, setColL] = useState('');
   const [colN, setColN] = useState<number | string>(0);
 
-  // Candado y PIN
+  // Candado y PIN (global + individual por fila en Size Breakdown)
   const [isUnlockedByPin, setIsUnlockedByPin] = useState(false);
+  const [unlockedRowNumbers, setUnlockedRowNumbers] = useState<number[]>([]);
+  const [pendingUnlockRowNumber, setPendingUnlockRowNumber] = useState<number | null>(null);
   const [showPinModal, setShowPinModal] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [sendingPinEmail, setSendingPinEmail] = useState(false);
@@ -229,6 +231,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setFocusedBreakdownRowKey(null);
     setSizeBreakdownBaseLabel('');
     setBreakdownHasPendingChanges(false);
+    setUnlockedRowNumbers([]);
+    setPendingUnlockRowNumber(null);
     setItemsList([]);
     setNotification({
       type: 'success',
@@ -535,6 +539,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setBreakdownComentario('');
     setBreakdownHasPendingChanges(false);
     setIsUnlockedByPin(false);
+    setUnlockedRowNumbers([]);
+    setPendingUnlockRowNumber(null);
   };
 
   const abrirCrearNuevoSizeBreakdown = (initialBaseText = '') => {
@@ -583,6 +589,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setBreakdownComentario('');
     setBreakdownHasPendingChanges(true);
     setIsUnlockedByPin(false);
+    setUnlockedRowNumbers([]);
+    setPendingUnlockRowNumber(null);
   };
 
   const handleAgregarFilaSize = () => {
@@ -650,6 +658,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setColL(it.colL_Comentario || '');
     setColN(it.colN_Nave7 || 0);
     setIsUnlockedByPin(false);
+    setUnlockedRowNumbers([]);
+    setPendingUnlockRowNumber(null);
   }, []);
 
   useEffect(() => {
@@ -743,6 +753,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   ) => {
     setNotification(null);
     setIsUnlockedByPin(false);
+    setUnlockedRowNumbers([]);
+    setPendingUnlockRowNumber(null);
     setLastNotFoundQuery('');
     setShowSearchDropdown(false);
 
@@ -946,6 +958,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setFocusedBreakdownRowKey(null);
     setSizeBreakdownBaseLabel('');
     setBreakdownHasPendingChanges(false);
+    setUnlockedRowNumbers([]);
+    setPendingUnlockRowNumber(null);
     ejecutarBusqueda('', nextList);
   };
 
@@ -962,6 +976,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setFocusedBreakdownRowKey(null);
     setSizeBreakdownBaseLabel('');
     setBreakdownHasPendingChanges(false);
+    setUnlockedRowNumbers([]);
+    setPendingUnlockRowNumber(null);
     ejecutarBusqueda('', []);
   };
 
@@ -974,6 +990,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setSizeBreakdownBaseLabel('');
     setBreakdownHasPendingChanges(false);
     setIsUnlockedByPin(false);
+    setUnlockedRowNumbers([]);
+    setPendingUnlockRowNumber(null);
     setNotification(null);
     setShowCalculator(false);
   };
@@ -1419,7 +1437,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setBreakdownHasPendingChanges(true);
     setSizeBreakdownRows((prev) =>
       prev.map((r) => {
-        if (r.isNew || (r.item.isLocked && !isUnlockedByPin)) return r;
+        const rowUnlocked = isUnlockedByPin || unlockedRowNumbers.includes(r.item.rowNumber);
+        if (r.isNew || (r.item.isLocked && !rowUnlocked)) return r;
         const cleaned = limpiarEtiquetaRevision(
           r.colL !== undefined ? r.colL : r.item.colL_Comentario || ''
         );
@@ -1451,7 +1470,9 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
     const newRows = sizeBreakdownRows.filter((r) => r.isNew);
     const existingEditableRows = sizeBreakdownRows.filter(
-      (r) => !r.isNew && (!r.item.isLocked || isUnlockedByPin)
+      (r) =>
+        !r.isNew &&
+        (!r.item.isLocked || isUnlockedByPin || unlockedRowNumbers.includes(r.item.rowNumber))
     );
 
     if (newRows.length === 0 && existingEditableRows.length === 0) {
@@ -1537,18 +1558,19 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     }
 
     try {
+      const hasAnyPinUnlock = isUnlockedByPin || unlockedRowNumbers.length > 0;
       if (batchPayloads.length > 0) {
         const batchRes = await postGAS({
           action: 'BATCH_UPDATE_ITEMS',
           payload: {
-            forceUnlock: isUnlockedByPin,
+            forceUnlock: hasAnyPinUnlock,
             items: batchPayloads,
           },
         });
 
         if (batchRes && batchRes.error === 'Acción desconocida') {
           for (let i = 0; i < batchPayloads.length; i++) {
-            const itemPayload = { ...batchPayloads[i], forceUnlock: isUnlockedByPin };
+            const itemPayload = { ...batchPayloads[i], forceUnlock: hasAnyPinUnlock };
             const singleRes = await postGAS({
               action: 'UPDATE_ITEM',
               payload: itemPayload,
@@ -1672,6 +1694,8 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       abrirSizeBreakdownParaEditar(baseClean, finalGroupItems);
       setBreakdownHasPendingChanges(false);
       setIsUnlockedByPin(false);
+      setUnlockedRowNumbers([]);
+      setPendingUnlockRowNumber(null);
 
       const totalSavedCount = updatedMap.size + createdItemsList.length;
       setNotification({
@@ -1901,10 +1925,21 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
   const handleValidatePin = () => {
     if (pinInput === MASTER_PIN) {
-      setIsUnlockedByPin(true);
+      if (pendingUnlockRowNumber !== null) {
+        setUnlockedRowNumbers((prev) =>
+          prev.includes(pendingUnlockRowNumber) ? prev : [...prev, pendingUnlockRowNumber]
+        );
+        setNotification({
+          type: 'success',
+          text: `Fila #${pendingUnlockRowNumber} desbloqueada para edición.`,
+        });
+      } else {
+        setIsUnlockedByPin(true);
+        setNotification({ type: 'success', text: 'Candado desbloqueado para edición.' });
+      }
+      setPendingUnlockRowNumber(null);
       setShowPinModal(false);
       setPinInput('');
-      setNotification({ type: 'success', text: 'Candado desbloqueado para edición.' });
     } else {
       setNotification({ type: 'error', text: 'PIN incorrecto.' });
       setPinInput('');
@@ -2561,12 +2596,16 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
               }}
               ubicacionesList={ubicacionesList}
               isUnlockedByPin={isUnlockedByPin}
+              unlockedRowNumbers={unlockedRowNumbers}
               saving={saving}
               archivingZeroRows={archivingZeroRows}
               savingBreakdownProgress={savingBreakdownProgress}
               breakdownHasPendingChanges={breakdownHasPendingChanges}
               leftListItemRefs={leftListItemRefs}
-              onOpenPinModal={() => setShowPinModal(true)}
+              onOpenPinModal={(rowNumber?: number) => {
+                setPendingUnlockRowNumber(rowNumber !== undefined ? rowNumber : null);
+                setShowPinModal(true);
+              }}
               onAgregarFilaSize={handleAgregarFilaSize}
               onEliminarFilaNuevaSize={handleEliminarFilaNuevaSize}
               onPromptRemoveExistingSize={(it) => handlePromptArchiveZero(it, 'SIZE_REMOVE')}
@@ -2588,7 +2627,10 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     </div>
                     <button
                       type="button"
-                      onClick={() => setShowPinModal(true)}
+                      onClick={() => {
+                        setPendingUnlockRowNumber(null);
+                        setShowPinModal(true);
+                      }}
                       className="px-3 py-1 bg-rose-500 text-white rounded-lg text-xs font-bold flex items-center gap-1 hover:bg-rose-600 transition-colors cursor-pointer"
                     >
                       <KeyRound className="w-3.5 h-3.5" />
@@ -3167,13 +3209,21 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                 <KeyRound className="w-4 h-4" />
                 <span>Desbloquear Candado</span>
               </div>
-              <button onClick={() => setShowPinModal(false)} className="text-gray-400 hover:text-white">
+              <button
+                onClick={() => {
+                  setShowPinModal(false);
+                  setPendingUnlockRowNumber(null);
+                }}
+                className="text-gray-400 hover:text-white"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <p className="text-xs text-gray-300">
-              Introduce el PIN de 6 dígitos para desbloquear este registro:
+              {pendingUnlockRowNumber !== null
+                ? `Introduce el PIN de 6 dígitos para desbloquear únicamente la fila #${pendingUnlockRowNumber}:`
+                : 'Introduce el PIN de 6 dígitos para desbloquear este registro:'}
             </p>
 
             <input
