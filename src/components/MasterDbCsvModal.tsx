@@ -10,6 +10,9 @@ import {
   CheckCircle2,
   RotateCcw,
   EyeOff,
+  PlusCircle,
+  Replace,
+  HelpCircle,
 } from 'lucide-react';
 import { CUADRE_F_APPS_SCRIPT_URL } from './cuadreF/cuadreFTypes';
 import { CUADRE_M_APPS_SCRIPT_URL } from './cuadreM/cuadreMTypes';
@@ -37,11 +40,14 @@ interface ProgresoReportItem {
 interface ProgresoUploadReport {
   sheetName: string;
   initialStatus: 'UNCHECKED' | 'VALIDATED';
+  duplicateAction?: 'ADD' | 'REPLACE' | 'IGNORE';
   addedItems: ProgresoReportItem[];
   updatedItems: ProgresoReportItem[];
   failedItems: ProgresoReportItem[];
   timestamp: string;
 }
+
+type DuplicateQtyPolicy = 'ASK' | 'ADD' | 'REPLACE';
 
 const INVENTORY_PROGRESO_SHEET = 'PROGRESO (Inventario Nave 6)';
 
@@ -259,6 +265,15 @@ function printProgresoReport(report: ProgresoUploadReport) {
     )
     .join('');
 
+  const actionLabel =
+    report.duplicateAction === 'ADD'
+      ? 'Sumar cantidad'
+      : report.duplicateAction === 'REPLACE'
+      ? 'Reemplazar cantidad'
+      : report.duplicateAction === 'IGNORE'
+      ? 'Ignorar duplicados'
+      : 'Por defecto';
+
   win.document.write(`
     <!doctype html>
     <html lang="es">
@@ -292,7 +307,7 @@ function printProgresoReport(report: ProgresoUploadReport) {
     report.initialStatus === 'VALIDATED'
       ? 'Con VALIDADO marcado (TRUE)'
       : '3 casillas por marcar (FALSE)'
-  }
+  } • Duplicados: ${esc(actionLabel)}
       </div>
       <div class="summary">
         <div class="card ok"><div>Cargados OK</div><div class="num">${report.addedItems.length}</div></div>
@@ -472,6 +487,9 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   const [targetSheet, setTargetSheet] = useState<string>(initialSheet || 'PO_NS FullDye & Apparel');
   const [uploadMode, setUploadMode] = useState<'REPLACE' | 'APPEND'>('REPLACE');
   const [inventoryInitialStatus, setInventoryInitialStatus] = useState<'UNCHECKED' | 'VALIDATED'>('UNCHECKED');
+  const [duplicateQtyPolicy, setDuplicateQtyPolicy] = useState<DuplicateQtyPolicy>('ASK');
+  const [showDuplicateConfirmModal, setShowDuplicateConfirmModal] = useState<boolean>(false);
+  const [pendingUploadRecords, setPendingUploadRecords] = useState<string[] | null>(null);
   const [fileName, setFileName] = useState<string>('');
   const [parsedRecords, setParsedRecords] = useState<string[]>([]);
   const [previewLines, setPreviewLines] = useState<string[]>([]);
@@ -488,6 +506,9 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     setTargetSheet(nextSheet);
     setUploadMode(isInventoryProgresoSheet(nextSheet) ? 'APPEND' : 'REPLACE');
     setInventoryInitialStatus('UNCHECKED');
+    setDuplicateQtyPolicy('ASK');
+    setShowDuplicateConfirmModal(false);
+    setPendingUploadRecords(null);
     setSheetsList(buildOrderedSheetsList(initialSheet));
     setFileName('');
     setParsedRecords([]);
@@ -559,7 +580,8 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     batchMode: 'REPLACE' | 'APPEND',
     clearExisting: boolean,
     label: string,
-    rowsDoneSoFar: number
+    rowsDoneSoFar: number,
+    duplicateAction: 'ADD' | 'REPLACE' | 'IGNORE' = 'REPLACE'
   ): Promise<any> => {
     const isProgreso = isInventoryProgresoSheet(targetSheet);
 
@@ -589,7 +611,8 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
           preserveHeaderRow: targetSheet.toUpperCase() === 'CAPTURA',
           copyFormatAndFormulas: isProgreso,
           initialStatus: isProgreso ? inventoryInitialStatus : undefined,
-          updateDuplicateQty: isProgreso,
+          updateDuplicateQty: isProgreso && duplicateAction !== 'IGNORE',
+          duplicateQtyAction: isProgreso ? duplicateAction : undefined,
           gzip: isGzip,
           data: encoded,
         }),
@@ -612,7 +635,10 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     return { rowsUploaded: 0 };
   };
 
-  const runUpload = async (recordsToUpload: string[]) => {
+  const runUpload = async (
+    recordsToUpload: string[],
+    duplicateAction: 'ADD' | 'REPLACE' | 'IGNORE' = 'REPLACE'
+  ) => {
     if (!targetSheet || recordsToUpload.length === 0 || uploading) return;
     setUploading(true);
     setProgressText('Preparando lotes seguros...');
@@ -640,7 +666,8 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
           batchMode,
           clearExisting,
           batchLabel,
-          totalRowsWritten
+          totalRowsWritten,
+          duplicateAction
         );
         totalRowsWritten += Number(result?.rowsUploaded) || 0;
         if (isProgreso) {
@@ -694,6 +721,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
         const report: ProgresoUploadReport = {
           sheetName: 'PROGRESO',
           initialStatus: inventoryInitialStatus,
+          duplicateAction,
           addedItems: allAddedItems,
           updatedItems: allUpdatedItems,
           failedItems: allFailedItems,
@@ -707,10 +735,16 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
         } else {
           setReportTab('ADDED');
         }
+        const actionDesc =
+          duplicateAction === 'ADD'
+            ? 'sumadas'
+            : duplicateAction === 'IGNORE'
+            ? 'ignoradas'
+            : 'actualizadas';
         onUploadSuccess(
           uploadedSheet,
           `Carga a 'PROGRESO' finalizada: ${totalRowsWritten.toLocaleString()} agregados${
-            updatedCount > 0 ? `, ${updatedCount} cantidades actualizadas` : ''
+            updatedCount > 0 ? `, ${updatedCount} cantidades ${actionDesc}` : ''
           }${
             allFailedItems.length > 0 ? `, ${allFailedItems.length} con error/omitidos` : ''
           }.`
@@ -730,7 +764,25 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     }
   };
 
-  const handleConfirmUpload = () => runUpload(parsedRecords);
+  const handleConfirmUpload = () => {
+    const isProgreso = isInventoryProgresoSheet(targetSheet);
+    if (isProgreso && duplicateQtyPolicy === 'ASK') {
+      setPendingUploadRecords(parsedRecords);
+      setShowDuplicateConfirmModal(true);
+      return;
+    }
+    runUpload(
+      parsedRecords,
+      isProgreso ? (duplicateQtyPolicy === 'ADD' ? 'ADD' : 'REPLACE') : 'REPLACE'
+    );
+  };
+
+  const handleConfirmDuplicateAction = (action: 'ADD' | 'REPLACE' | 'IGNORE') => {
+    const records = pendingUploadRecords || parsedRecords;
+    setShowDuplicateConfirmModal(false);
+    setPendingUploadRecords(null);
+    runUpload(records, action);
+  };
 
   const handleRetryFailed = () => {
     if (!uploadReport || uploadReport.failedItems.length === 0) return;
@@ -743,7 +795,12 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     setParsedRecords(retryLines);
     setPreviewLines(retryLines.slice(0, 6));
     setFileName(`reintento_${retryLines.length}_filas.csv`);
-    runUpload(retryLines);
+    if (duplicateQtyPolicy === 'ASK') {
+      setPendingUploadRecords(retryLines);
+      setShowDuplicateConfirmModal(true);
+    } else {
+      runUpload(retryLines, duplicateQtyPolicy === 'ADD' ? 'ADD' : 'REPLACE');
+    }
   };
 
   const handleIgnoreItem = (targetIdx: number) => {
@@ -1024,6 +1081,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
                 if (isInventoryProgresoSheet(next)) {
                   setUploadMode('APPEND');
                   setInventoryInitialStatus('UNCHECKED');
+                  setDuplicateQtyPolicy('ASK');
                 } else if (isPoNsOrCapturaSheet(next)) {
                   setUploadMode('REPLACE');
                 }
@@ -1070,6 +1128,50 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
                 </div>
               </div>
 
+              <div className="space-y-2">
+                <label className="block text-[11px] font-bold text-gray-400">
+                  Si un código ya existe con cantidad distinta en Col E:
+                </label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setDuplicateQtyPolicy('ASK')}
+                    className={`px-2 py-2 rounded-xl border text-[11px] font-black transition-all cursor-pointer flex items-center justify-center gap-1 ${
+                      duplicateQtyPolicy === 'ASK'
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-300'
+                        : 'bg-[#0d1017] border-white/10 text-gray-400'
+                    }`}
+                  >
+                    <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Preguntar</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDuplicateQtyPolicy('ADD')}
+                    className={`px-2 py-2 rounded-xl border text-[11px] font-black transition-all cursor-pointer flex items-center justify-center gap-1 ${
+                      duplicateQtyPolicy === 'ADD'
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                        : 'bg-[#0d1017] border-white/10 text-gray-400'
+                    }`}
+                  >
+                    <PlusCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Sumar (+)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDuplicateQtyPolicy('REPLACE')}
+                    className={`px-2 py-2 rounded-xl border text-[11px] font-black transition-all cursor-pointer flex items-center justify-center gap-1 ${
+                      duplicateQtyPolicy === 'REPLACE'
+                        ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
+                        : 'bg-[#0d1017] border-white/10 text-gray-400'
+                    }`}
+                  >
+                    <Replace className="w-3.5 h-3.5 shrink-0" />
+                    <span>Reemplazar</span>
+                  </button>
+                </div>
+              </div>
+
               <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-400/35 text-[11px] space-y-1.5">
                 <div className="font-black uppercase text-emerald-300 tracking-wide">
                   Orden y requisitos obligatorios del CSV
@@ -1098,7 +1200,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
                 </div>
                 <div className="text-[10px] text-emerald-100/80 leading-snug">
                   • <strong>* Obligatorios:</strong> A, B y C no pueden venir vacíos (QTY debe ser número).<br />
-                  • Si un código ya existe y tiene <strong>cantidad distinta</strong>, se actualiza la Col E.<br />
+                  • Si un código ya existe y tiene <strong>cantidad distinta</strong>, te preguntará si deseas <strong>Sumar</strong> o <strong>Reemplazar</strong> la Col E.<br />
                   • Si tiene la <strong>misma cantidad</strong>, se reporta con la opción <strong>Ignorar</strong>.
                 </div>
               </div>
@@ -1233,6 +1335,72 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Modal de confirmación: ¿Sumar, Reemplazar o Ignorar ítems existentes? */}
+      {showDuplicateConfirmModal && (
+        <div className="fixed inset-0 z-[10060] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div className="bg-[#12161f] border border-amber-400/50 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <span className="text-xs font-black uppercase text-amber-300 flex items-center gap-2">
+                <HelpCircle className="w-4 h-4" /> ¿Qué hacer si un ítem ya existe?
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowDuplicateConfirmModal(false);
+                  setPendingUploadRecords(null);
+                }}
+                className="text-gray-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-gray-300 leading-relaxed">
+              Si algún código del archivo CSV ya existe en <strong>PROGRESO</strong> con una cantidad
+              diferente en la <strong>Col E</strong>, ¿qué deseas hacer con su cantidad?
+            </p>
+
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => handleConfirmDuplicateAction('ADD')}
+                className="w-full flex items-center gap-3 p-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/50 text-left transition-all cursor-pointer"
+              >
+                <PlusCircle className="w-5 h-5 text-emerald-400 shrink-0" />
+                <div>
+                  <div className="text-xs font-black text-emerald-300">Sumar a la cantidad actual</div>
+                  <div className="text-[11px] text-gray-300">Cantidad actual + cantidad nueva del CSV</div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleConfirmDuplicateAction('REPLACE')}
+                className="w-full flex items-center gap-3 p-3 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/50 text-left transition-all cursor-pointer"
+              >
+                <Replace className="w-5 h-5 text-cyan-400 shrink-0" />
+                <div>
+                  <div className="text-xs font-black text-cyan-300">Reemplazar por la cantidad nueva</div>
+                  <div className="text-[11px] text-gray-300">Sobrescribe la Col E con el valor del CSV</div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleConfirmDuplicateAction('IGNORE')}
+                className="w-full flex items-center gap-3 p-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-left transition-all cursor-pointer"
+              >
+                <EyeOff className="w-5 h-5 text-gray-400 shrink-0" />
+                <div>
+                  <div className="text-xs font-black text-gray-200">No cambiar cantidades existentes</div>
+                  <div className="text-[11px] text-gray-400">Solo agrega los códigos nuevos e ignora los repetidos</div>
+                </div>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
