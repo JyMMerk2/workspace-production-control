@@ -340,7 +340,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
                 const rowLocked = Boolean(!draft.isNew && it.isLocked && !rowUnlocked);
                 const isRowActive = focusedBreakdownRowKey === rowKey;
                 const currentComment = draft.colL !== undefined ? draft.colL : it.colL_Comentario || '';
-                const hasRevisionTag = /\[REVISI[ÓO]N/i.test(String(currentComment));
+                const hasRevisionTag = /\[?revisi[óo]n/i.test(String(currentComment));
 
                 const activateRowFocus = (e?: React.FocusEvent<HTMLInputElement>) => {
                   onFocusRowKey(rowKey);
