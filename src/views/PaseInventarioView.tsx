@@ -1204,7 +1204,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
         <div class="summary">
           <div><strong>Artículos Impresos:</strong> ${targetItems.length} de ${itemsList.length}</div>
-          <div><strong>Suma NetSuite (NS):</strong> ${totalNetSuite}</div>
+          <div><strong>Suma NetSuite:</strong> ${totalNetSuite}</div>
           <div><strong>Suma Bal. Newsoft:</strong> ${totalNewsoft}</div>
           <div><strong>Diferencia Neta:</strong> ${totalNewsoft - totalNetSuite}</div>
         </div>
@@ -1216,7 +1216,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
               <th style="width:85px;">Código</th>
               <th>Ítem / Descripción</th>
               <th style="width:75px;">Ubicación</th>
-              <th style="width:55px;">NS</th>
+              <th style="width:65px;">NetSuite</th>
               <th style="width:65px;">Newsoft</th>
               <th style="width:50px;">DIF</th>
               <th style="width:75px;">Conteo Físico</th>
@@ -2063,7 +2063,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     Ubicaciones ({ubicacionesList.length})
                     {totalCerradasCount > 0 && (
                       <span className="ml-1 text-[10px] font-mono text-rose-400">
-                        • {totalCerradasCount} cerradas
+- {totalCerradasCount} cerradas
                       </span>
                     )}
                   </button>
@@ -2266,7 +2266,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                                     {grp.baseLabel}
                                   </div>
                                   <div className="text-[10px] text-gray-400">
-                                    {grp.items.length} tallas • NS Total: <strong className="text-white">{grp.totalNs}</strong>
+                                    {grp.items.length} tallas • NetSuite Total: <strong className="text-white">{grp.totalNs}</strong>
                                   </div>
                                 </div>
                                 {grp.ubicaciones.length > 0 && (
@@ -2306,7 +2306,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                                       </span>
                                     </div>
                                     <div className="text-[10px] text-gray-400">
-                                      NS: <strong className="text-white">{it.colD_NetSuite}</strong> • Newsoft:{' '}
+                                      NetSuite: <strong className="text-white">{it.colD_NetSuite}</strong> • Newsoft:{' '}
                                       <strong className="text-cyan-300">{bal}</strong>
                                     </div>
                                   </div>
@@ -2385,11 +2385,12 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                 const draftMatch = sizeBreakdownRows.find(
                   (r) => !r.isNew && r.item.rowNumber === it.rowNumber
                 );
+                const effD = draftMatch ? Number(draftMatch.colD) || 0 : Number(it.colD_NetSuite) || 0;
                 const effE = draftMatch ? Number(draftMatch.colE) || 0 : Number(it.colE_Newsoft) || 0;
                 const effG = draftMatch ? Number(draftMatch.colG) || 0 : Number(it.colG_Salida) || 0;
                 const effN = draftMatch ? Number(draftMatch.colN) || 0 : Number(it.colN_Nave7) || 0;
                 const bal = (effE - effG) + effN;
-                const dif = bal - (Number(it.colD_NetSuite) || 0);
+                const dif = bal - effD;
                 const itemEnRevision = !it.colI_Candado && tieneMarcaRevision(it.colL_Comentario);
                 const isActiveBreakdownCursor =
                   Boolean(draftMatch) && focusedBreakdownRowKey === it.rowNumber;
@@ -2424,7 +2425,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                         <span className="text-[11px] text-gray-300 font-medium truncate">{it.colC_Item}</span>
                       </div>
                       <div className="flex items-center gap-3 text-[11px] text-gray-400">
-                        <span>NS: <strong className="text-white">{it.colD_NetSuite}</strong></span>
+                        <span>NetSuite: <strong className="text-white">{effD}</strong></span>
                         <span>Bal. Newsoft: <strong className="text-cyan-300">{bal}</strong></span>
                         {effN > 0 && (
                           <span>N7: <strong className="text-purple-400">+{effN}</strong></span>
@@ -3043,7 +3044,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                   <span className="text-white">{archiveZeroTarget.colC_Item}</span>
                 </div>
                 <div className="text-[10px] text-gray-400">
-                  Ubi: {archiveZeroTarget.colH_Ubicacion || '—'} • NS:{' '}
+                  Ubi: {archiveZeroTarget.colH_Ubicacion || '—'} • NetSuite:{' '}
                   <strong className="text-white">{archiveZeroTarget.colD_NetSuite}</strong> • Almacén:{' '}
                   <strong className="text-amber-300">{archiveZeroTarget.colE_Newsoft}</strong>
                 </div>
