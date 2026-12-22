@@ -514,6 +514,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         colD: it.colD_NetSuite,
         colE: it.colE_Newsoft,
         colG: it.colG_Salida,
+        colL: it.colL_Comentario || '',
         colN: it.colN_Nave7,
       };
     });
@@ -565,6 +566,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       colD: 0,
       colE: 0,
       colG: 0,
+      colL: '',
       colN: 0,
     };
 
@@ -609,6 +611,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       colD: 0,
       colE: 0,
       colG: 0,
+      colL: '',
       colN: 0,
     };
     setSizeBreakdownRows((prev) => [...prev, newRow]);
@@ -1380,7 +1383,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
   const handleUpdateSizeBreakdownField = (
     rowKey: string | number,
-    field: 'sizeLabel' | 'colB' | 'colD' | 'colE' | 'colG' | 'colN',
+    field: 'sizeLabel' | 'colB' | 'colD' | 'colE' | 'colG' | 'colN' | 'colL',
     value: string
   ) => {
     setBreakdownHasPendingChanges(true);
@@ -1395,17 +1398,20 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   const handleClearSizeRevisionComment = (rowNumber: number) => {
     setBreakdownHasPendingChanges(true);
     setSizeBreakdownRows((prev) =>
-      prev.map((r) =>
-        !r.isNew && r.item.rowNumber === rowNumber
-          ? {
-              ...r,
-              item: {
-                ...r.item,
-                colL_Comentario: limpiarEtiquetaRevision(r.item.colL_Comentario || ''),
-              },
-            }
-          : r
-      )
+      prev.map((r) => {
+        if (r.isNew || r.item.rowNumber !== rowNumber) return r;
+        const cleaned = limpiarEtiquetaRevision(
+          r.colL !== undefined ? r.colL : r.item.colL_Comentario || ''
+        );
+        return {
+          ...r,
+          colL: cleaned,
+          item: {
+            ...r.item,
+            colL_Comentario: cleaned,
+          },
+        };
+      })
     );
   };
 
@@ -1414,11 +1420,15 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setSizeBreakdownRows((prev) =>
       prev.map((r) => {
         if (r.isNew || (r.item.isLocked && !isUnlockedByPin)) return r;
+        const cleaned = limpiarEtiquetaRevision(
+          r.colL !== undefined ? r.colL : r.item.colL_Comentario || ''
+        );
         return {
           ...r,
+          colL: cleaned,
           item: {
             ...r.item,
-            colL_Comentario: limpiarEtiquetaRevision(r.item.colL_Comentario || ''),
+            colL_Comentario: cleaned,
           },
         };
       })
@@ -1487,7 +1497,11 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       const difVal = balVal - nsVal;
       const canLockThisRow = Boolean(breakdownColI && balVal === nsVal);
       const codeFinal = String(draft.colB || orig.colB_Codigo).trim();
-      const baseComent = breakdownComentario.trim() ? breakdownComentario.trim() : orig.colL_Comentario;
+      const baseComent = breakdownComentario.trim()
+        ? breakdownComentario.trim()
+        : draft.colL !== undefined
+        ? draft.colL.trim()
+        : orig.colL_Comentario;
       const comentarioFinal = canLockThisRow ? limpiarEtiquetaRevision(baseComent) : baseComent;
 
       batchPayloads.push({
@@ -1574,6 +1588,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         const n7Val = Number(nr.colN) || 0;
         const balVal = (almVal - salVal) + n7Val;
         const difVal = balVal - nsVal;
+        const newItemComentario = breakdownComentario.trim() || String(nr.colL || '').trim();
 
         setSavingBreakdownProgress(
           `Creando talla nueva ${j + 1}/${newRows.length} (${sizeClean || fullItemDesc})...`
@@ -1589,7 +1604,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
             salida: salVal,
             nave7: n7Val,
             ubicacion: ubicacionFinal,
-            comentario: breakdownComentario.trim(),
+            comentario: newItemComentario,
             validado: breakdownColA,
           },
         });
@@ -1611,7 +1626,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
           colG_Salida: salVal,
           colH_Ubicacion: ubicacionFinal,
           colI_Candado: false,
-          colL_Comentario: breakdownComentario.trim(),
+          colL_Comentario: newItemComentario,
           colN_Nave7: n7Val,
           isLocked: false,
         };
