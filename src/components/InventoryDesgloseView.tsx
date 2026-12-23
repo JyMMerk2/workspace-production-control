@@ -1,19 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import {
-  FileSpreadsheet,
-  RefreshCw,
-  CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
-  Lock,
-  ExternalLink,
-  X,
-  AlertCircle,
-  Download,
-  Trash2,
-  PackagePlus,
-  Loader2,
-} from 'lucide-react';
+import { RefreshCw, CheckCircle2, X, AlertCircle } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
 import { NAVE6_KPI_TABLE } from '../utils/productionActivityTracker';
 import {
@@ -77,6 +63,9 @@ import {
 import { DesgloseTableRow } from './inventory/DesgloseTableRow';
 import { DesgloseBulkActionsBar, BulkActionKey } from './inventory/DesgloseBulkActionsBar';
 import { DesgloseFilterHeader } from './inventory/DesgloseFilterHeader';
+import { DesgloseOverlays } from './inventory/DesgloseOverlays';
+import { DesgloseTopBar } from './inventory/DesgloseTopBar';
+import { DesglosePagination } from './inventory/DesglosePagination';
 import {
   EditableColKey,
   EDITABLE_COL_ORDER,
@@ -3210,7 +3199,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const safeBatchCount = Math.min(filteredItems.length, MAX_ARCHIVE_BATCH);
 
   const isSavingOverlayActive = Boolean(
-    updatingRow !== null ||
+    savingRowNums.length > 0 ||
+      updatingRow !== null ||
       updatingDigitadoRow !== null ||
       sendingSlackRow !== null ||
       archivingZeroRows ||
@@ -3245,153 +3235,40 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         lotesBarPosition === 'bottom' && parsedLotesActivos.length > 0 ? 'pb-24' : 'pb-4'
       }`}
     >
-      {syncLockState.active && (
-        <div className="fixed inset-0 z-[130] bg-[#0b0e14]/85 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="p-6 rounded-2xl bg-[#12161f] border border-amber-400/50 shadow-[0_0_40px_rgba(245,158,11,0.3)] flex flex-col items-center gap-4 max-w-md w-full text-center">
-            <div className="p-3 rounded-full bg-amber-500/15 border border-amber-400/40">
-              <Loader2 className="w-9 h-9 text-amber-400 animate-spin" />
-            </div>
-            <div className="space-y-1.5">
-              <h3 className="text-sm font-black uppercase text-amber-300 tracking-wide">
-                Actualización de NetSuite en Curso
-              </h3>
-              <p className="text-xs text-gray-200 leading-relaxed">{syncLockState.message}</p>
-              <p className="text-[11px] text-gray-400">
-                Iniciado por: <strong className="text-white">{syncLockState.updatedBy}</strong>. La edición se reactivará automáticamente al finalizar.
-              </p>
-            </div>
-            {!showUnlockSyncPin ? (
-              <button
-                type="button"
-                onClick={() => setShowUnlockSyncPin(true)}
-                className="text-[10px] font-bold text-gray-500 hover:text-amber-300 underline cursor-pointer"
-              >
-                Desbloqueo manual de emergencia (PIN)
-              </button>
-            ) : (
-              <div className="w-full space-y-2 pt-2 border-t border-white/10">
-                <input
-                  type="password"
-                  maxLength={6}
-                  value={unlockSyncPinInput}
-                  onChange={(e) => {
-                    setUnlockSyncPinInput(e.target.value);
-                    setUnlockSyncPinError(false);
-                  }}
-                  placeholder="PIN Maestro"
-                  className="w-full text-center tracking-[0.35em] py-1.5 rounded-xl bg-[#0d1017] border border-amber-400/40 text-white text-xs font-mono outline-none"
-                  onKeyDown={(e) => e.key === 'Enter' && handleForceUnlockSyncLock()}
-                />
-                {unlockSyncPinError && (
-                  <p className="text-[10px] text-rose-400 font-bold">PIN incorrecto.</p>
-                )}
-                <div className="flex justify-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowUnlockSyncPin(false);
-                      setUnlockSyncPinInput('');
-                      setUnlockSyncPinError(false);
-                    }}
-                    className="px-3 py-1 rounded-lg border border-white/10 text-[10px] text-gray-300 cursor-pointer"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleForceUnlockSyncLock}
-                    className="px-3 py-1 rounded-lg bg-amber-500 text-black text-[10px] font-black cursor-pointer"
-                  >
-                    Desbloquear
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {isSavingOverlayActive && (
-        <div className="fixed inset-0 z-[120] bg-[#0b0e14]/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="p-5 rounded-2xl bg-[#12161f] border border-emerald-500/40 shadow-[0_0_30px_rgba(16,185,129,0.25)] flex flex-col items-center gap-3 max-w-xs w-full text-center">
-            <Loader2 className="w-9 h-9 text-emerald-400 animate-spin" />
-            <div className="space-y-1">
-              <p className="text-sm font-black text-white">{savingOverlayLabel}</p>
-              <p className="text-[11px] text-gray-400">
-                No cierres ni hagas clic hasta que termine.
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
+      <DesgloseOverlays
+        syncLockState={syncLockState}
+        showUnlockSyncPin={showUnlockSyncPin}
+        unlockSyncPinInput={unlockSyncPinInput}
+        unlockSyncPinError={unlockSyncPinError}
+        onShowUnlockSyncPin={() => setShowUnlockSyncPin(true)}
+        onUnlockSyncPinInputChange={(v) => {
+          setUnlockSyncPinInput(v);
+          setUnlockSyncPinError(false);
+        }}
+        onCancelUnlockSyncPin={() => {
+          setShowUnlockSyncPin(false);
+          setUnlockSyncPinInput('');
+          setUnlockSyncPinError(false);
+        }}
+        onForceUnlockSyncLock={handleForceUnlockSyncLock}
+        isSavingOverlayActive={isSavingOverlayActive}
+        savingOverlayLabel={savingOverlayLabel}
+      />
 
       {showTopBars && (
-        <div className="flex flex-wrap items-center justify-between gap-3 bg-[#12161f] p-3.5 rounded-2xl border border-white/10 shadow-lg">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400">
-              <FileSpreadsheet className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-base font-black uppercase text-white tracking-wide flex items-center gap-2">
-                <span>DESGLOSE OPERATIVO COMPLETO (NAVE 6)</span>
-                <span className="flex items-center gap-1.5 text-[10px] font-mono font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-                  En Vivo (2s)
-                </span>
-              </h2>
-              <span className="text-xs text-gray-400">
-                Registros Totales: {counts.totalSinSoloNs.toLocaleString()} artículos
-                {counts.soloNetSuite > 0
-                  ? ` (+${counts.soloNetSuite.toLocaleString()} Solo en NetSuite)`
-                  : ''}
-                {lastSync ? ` • Sincronizado: ${lastSync}` : ''}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleOpenNewItemModal}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs transition-all cursor-pointer shadow-[0_0_15px_rgba(0,242,254,0.25)]"
-            >
-              <PackagePlus className="w-4 h-4" />
-              <span>Nuevo Ítem</span>
-            </button>
-            <button
-              onClick={handleDownloadNave7Excel}
-              disabled={counts.nave7 === 0}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-500/20 hover:bg-purple-500 hover:text-white text-purple-300 font-black text-xs border border-purple-500/40 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Descargar Nave 7 ({counts.nave7.toLocaleString()})</span>
-            </button>
-            <button
-              onClick={handleDownloadCerradosExcel}
-              disabled={counts.cerrados === 0}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 hover:text-black text-emerald-300 font-black text-xs border border-emerald-500/40 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Descargar Cerrados ({counts.cerrados.toLocaleString()})</span>
-            </button>
-            <button
-              onClick={() => fetchSheetData(false, true)}
-              disabled={loading}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 font-bold text-xs border border-white/10 transition-all cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[#00f2fe]' : ''}`} />
-              <span>Actualizar</span>
-            </button>
-            <button
-              onClick={() => setIsPinModalOpen(true)}
-              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500 hover:text-black font-black text-xs transition-all cursor-pointer shadow-[0_0_15px_rgba(245,158,11,0.2)]"
-            >
-              <Lock className="w-3.5 h-3.5" />
-              <span>Abrir Sheet (1501)</span>
-              <ExternalLink className="w-3.5 h-3.5 ml-0.5" />
-            </button>
-          </div>
-        </div>
+        <DesgloseTopBar
+          totalSinSoloNs={counts.totalSinSoloNs}
+          soloNetSuite={counts.soloNetSuite}
+          nave7Count={counts.nave7}
+          cerradosCount={counts.cerrados}
+          lastSync={lastSync}
+          loading={loading}
+          onOpenNewItem={handleOpenNewItemModal}
+          onDownloadNave7={handleDownloadNave7Excel}
+          onDownloadCerrados={handleDownloadCerradosExcel}
+          onRefresh={() => fetchSheetData(false, true)}
+          onOpenPinModal={() => setIsPinModalOpen(true)}
+        />
       )}
 
       <DesgloseLotesBar
@@ -3608,70 +3485,26 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           </table>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2.5 mt-2 border-t border-white/10 text-xs text-gray-400">
-          <span>
-            Mostrando <strong>{paginatedItems.length}</strong> de{' '}
-            <strong>{filteredItems.length.toLocaleString()}</strong> artículos
-            {selectedCell && (
-              <span className="ml-2 text-[#00f2fe] font-mono text-[11px]">
-                • Flechas / Enter para bajar • Tab para cambiar col • Ctrl+C para copiar
-              </span>
-            )}
-          </span>
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={handleOpenTrashModal}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/40 font-black text-xs transition-all cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Papelera</span>
-              {trashItems.length > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-rose-500/30 text-rose-100 font-mono text-[10px]">
-                  {trashItems.length.toLocaleString()}
-                </span>
-              )}
-            </button>
-            <div className="flex items-center gap-1.5">
-              <span>Página</span>
-              <input
-                type="number"
-                min={1}
-                max={totalPages}
-                value={inputPage}
-                onChange={(e) => setInputPage(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && handlePageJump()}
-                onBlur={handlePageJump}
-                className="w-16 px-2 py-1 text-center font-bold text-white bg-[#0d1017] border border-white/15 rounded-lg outline-none focus:border-[#00f2fe] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-              />
-              <span>
-                de <strong>{totalPages}</strong>
-              </span>
-            </div>
-            <div className="flex items-center gap-1">
-              <button
-                onClick={() => {
-                  flushRowDraft();
-                  setCurrentPage((p) => Math.max(p - 1, 1));
-                }}
-                disabled={currentPage === 1}
-                className="p-1.5 rounded-lg border border-white/10 hover:bg-white/5 disabled:opacity-30 text-white cursor-pointer"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <button
-                onClick={() => {
-                  flushRowDraft();
-                  setCurrentPage((p) => Math.min(p + 1, totalPages));
-                }}
-                disabled={currentPage === totalPages}
-                className="p-1.5 rounded-lg border border-white/10 hover:bg-white/5 disabled:opacity-30 text-white cursor-pointer"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        </div>
+        <DesglosePagination
+          paginatedCount={paginatedItems.length}
+          filteredCount={filteredItems.length}
+          hasSelectedCell={Boolean(selectedCell)}
+          trashCount={trashItems.length}
+          currentPage={currentPage}
+          totalPages={totalPages}
+          inputPage={inputPage}
+          onInputPageChange={setInputPage}
+          onPageJump={handlePageJump}
+          onPrevPage={() => {
+            flushRowDraft();
+            setCurrentPage((p) => Math.max(p - 1, 1));
+          }}
+          onNextPage={() => {
+            flushRowDraft();
+            setCurrentPage((p) => Math.min(p + 1, totalPages));
+          }}
+          onOpenTrash={handleOpenTrashModal}
+        />
       </div>
 
       <NewsoftCsvBatchModals
