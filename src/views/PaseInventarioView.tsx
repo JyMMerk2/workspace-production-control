@@ -53,6 +53,8 @@ interface PaseInventarioViewProps {
 }
 
 const MAX_SEASON_ACTIVITY_EVENTS = 25000;
+const NETSUITE_SYNC_LOCK_ID = 'global_nave6_netsuite_sync_lock';
+const SYNC_LOCK_MAX_AGE_MS = 5 * 60 * 1000;
 
 export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   authenticatedUser,
@@ -90,6 +92,17 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   const [baseListaEnMemoria, setBaseListaEnMemoria] = useState(false);
   const [activePaseSessions, setActivePaseSessions] = useState<PaseActiveSession[]>([]);
   const [lastNotFoundQuery, setLastNotFoundQuery] = useState<string>('');
+
+  // === Bloqueo global en vivo solo para Inventario durante actualización NetSuite ===
+  const [syncLockState, setSyncLockState] = useState<{
+    active: boolean;
+    message: string;
+    updatedBy: string;
+  }>({ active: false, message: '', updatedBy: '' });
+  const [showUnlockSyncPin, setShowUnlockSyncPin] = useState(false);
+  const [unlockSyncPinInput, setUnlockSyncPinInput] = useState('');
+  const [unlockSyncPinError, setUnlockSyncPinError] = useState(false);
+  const prevSyncLockActiveRef = useRef(false);
 
   // --- MODO EDICIÓN / CREACIÓN POR SIZE BREAKDOWN ---
   const [isCreatingBreakdown, setIsCreatingBreakdown] = useState<boolean>(false);
@@ -488,6 +501,97 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     };
   }, [syncInventarioEnMemoria]);
 
+  // Escuchar el bloqueo global en vivo solo para Inventario (global_nave6_netsuite_sync_lock)
+  useEffect(() => {
+    const applyLockRow = (row: any) => {
+      if (!row || !row.active) {
+        if (prevSyncLockActiveRef.current) {
+          prevSyncLockActiveRef.current = false;
+          setSyncLockState({ active: false, message: '', updatedBy: '' });
+          syncInventarioEnMemoria();
+        } else {
+          setSyncLockState({ active: false, message: '', updatedBy: '' });
+        }
+        return;
+      }
+      const updatedMs = row.updated_at ? new Date(row.updated_at).getTime() : 0;
+      if (updatedMs > 0 && Date.now() - updatedMs > SYNC_LOCK_MAX_AGE_MS) {
+        prevSyncLockActiveRef.current = false;
+        setSyncLockState({ active: false, message: '', updatedBy: '' });
+        return;
+      }
+      prevSyncLockActiveRef.current = true;
+      setSyncLockState({
+        active: true,
+        message:
+          row.message ||
+          'Actualización de cantidades de NetSuite en proceso. Edición pausada temporalmente...',
+        updatedBy: row.updated_by || 'ADMIN',
+      });
+    };
+
+    const loadLockStatus = async () => {
+      try {
+        if (!supabase) return;
+        const { data } = await supabase
+          .from('boombah_announcements')
+          .select('active, message, updated_by, updated_at')
+          .eq('id', NETSUITE_SYNC_LOCK_ID)
+          .maybeSingle();
+        applyLockRow(data);
+      } catch {}
+    };
+
+    loadLockStatus();
+    let lockChannel: any = null;
+    try {
+      if (supabase) {
+        lockChannel = supabase
+          .channel('pase-netsuite-sync-lock-channel')
+          .on(
+            'postgres_changes',
+            {
+              event: '*',
+              schema: 'public',
+              table: 'boombah_announcements',
+              filter: `id=eq.${NETSUITE_SYNC_LOCK_ID}`,
+            },
+            (payload) => applyLockRow(payload.new)
+          )
+          .subscribe();
+      }
+    } catch {}
+
+    return () => {
+      if (lockChannel && supabase) supabase.removeChannel(lockChannel);
+    };
+  }, [syncInventarioEnMemoria]);
+
+  const handleForceUnlockSyncLock = async () => {
+    if (unlockSyncPinInput.trim() !== MASTER_PIN) {
+      setUnlockSyncPinError(true);
+      return;
+    }
+    try {
+      if (supabase) {
+        await supabase.from('boombah_announcements').upsert({
+          id: NETSUITE_SYNC_LOCK_ID,
+          message: 'Desbloqueado manualmente',
+          active: false,
+          priority: 'AVISO',
+          updated_by: activeUserLabel,
+          updated_at: new Date().toISOString(),
+        });
+      }
+    } catch {}
+    prevSyncLockActiveRef.current = false;
+    setSyncLockState({ active: false, message: '', updatedBy: '' });
+    setShowUnlockSyncPin(false);
+    setUnlockSyncPinInput('');
+    setUnlockSyncPinError(false);
+    syncInventarioEnMemoria();
+  };
+
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (ubiContainerRef.current && !ubiContainerRef.current.contains(e.target as Node)) {
@@ -673,7 +777,15 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     const handleGlobalArrowNavigation = (e: KeyboardEvent) => {
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
       if (itemsList.length === 0) return;
-      if (showPrintModal || showPinModal || Boolean(archiveZeroTarget) || showUbiDropdown || showSearchDropdown) return;
+      if (
+        showPrintModal ||
+        showPinModal ||
+        Boolean(archiveZeroTarget) ||
+        showUbiDropdown ||
+        showSearchDropdown ||
+        syncLockState.active
+      )
+        return;
 
       const active = document.activeElement as HTMLElement | null;
       const isEditingFormField =
@@ -713,6 +825,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     archiveZeroTarget,
     showUbiDropdown,
     showSearchDropdown,
+    syncLockState.active,
     seleccionarItemParaEditar,
   ]);
 
@@ -1990,6 +2103,74 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
   return (
     <div className="p-3 sm:p-5 space-y-4 text-gray-200 max-w-[1700px] mx-auto">
+      {/* Overlay bloqueante global SOLO en Inventario durante actualización de NetSuite */}
+      {syncLockState.active && (
+        <div className="fixed inset-0 z-[130] bg-[#0b0e14]/85 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="p-6 rounded-2xl bg-[#12161f] border border-amber-400/50 shadow-[0_0_40px_rgba(245,158,11,0.3)] flex flex-col items-center gap-4 max-w-md w-full text-center">
+            <div className="p-3 rounded-full bg-amber-500/15 border border-amber-400/40">
+              <Loader2 className="w-9 h-9 text-amber-400 animate-spin" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-sm font-black uppercase text-amber-300 tracking-wide">
+                Actualización de NetSuite en Curso
+              </h3>
+              <p className="text-xs text-gray-200 leading-relaxed">{syncLockState.message}</p>
+              <p className="text-[11px] text-gray-400">
+                Iniciado por: <strong className="text-white">{syncLockState.updatedBy}</strong>. La edición se reactivará automáticamente al finalizar.
+              </p>
+            </div>
+
+            {!showUnlockSyncPin ? (
+              <button
+                type="button"
+                onClick={() => setShowUnlockSyncPin(true)}
+                className="text-[10px] font-bold text-gray-500 hover:text-amber-300 underline cursor-pointer"
+              >
+                Desbloqueo manual de emergencia (PIN)
+              </button>
+            ) : (
+              <div className="w-full space-y-2 pt-2 border-t border-white/10">
+                <input
+                  type="password"
+                  maxLength={6}
+                  value={unlockSyncPinInput}
+                  onChange={(e) => {
+                    setUnlockSyncPinInput(e.target.value);
+                    setUnlockSyncPinError(false);
+                  }}
+                  placeholder="PIN Maestro"
+                  className="w-full text-center tracking-[0.35em] py-1.5 rounded-xl bg-[#0d1017] border border-amber-400/40 text-white text-xs font-mono outline-none"
+                  onKeyDown={(e) => e.key === 'Enter' && handleForceUnlockSyncLock()}
+                />
+                {unlockSyncPinError && (
+                  <p className="text-[10px] text-rose-400 font-bold">PIN incorrecto.</p>
+                )}
+                <div className="flex justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowUnlockSyncPin(false);
+                      setUnlockSyncPinInput('');
+                      setUnlockSyncPinError(false);
+                    }}
+                    className="px-3 py-1 rounded-lg border border-white/10 text-[10px] text-gray-300 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleForceUnlockSyncLock}
+                    className="px-3 py-1 rounded-lg bg-amber-500 text-black text-[10px] font-black cursor-pointer"
+                  >
+                    Desbloquear
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Cabecera con Sesión Activa */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/10 pb-3">
         <div className="flex items-center gap-3">
@@ -2157,7 +2338,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     Ubicaciones ({ubicacionesList.length})
                     {totalCerradasCount > 0 && (
                       <span className="ml-1 text-[10px] font-mono text-rose-400">
-- {totalCerradasCount} cerradas
+                        • {totalCerradasCount} cerradas
                       </span>
                     )}
                   </button>
