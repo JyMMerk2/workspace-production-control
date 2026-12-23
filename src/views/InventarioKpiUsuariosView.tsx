@@ -97,7 +97,6 @@ const CSV_URL =
 const MASTER_PIN = '030621';
 const LEAD_ADMIN_USER_ID = 'JMERCADO';
 const ACTIVITY_LOG_CACHE_KEY = 'nave6_season_activity_v1';
-const DIGITADO_META_CACHE_KEY = 'nave6_digitado_meta_v1';
 const KNOWN_OPERATORS_CACHE_KEY = 'nave6_known_operators_v1';
 const HIDDEN_OPERATORS_CACHE_KEY = 'nave6_hidden_operators_v1';
 const LOTES_CACHE_KEY = 'nave6_lotes_activos_cache_v1';
@@ -573,7 +572,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         }
       } catch {}
 
-      const [lotesRes, supabaseRes] = await Promise.all([
+      const [lotesRes, supabaseRes, kpiTableRes] = await Promise.all([
         fetchGAS({ action: 'GET_LOTES' }).catch(() => null),
         supabase
           ? Promise.all([
@@ -609,6 +608,14 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
                 .maybeSingle(),
             ]).catch(() => null)
           : Promise.resolve(null),
+        supabase
+          ? supabase
+              .from('nave6_kpi_activity')
+              .select('id, usuario, accion, codigo, item, ubicacion, cantidad, fecha, timestamp')
+              .gte('timestamp', SEASON_START_TIMESTAMP)
+              .order('timestamp', { ascending: false })
+              .catch(() => null)
+          : Promise.resolve(null),
       ]);
 
       if (lotesRes && lotesRes.success && Array.isArray(lotesRes.lotes)) {
@@ -639,6 +646,28 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
           }
         }
       } catch {}
+
+      // Eventos permanentes e ilimitados desde la tabla dedicada nave6_kpi_activity
+      if (kpiTableRes && Array.isArray(kpiTableRes.data)) {
+        for (const row of kpiTableRes.data) {
+          if (!row || !row.id) continue;
+          const ev: Nave6ActivityEvent = {
+            id: String(row.id),
+            usuario: String(row.usuario || LEAD_ADMIN_USER_ID),
+            accion: row.accion as Nave6ActivityEvent['accion'],
+            codigo: String(row.codigo || ''),
+            item: String(row.item || ''),
+            ubicacion: String(row.ubicacion || '-'),
+            cantidad: Number(row.cantidad) || 0,
+            fecha: String(row.fecha || ''),
+            timestamp: Number(row.timestamp) || 0,
+          };
+          if (ev.timestamp >= SEASON_START_TIMESTAMP) {
+            mergedMap.set(ev.id, enrichEventWithSheetInfo(ev));
+            discoveredOperators.add(normalizeOperatorName(ev.usuario));
+          }
+        }
+      }
 
       if (supabaseRes) {
         const [
