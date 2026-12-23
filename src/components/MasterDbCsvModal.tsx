@@ -17,6 +17,7 @@ import {
   KeyRound,
   ShieldCheck,
   Lock,
+  Undo2,
 } from 'lucide-react';
 import { CUADRE_F_APPS_SCRIPT_URL } from './cuadreF/cuadreFTypes';
 import { CUADRE_M_APPS_SCRIPT_URL } from './cuadreM/cuadreMTypes';
@@ -279,7 +280,8 @@ function printNetSuiteSyncSummary(summary: NetSuiteSyncSummary, fileName: string
 
   const soloRows = (summary.muestraSoloEnNetSuite || [])
     .map(
-      (it, i) => `<tr><td>${i + 1}</td><td><b>${esc(it.name)}</b></td><td style="text-align:right">${esc(it.qty)}</td></tr>`
+      (it, i) =>
+        `<tr><td>${i + 1}</td><td><b>${esc(it.name)}</b></td><td style="text-align:right">${esc(it.qty)}</td></tr>`
     )
     .join('');
 
@@ -632,6 +634,10 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   const [uploadReport, setUploadReport] = useState<ProgresoUploadReport | null>(null);
   const [reportTab, setReportTab] = useState<'FAILED' | 'UPDATED' | 'ADDED'>('FAILED');
 
+  // === Estados para DESHACER (Undo) la última carga en PROGRESO ===
+  const [showUndoConfirmModal, setShowUndoConfirmModal] = useState<boolean>(false);
+  const [undoingUpload, setUndoingUpload] = useState<boolean>(false);
+
   // === Estados para ACTUALIZAR QTY NETSUITE + RESTAURAR BACKUP ===
   const [nsSummary, setNsSummary] = useState<NetSuiteSyncSummary | null>(null);
   const [isRestoreModalOpen, setIsRestoreModalOpen] = useState<boolean>(false);
@@ -668,6 +674,8 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     setConfirmSmallContractsOverride(false);
     setProgressText('');
     setUploadReport(null);
+    setShowUndoConfirmModal(false);
+    setUndoingUpload(false);
     setNsSummary(null);
     setIsRestoreModalOpen(false);
     setRestorePinInput('');
@@ -753,6 +761,60 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     }
   };
 
+  const handleConfirmUndoUpload = async () => {
+    if (!uploadReport || undoingUpload) return;
+
+    const rowsToDelete = uploadReport.addedItems
+      .map((it) => Number(it.sheetRow))
+      .filter((n) => Number.isFinite(n) && n >= 2);
+
+    const qtyToRestore = uploadReport.updatedItems
+      .filter((it) => it.sheetRow && it.oldQty !== undefined && it.oldQty !== '')
+      .map((it) => ({
+        sheetRow: Number(it.sheetRow),
+        codigo: it.codigo,
+        oldQty: Number(it.oldQty) || 0,
+      }));
+
+    if (rowsToDelete.length === 0 && qtyToRestore.length === 0) {
+      setShowUndoConfirmModal(false);
+      onUploadError('No hay filas registradas con número de fila en este reporte para deshacer.');
+      return;
+    }
+
+    setUndoingUpload(true);
+    try {
+      const res = await fetch(appsScriptUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'UNDO_PROGRESO_UPLOAD',
+          sheetName: 'PROGRESO',
+          rowsToDelete,
+          qtyToRestore,
+          usuario: activeUserLabel,
+        }),
+      });
+      const data = await res.json();
+      if (data && data.success) {
+        setShowUndoConfirmModal(false);
+        setUploadReport(null);
+        onClose();
+        onUploadSuccess(
+          INVENTORY_PROGRESO_SHEET,
+          data.message ||
+            `Carga deshecha: ${rowsToDelete.length} filas eliminadas y ${qtyToRestore.length} cantidades restauradas.`
+        );
+      } else {
+        onUploadError(data?.error || 'No se pudo deshacer la carga en PROGRESO.');
+      }
+    } catch (err: any) {
+      onUploadError('Error al deshacer carga: ' + (err.message || String(err)));
+    } finally {
+      setUndoingUpload(false);
+    }
+  };
+
   const handleRunNetSuiteSync = async (dryRun: boolean) => {
     if (parsedRecords.length === 0 || uploading) return;
     setUploading(true);
@@ -826,8 +888,8 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
   const pollBatchStatus = async (uploadId: string): Promise<any> => {
     const url = `${appsScriptUrl}?action=UPLOAD_CSV_STATUS&uploadId=${encodeURIComponent(uploadId)}`;
-    for (let attempt = 0; attempt < 65; attempt++) {
-      await new Promise((r) => setTimeout(r, 450));
+    for (let attempt = 0; attempt < 200; attempt++) {
+      await new Promise((r) => setTimeout(r, 600));
       try {
         const res = await fetch(url);
         if (res.ok) {
@@ -850,18 +912,18 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     duplicateAction: 'ADD' | 'REPLACE' | 'IGNORE' = 'REPLACE'
   ): Promise<any> => {
     const isProgreso = isInventoryProgresoSheet(targetSheet);
+    // Un solo uploadId estable por lote para evitar que un reintento duplique el procesamiento
+    const stableUploadId = `csv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    // No reintentar automáticamente si es PROGRESO con acción ADD (Sumar), para no sumar 2x o 3x
+    const maxAttempts = isProgreso && duplicateAction === 'ADD' ? 1 : 3;
 
-    for (let retry = 1; retry <= 3; retry++) {
-      const uploadId = `csv_${Date.now()}_${retry}_${Math.random()
-        .toString(36)
-        .slice(2, 6)}`;
-
+    for (let retry = 1; retry <= maxAttempts; retry++) {
       setProgressText(
         retry === 1
           ? `${label} • ${clearExisting ? 'Limpiando y escribiendo' : 'Escribiendo'} en ${targetSheet}${
               rowsDoneSoFar > 0 ? ` (${rowsDoneSoFar.toLocaleString()} filas listas)` : ''
             }...`
-          : `${label} • Reintento ${retry}/3...`
+          : `${label} • Reintento ${retry}/${maxAttempts}...`
       );
 
       await fetch(appsScriptUrl, {
@@ -870,7 +932,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify({
           action: actionName,
-          uploadId,
+          uploadId: stableUploadId,
           sheetName: isProgreso ? 'PROGRESO' : targetSheet,
           mode: isProgreso ? 'APPEND' : batchMode,
           clearExisting: isProgreso ? false : clearExisting,
@@ -884,16 +946,19 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
         }),
       });
 
-      const polled = await pollBatchStatus(uploadId);
+      const polled = await pollBatchStatus(stableUploadId);
       if (polled && polled.success) {
         return polled;
       }
       if (polled && polled.error && polled.error.indexOf('20000000') !== -1) {
         throw new Error(polled.error);
       }
-      if (retry === 3) {
+      if (retry === maxAttempts) {
         throw new Error(
-          polled?.error || `Tiempo de espera agotado en ${label}. Intenta nuevamente.`
+          polled?.error ||
+            (isProgreso && duplicateAction === 'ADD'
+              ? `No se recibió confirmación en ${label}. Por seguridad no se reintentó para evitar sumar cantidades duplicadas; revisa PROGRESO antes de volver a subir.`
+              : `Tiempo de espera agotado en ${label}. Intenta nuevamente.`)
         );
       }
       await new Promise((r) => setTimeout(r, 900));
@@ -1124,6 +1189,9 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
         it.isSameQtyDuplicate ||
         (it.reason || '').toUpperCase().includes('MISMA CANTIDAD')
     ).length;
+    const canUndoCount =
+      uploadReport.addedItems.filter((it) => Number(it.sheetRow) >= 2).length +
+      uploadReport.updatedItems.filter((it) => Number(it.sheetRow) >= 2 && it.oldQty !== undefined).length;
 
     return (
       <div className="fixed inset-0 z-[10050] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
@@ -1273,14 +1341,27 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
-            <button
-              type="button"
-              onClick={() => printProgresoReport(uploadReport)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-emerald-400/50 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-black cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Imprimir Reporte</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => printProgresoReport(uploadReport)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-emerald-400/50 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-black cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Imprimir Reporte</span>
+              </button>
+
+              {canUndoCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowUndoConfirmModal(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-rose-400/50 bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-xs font-black cursor-pointer"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  <span>Deshacer carga ({canUndoCount})</span>
+                </button>
+              )}
+            </div>
 
             <div className="flex flex-wrap items-center gap-2">
               {sameQtyCount > 0 && (
@@ -1316,6 +1397,60 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Modal de confirmación para Deshacer la última carga */}
+        {showUndoConfirmModal && (
+          <div className="fixed inset-0 z-[10080] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+            <div className="bg-[#12161f] border border-rose-400/50 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                <span className="text-xs font-black uppercase text-rose-300 flex items-center gap-2">
+                  <Undo2 className="w-4 h-4" /> ¿Deshacer esta carga en PROGRESO?
+                </span>
+                <button
+                  type="button"
+                  disabled={undoingUpload}
+                  onClick={() => setShowUndoConfirmModal(false)}
+                  className="text-gray-400 hover:text-white cursor-pointer disabled:opacity-40"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <p className="text-xs text-gray-300 leading-relaxed">
+                Se intentará revertir lo que acaba de subir este reporte en{' '}
+                <strong>PROGRESO</strong>:
+                <br />• Filas nuevas a eliminar:{' '}
+                <strong className="text-rose-300">
+                  {uploadReport.addedItems.filter((it) => Number(it.sheetRow) >= 2).length}
+                </strong>
+                <br />• Cantidades a restaurar a su valor anterior:{' '}
+                <strong className="text-cyan-300">
+                  {uploadReport.updatedItems.filter((it) => Number(it.sheetRow) >= 2 && it.oldQty !== undefined).length}
+                </strong>
+              </p>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-white/10">
+                <button
+                  type="button"
+                  disabled={undoingUpload}
+                  onClick={() => setShowUndoConfirmModal(false)}
+                  className="px-4 py-2 rounded-xl border border-white/10 text-xs font-bold text-gray-300 cursor-pointer disabled:opacity-40"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={undoingUpload}
+                  onClick={handleConfirmUndoUpload}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-black text-xs cursor-pointer disabled:opacity-40"
+                >
+                  <Undo2 className={`w-3.5 h-3.5 ${undoingUpload ? 'animate-spin' : ''}`} />
+                  <span>{undoingUpload ? 'Deshaciendo...' : 'Sí, deshacer ahora'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -1364,7 +1499,10 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
             >
               {sheetsList.map((sh) => (
                 <option key={sh.name} value={sh.name}>
-                  {sh.name} {sh.rowCount > 0 && !isInventoryNetSuiteSyncSheet(sh.name) ? `(${sh.rowCount} filas actuales)` : ''}
+                  {sh.name}{' '}
+                  {sh.rowCount > 0 && !isInventoryNetSuiteSyncSheet(sh.name)
+                    ? `(${sh.rowCount} filas actuales)`
+                    : ''}
                 </option>
               ))}
             </select>
