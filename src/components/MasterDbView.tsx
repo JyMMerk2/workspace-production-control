@@ -965,7 +965,7 @@ export const MasterDbView: React.FC<MasterDbViewProps> = ({ authenticatedUser })
             </div>
           </div>
 
-          <div className="overflow-auto max-h-[66vh] custom-scrollbar border border-white/10 rounded-xl bg-[#0d1017]">
+          <div className="overflow-x-auto custom-scrollbar border border-white/10 rounded-xl bg-[#0d1017]">
             {loadingData ? (
               <div className="py-20 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
                 <RefreshCw className="w-4 h-4 animate-spin text-emerald-400" />
