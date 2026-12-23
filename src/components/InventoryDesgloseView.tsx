@@ -93,6 +93,16 @@ import {
 
 export type { Nave6ActivityEvent };
 
+type EditableColKey = 'ns' | 'almacen' | 'salida' | 'nave7' | 'ubicacion' | 'comentario';
+const EDITABLE_COL_ORDER: EditableColKey[] = [
+  'ns',
+  'almacen',
+  'salida',
+  'nave7',
+  'ubicacion',
+  'comentario',
+];
+
 const esCantidadActualizada = (comentario: string): boolean => {
   const c = String(comentario || '');
   return (
@@ -1818,6 +1828,48 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     [flushRowDraft]
   );
 
+  const openColForEdit = useCallback(
+    (row: SheetRowItem, col: EditableColKey) => {
+      if (col !== 'comentario' && row.candado) return;
+      activateRowForEdit(row.rowNumber);
+
+      const isSameDraft = activeEditRowRef.current === row.rowNumber;
+      const d = isSameDraft ? rowDraftRef.current : {};
+
+      setEditingNsRow(col === 'ns' ? row.rowNumber : null);
+      setEditingAlmacenRow(col === 'almacen' ? row.rowNumber : null);
+      setEditingSalidaRow(col === 'salida' ? row.rowNumber : null);
+      setEditingNave7Row(col === 'nave7' ? row.rowNumber : null);
+      setEditingUbicacionRow(col === 'ubicacion' ? row.rowNumber : null);
+      setEditingCommentRow(col === 'comentario' ? row.rowNumber : null);
+
+      if (col === 'ns') setEditingNsValue(String(d.ns ?? row.ns));
+      if (col === 'almacen') setEditingAlmacenValue(String(d.almacen ?? row.almacen));
+      if (col === 'salida') setEditingSalidaValue(String(d.salida ?? row.salida));
+      if (col === 'nave7') setEditingNave7Value(String(d.nave7 ?? row.nave7));
+      if (col === 'ubicacion') {
+        const u = d.ubicacion ?? row.ubicacion;
+        setEditingUbicacionValue(u === '-' ? '' : u);
+      }
+      if (col === 'comentario') setEditingCommentValue(String(d.comentario ?? row.comentario));
+    },
+    [activateRowForEdit]
+  );
+
+  const moveEditableCol = useCallback(
+    (row: SheetRowItem, currentCol: EditableColKey, direction: 1 | -1) => {
+      const idx = EDITABLE_COL_ORDER.indexOf(currentCol);
+      const nextIdx = idx + direction;
+
+      if (nextIdx >= 0 && nextIdx < EDITABLE_COL_ORDER.length) {
+        openColForEdit(row, EDITABLE_COL_ORDER[nextIdx]);
+      } else if (nextIdx >= EDITABLE_COL_ORDER.length) {
+        flushRowDraft(row.rowNumber);
+      }
+    },
+    [openColForEdit, flushRowDraft]
+  );
+
   const stageNsDraft = (row: SheetRowItem) => {
     setEditingNsRow(null);
     const val = parseFloat(editingNsValue);
@@ -2619,7 +2671,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     };
   }, []);
 
-  // Navegación con Enter / Flechas y copia con Ctrl+C en Código e Item
+  // Navegación con Enter / Flechas / Tab y copia con Ctrl+C en Código e Item
   useEffect(() => {
     const handleGridKeyDown = (e: KeyboardEvent) => {
       if (!selectedCell || paginatedItems.length === 0) return;
@@ -2658,6 +2710,15 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         e.preventDefault();
         copyTextToClipboard(valueToCopy, `${selectedCell.rowNumber}_${selectedCell.col}`);
         return;
+      }
+
+      if (e.key === 'Tab' && !e.shiftKey) {
+        const currentRow = paginatedItems[currentIdx];
+        if (currentRow && !currentRow.candado) {
+          e.preventDefault();
+          openColForEdit(currentRow, 'ns');
+          return;
+        }
       }
 
       if (e.key === 'ArrowDown' || e.key === 'Enter') {
@@ -2711,6 +2772,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     selectedCell,
     paginatedItems,
     copyTextToClipboard,
+    openColForEdit,
     isPinModalOpen,
     isNewItemModalOpen,
     isTrashModalOpen,
@@ -4130,7 +4192,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                         onDoubleClick={() =>
                           copyTextToClipboard(row.codigo, `${row.rowNumber}_codigo`)
                         }
-                        title="Clic para seleccionar (Flechas/Enter para mover, Ctrl+C para copiar)"
+                        title="Clic para seleccionar (Flechas/Enter para mover, Ctrl+C para copiar, Tab para editar Qty)"
                         className={`py-2.5 px-3 font-mono font-bold cursor-pointer select-text transition-all rounded-md ${
                           isCodigoSelected
                             ? 'bg-[#00f2fe]/15 text-[#00f2fe] ring-2 ring-[#00f2fe]/80'
@@ -4159,7 +4221,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                         onDoubleClick={() =>
                           copyTextToClipboard(row.item, `${row.rowNumber}_item`)
                         }
-                        title="Clic para seleccionar (Flechas/Enter para mover, Ctrl+C para copiar)"
+                        title="Clic para seleccionar (Flechas/Enter para mover, Ctrl+C para copiar, Tab para editar Qty)"
                         className={`py-2.5 px-3 font-bold cursor-pointer select-text transition-all rounded-md ${
                           isItemSelected
                             ? 'bg-[#00f2fe]/15 text-[#00f2fe] ring-2 ring-[#00f2fe]/80'
@@ -4189,8 +4251,17 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                             onChange={(e) => setEditingNsValue(e.target.value)}
                             onBlur={() => stageNsDraft(row)}
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter') stageNsDraft(row);
-                              if (e.key === 'Escape') setEditingNsRow(null);
+                              if (e.key === 'Tab') {
+                                e.preventDefault();
+                                stageNsDraft(row);
+                                moveEditableCol(row, 'ns', e.shiftKey ? -1 : 1);
+                              } else if (e.key === 'Enter') {
+                                e.preventDefault();
+                                stageNsDraft(row);
+                                moveEditableCol(row, 'ns', 1);
+                              } else if (e.key === 'Escape') {
+                                setEditingNsRow(null);
+                              }
                             }}
                             className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-indigo-400 rounded-lg outline-none [appearance:textfield]"
                           />
@@ -4198,9 +4269,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                           <div
                             onClick={() => {
                               if (!row.candado && !isRowUpdating) {
-                                activateRowForEdit(row.rowNumber);
-                                setEditingNsRow(row.rowNumber);
-                                setEditingNsValue(String(effNs));
+                                openColForEdit(row, 'ns');
                               }
                             }}
                             className={`inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg ${
@@ -4226,8 +4295,17 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                             onChange={(e) => setEditingAlmacenValue(e.target.value)}
                             onBlur={() => stageAlmacenDraft(row)}
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter') stageAlmacenDraft(row);
-                              if (e.key === 'Escape') setEditingAlmacenRow(null);
+                              if (e.key === 'Tab') {
+                                e.preventDefault();
+                                stageAlmacenDraft(row);
+                                moveEditableCol(row, 'almacen', e.shiftKey ? -1 : 1);
+                              } else if (e.key === 'Enter') {
+                                e.preventDefault();
+                                stageAlmacenDraft(row);
+                                moveEditableCol(row, 'almacen', 1);
+                              } else if (e.key === 'Escape') {
+                                setEditingAlmacenRow(null);
+                              }
                             }}
                             className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-emerald-400 rounded-lg outline-none [appearance:textfield]"
                           />
@@ -4235,9 +4313,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                           <div
                             onClick={() => {
                               if (!row.candado && !isRowUpdating) {
-                                activateRowForEdit(row.rowNumber);
-                                setEditingAlmacenRow(row.rowNumber);
-                                setEditingAlmacenValue(String(effAlmacen));
+                                openColForEdit(row, 'almacen');
                               }
                             }}
                             className={`inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg ${
@@ -4263,8 +4339,17 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                             onChange={(e) => setEditingSalidaValue(e.target.value)}
                             onBlur={() => stageSalidaDraft(row)}
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter') stageSalidaDraft(row);
-                              if (e.key === 'Escape') setEditingSalidaRow(null);
+                              if (e.key === 'Tab') {
+                                e.preventDefault();
+                                stageSalidaDraft(row);
+                                moveEditableCol(row, 'salida', e.shiftKey ? -1 : 1);
+                              } else if (e.key === 'Enter') {
+                                e.preventDefault();
+                                stageSalidaDraft(row);
+                                moveEditableCol(row, 'salida', 1);
+                              } else if (e.key === 'Escape') {
+                                setEditingSalidaRow(null);
+                              }
                             }}
                             className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-rose-400 rounded-lg outline-none [appearance:textfield]"
                           />
@@ -4272,9 +4357,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                           <div
                             onClick={() => {
                               if (!row.candado && !isRowUpdating) {
-                                activateRowForEdit(row.rowNumber);
-                                setEditingSalidaRow(row.rowNumber);
-                                setEditingSalidaValue(String(effSalida));
+                                openColForEdit(row, 'salida');
                               }
                             }}
                             className={`inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg ${
@@ -4302,8 +4385,17 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                             onChange={(e) => setEditingNave7Value(e.target.value)}
                             onBlur={() => stageNave7Draft(row)}
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter') stageNave7Draft(row);
-                              if (e.key === 'Escape') setEditingNave7Row(null);
+                              if (e.key === 'Tab') {
+                                e.preventDefault();
+                                stageNave7Draft(row);
+                                moveEditableCol(row, 'nave7', e.shiftKey ? -1 : 1);
+                              } else if (e.key === 'Enter') {
+                                e.preventDefault();
+                                stageNave7Draft(row);
+                                moveEditableCol(row, 'nave7', 1);
+                              } else if (e.key === 'Escape') {
+                                setEditingNave7Row(null);
+                              }
                             }}
                             className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-purple-400 rounded-lg outline-none [appearance:textfield]"
                           />
@@ -4311,9 +4403,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                           <div
                             onClick={() => {
                               if (!row.candado && !isRowUpdating) {
-                                activateRowForEdit(row.rowNumber);
-                                setEditingNave7Row(row.rowNumber);
-                                setEditingNave7Value(String(effNave7));
+                                openColForEdit(row, 'nave7');
                               }
                             }}
                             className={`inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg ${
@@ -4371,8 +4461,17 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                             onChange={(e) => setEditingUbicacionValue(e.target.value.toUpperCase())}
                             onBlur={() => stageUbicacionDraft(row)}
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter') stageUbicacionDraft(row);
-                              if (e.key === 'Escape') setEditingUbicacionRow(null);
+                              if (e.key === 'Tab') {
+                                e.preventDefault();
+                                stageUbicacionDraft(row);
+                                moveEditableCol(row, 'ubicacion', e.shiftKey ? -1 : 1);
+                              } else if (e.key === 'Enter') {
+                                e.preventDefault();
+                                stageUbicacionDraft(row);
+                                moveEditableCol(row, 'ubicacion', 1);
+                              } else if (e.key === 'Escape') {
+                                setEditingUbicacionRow(null);
+                              }
                             }}
                             className="w-24 px-2 py-1 font-bold text-white uppercase bg-[#0d1017] border border-amber-400 rounded-lg outline-none"
                           />
@@ -4380,9 +4479,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                           <div
                             onClick={() => {
                               if (!row.candado && !isRowUpdating) {
-                                activateRowForEdit(row.rowNumber);
-                                setEditingUbicacionRow(row.rowNumber);
-                                setEditingUbicacionValue(effUbicacion === '-' ? '' : effUbicacion);
+                                openColForEdit(row, 'ubicacion');
                               }
                             }}
                             className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg ${
@@ -4408,8 +4505,16 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                             onChange={(e) => setEditingCommentValue(e.target.value)}
                             onBlur={() => stageCommentDraft(row, false)}
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter') stageCommentDraft(row, true);
-                              if (e.key === 'Escape') setEditingCommentRow(null);
+                              if (e.key === 'Tab') {
+                                e.preventDefault();
+                                stageCommentDraft(row, !e.shiftKey);
+                                if (e.shiftKey) moveEditableCol(row, 'comentario', -1);
+                              } else if (e.key === 'Enter') {
+                                e.preventDefault();
+                                stageCommentDraft(row, true);
+                              } else if (e.key === 'Escape') {
+                                setEditingCommentRow(null);
+                              }
                             }}
                             className="w-full px-2 py-1 text-xs text-white bg-[#0d1017] border border-amber-400 rounded-lg outline-none"
                           />
@@ -4417,12 +4522,10 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                           <div
                             onClick={() => {
                               if (!isRowUpdating) {
-                                activateRowForEdit(row.rowNumber);
-                                setEditingCommentRow(row.rowNumber);
-                                setEditingCommentValue(effComentario);
+                                openColForEdit(row, 'comentario');
                               }
                             }}
-                            title="Clic para editar comentario (Enter guarda toda la fila)"
+                            title="Clic para editar comentario (Enter o Tab guarda toda la fila)"
                             className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg cursor-pointer group ${
                               row.enRevision
                                 ? 'text-orange-300 hover:bg-orange-500/15 font-semibold'
@@ -4482,7 +4585,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             <strong>{filteredItems.length.toLocaleString()}</strong> artículos
             {selectedCell && (
               <span className="ml-2 text-[#00f2fe] font-mono text-[11px]">
-                • Flechas / Enter para navegar • Ctrl+C para copiar
+                • Flechas / Enter para navegar • Tab para editar • Ctrl+C para copiar
               </span>
             )}
           </span>
