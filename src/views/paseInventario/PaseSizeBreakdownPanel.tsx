@@ -181,7 +181,7 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
   const canModifySizes = isCreatingBreakdown || isEditingStructure;
 
   return (
-    <div className="relative h-full flex flex-col bg-[#12161f] border border-emerald-500/40 rounded-2xl p-3.5 shadow-xl space-y-3.5 overflow-hidden">
+    <div className="relative flex flex-col bg-[#12161f] border border-emerald-500/40 rounded-2xl p-3.5 shadow-xl space-y-3.5">
       {/* Overlay de carga que bloquea clics mientras se guarda en Google Sheets */}
       {saving && (
         <div className="absolute inset-0 z-50 bg-[#0b0e14]/80 backdrop-blur-sm flex flex-col items-center justify-center gap-3 p-6 text-center rounded-2xl">
@@ -358,8 +358,8 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
         )}
       </div>
 
-      {/* Vista Responsive: Tarjetas en pantallas estrechas (md:hidden) */}
-      <div className="md:hidden flex-1 space-y-2 max-h-[580px] overflow-y-auto custom-scrollbar pr-0.5">
+      {/* Vista Responsive: Tarjetas en pantallas estrechas (md:hidden) — sin altura fija para mostrar todas */}
+      <div className="md:hidden space-y-2">
         {sizeBreakdownRows.map((draft, idx) => {
           const it = draft.item;
           const rowKey = draft.isNew ? draft.tempId || idx : it.rowNumber;
@@ -643,12 +643,12 @@ export const PaseSizeBreakdownPanel: React.FC<PaseSizeBreakdownPanelProps> = ({
         </div>
       </div>
 
-      {/* Tabla de Size Breakdown en escritorio (hidden md:block) */}
-      <div className="hidden md:flex md:flex-col flex-1 min-h-0 bg-[#0d1017] border border-white/10 rounded-xl overflow-hidden">
-        <div className="overflow-x-auto overflow-y-auto flex-1 max-h-[580px] custom-scrollbar">
+      {/* Tabla de Size Breakdown en escritorio (hidden md:block) — sin scroll vertical interno para mostrar todas */}
+      <div className="hidden md:block bg-[#0d1017] border border-white/10 rounded-xl overflow-hidden">
+        <div className="overflow-x-auto custom-scrollbar">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
-              <tr className="bg-[#161b26] border-b border-white/10 text-[10px] font-black uppercase text-gray-400 sticky top-0 z-10">
+              <tr className="bg-[#161b26] border-b border-white/10 text-[10px] font-black uppercase text-gray-400">
                 <th className="py-2 px-2">Size</th>
                 <th className="py-2 px-1.5">Código</th>
                 <th className="py-2 px-1 text-center text-indigo-400 w-16">NS (D)</th>
