@@ -98,6 +98,16 @@ import {
 
 export type { Nave6ActivityEvent };
 
+type BulkActionKey =
+  | 'CLEAR_REVISION'
+  | 'CLEAR_ACTUALIZADO'
+  | 'CLEAR_COMMENT'
+  | 'SEND_SLACK'
+  | 'MARK_VALIDADO'
+  | 'MARK_CERRADO'
+  | 'MARK_DIGITADO'
+  | 'DELETE';
+
 let cachedDesgloseItems: SheetRowItem[] = [];
 let cachedDesgloseVersion = '';
 let cachedDesgloseSyncTime = '';
@@ -115,6 +125,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const [clearingActualizado, setClearingActualizado] = useState<boolean>(false);
   const [bulkActionLabel, setBulkActionLabel] = useState<string>('');
   const [selectedRows, setSelectedRows] = useState<number[]>([]);
+  const [selectedBulkActions, setSelectedBulkActions] = useState<BulkActionKey[]>([]);
   const [exportingNewsoftCsv, setExportingNewsoftCsv] = useState<boolean>(false);
   const [isNewsoftCsvModalOpen, setIsNewsoftCsvModalOpen] = useState<boolean>(false);
   const [newsoftProgressState, setNewsoftProgressState] = useState<{
@@ -349,6 +360,12 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     },
     []
   );
+
+  useEffect(() => {
+    if (selectedRows.length === 0 && selectedBulkActions.length > 0) {
+      setSelectedBulkActions([]);
+    }
+  }, [selectedRows.length, selectedBulkActions.length]);
 
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
@@ -1932,38 +1949,44 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     [editingCommentValue, flushRowDraft]
   );
 
-  // === Acciones masivas globales (secuenciales 1 en 1 para evitar colisiones en GAS) ===
-  const executeBulkAction = async (
-    actionType:
-      | 'CLEAR_REVISION'
-      | 'CLEAR_ACTUALIZADO'
-      | 'CLEAR_COMMENT'
-      | 'SEND_SLACK'
-      | 'MARK_VALIDADO'
-      | 'MARK_CERRADO'
-      | 'MARK_DIGITADO'
-  ) => {
-    if (selectedRows.length === 0 || clearingActualizado) return;
+  const toggleBulkAction = (action: BulkActionKey) => {
+    setSelectedBulkActions((prev) =>
+      prev.includes(action) ? prev.filter((a) => a !== action) : [...prev, action]
+    );
+  };
+
+  // === Ejecución combinada de múltiples acciones seleccionadas en una sola pasada por fila ===
+  const executeSelectedBulkActions = async () => {
+    if (selectedRows.length === 0 || selectedBulkActions.length === 0 || clearingActualizado) {
+      return;
+    }
+
+    const actions = [...selectedBulkActions];
     const rowSet = new Set(selectedRows);
     const targets = items.filter((it) => rowSet.has(it.rowNumber));
     if (targets.length === 0) return;
 
-    const labelMap: Record<typeof actionType, string> = {
-      CLEAR_REVISION: 'Quitando marca de Revisión (manteniendo el resto)...',
-      CLEAR_ACTUALIZADO: 'Quitando marca "Actualizado"...',
-      CLEAR_COMMENT: 'Borrando comentarios...',
-      SEND_SLACK: 'Enviando alertas a Slack...',
-      MARK_VALIDADO: 'Marcando como Validado (Col A)...',
-      MARK_CERRADO: 'Cerrando con candado (Col I)...',
-      MARK_DIGITADO: 'Marcando como Digitado (Col O)...',
-    };
+    // Si solo seleccionó Eliminar, abre directamente el modal con PIN
+    if (actions.length === 1 && actions[0] === 'DELETE') {
+      handlePromptArchiveZero(targets);
+      return;
+    }
+
+    const wantsClearRev = actions.includes('CLEAR_REVISION');
+    const wantsClearAct = actions.includes('CLEAR_ACTUALIZADO');
+    const wantsClearCom = actions.includes('CLEAR_COMMENT');
+    const wantsSlack = actions.includes('SEND_SLACK');
+    const wantsValidado = actions.includes('MARK_VALIDADO');
+    const wantsCerrado = actions.includes('MARK_CERRADO');
+    const wantsDigitado = actions.includes('MARK_DIGITADO');
+    const wantsDelete = actions.includes('DELETE');
 
     setClearingActualizado(true);
-    setBulkActionLabel(labelMap[actionType]);
+    setBulkActionLabel(`Aplicando ${actions.length} acción(es) a ${targets.length} fila(s)...`);
     setNotification(null);
 
     let updatedCount = 0;
-    let skippedCount = 0;
+    let skippedCerradoCount = 0;
     const failedCodes: string[] = [];
     const overridesMap = getOverridesMap();
     const overrideExpires = Date.now() + 15000;
@@ -1979,192 +2002,162 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
     try {
       for (const row of targets) {
-        if (actionType === 'MARK_CERRADO' && !tieneDiferenciaCero(row)) {
-          skippedCount++;
-          continue;
-        }
-
         try {
-          if (actionType === 'SEND_SLACK') {
-            const res = await postSheetRowGAS('SEND_SLACK_ALERT', {
-              rowNumber: row.rowNumber,
-              codigo: row.codigo,
-              item: row.item,
-              ubicacion: row.ubicacion,
-              ns: row.ns,
-              almacen: row.almacen,
-              salida: row.salida,
-              nave7: row.nave7,
-              newsoft: row.newsoft,
-              dif: row.dif,
-              comentario: row.comentario,
-            });
-            if (res && res.success) {
-              if (res.version) {
-                serverVersionRef.current = res.version;
-                cachedDesgloseVersion = res.version;
-              }
-              const comentarioActualizado =
-                res.nuevoComentario ||
-                (tieneMarcaRevision(row.comentario)
-                  ? row.comentario
-                  : `[REVISIÓN SLACK] ${row.comentario}`.trim());
-              const patched: SheetRowItem = {
-                ...row,
-                validado: true,
-                candado: false,
-                enRevision: true,
-                soloEnNetSuite: esSoloEnNetSuite(comentarioActualizado),
-                comentario: comentarioActualizado,
-              };
-              updatedMap.set(row.rowNumber, patched);
-              if (row.codigo) {
-                overridesMap.set(row.codigo.trim().toUpperCase(), {
-                  item: patched,
-                  expiresAt: overrideExpires,
-                });
-              }
-              recordOperatorActivity('SLACK', patched);
-              updatedCount++;
-            } else {
-              failedCodes.push(row.codigo || `Fila ${row.rowNumber}`);
-            }
-          } else if (actionType === 'MARK_DIGITADO') {
-            const res = await postSheetRowGAS('TOGGLE_DIGITADO', {
-              rowNumber: row.rowNumber,
-              codigo: row.codigo,
-              digitado: true,
-              usuario: activeUserLabel,
-            });
-            if (res && res.success) {
-              if (res.version) {
-                serverVersionRef.current = res.version;
-                cachedDesgloseVersion = res.version;
-              }
-              const patched: SheetRowItem = { ...row, digitado: true };
-              updatedMap.set(row.rowNumber, patched);
-              if (row.codigo) {
-                overridesMap.set(row.codigo.trim().toUpperCase(), {
-                  item: patched,
-                  expiresAt: overrideExpires,
-                });
-              }
-              nextMetaMap[`${row.rowNumber}_${row.codigo}`] = {
-                usuario: activeUserLabel,
-                fechaHora,
-                timestamp: Date.now(),
-              };
-              metaChanged = true;
-              recordOperatorActivity('DIGITADO', patched);
-              updatedCount++;
-            } else {
-              failedCodes.push(row.codigo || `Fila ${row.rowNumber}`);
-            }
+          let currentRow: SheetRowItem = { ...row };
+          let nextComentario = currentRow.comentario;
+          let touchComment = false;
+
+          if (wantsClearCom) {
+            nextComentario = '';
+            touchComment = true;
           } else {
-            let payload: Record<string, any> = {
-              rowNumber: row.rowNumber,
-              codigo: row.codigo,
-            };
-            let patched: SheetRowItem = { ...row };
-            let activityType: Nave6ActivityEvent['accion'] = 'EDICION';
-
-            if (actionType === 'CLEAR_REVISION') {
-              const nuevoComentario = limpiarEtiquetaRevision(row.comentario);
-              payload = {
-                ...payload,
-                colL: nuevoComentario,
-                ...(row.candado ? { forceUnlock: true } : {}),
-              };
-              patched = {
-                ...row,
-                comentario: nuevoComentario,
-                enRevision: false,
-                soloEnNetSuite: esSoloEnNetSuite(nuevoComentario),
-                cantidadActualizada: esCantidadActualizada(nuevoComentario),
-              };
-              activityType = 'REVISADO';
-            } else if (actionType === 'CLEAR_ACTUALIZADO') {
-              const nuevoComentario = limpiarEtiquetaActualizado(row.comentario);
-              payload = {
-                ...payload,
-                colL: nuevoComentario,
-                ...(row.candado ? { forceUnlock: true } : {}),
-              };
-              patched = {
-                ...row,
-                comentario: nuevoComentario,
-                soloEnNetSuite: esSoloEnNetSuite(nuevoComentario),
-                cantidadActualizada: esCantidadActualizada(nuevoComentario),
-              };
-              activityType = 'ACTUALIZADO';
-            } else if (actionType === 'CLEAR_COMMENT') {
-              payload = {
-                ...payload,
-                colL: '',
-                ...(row.candado ? { forceUnlock: true } : {}),
-              };
-              patched = {
-                ...row,
-                comentario: '',
-                soloEnNetSuite: false,
-                enRevision: false,
-                cantidadActualizada: false,
-              };
-              activityType = 'EDICION';
-            } else if (actionType === 'MARK_VALIDADO') {
-              payload = {
-                ...payload,
-                colA: true,
-                ...(row.candado ? { forceUnlock: true } : {}),
-              };
-              patched = { ...row, validado: true };
-              activityType = 'VALIDADO';
-            } else if (actionType === 'MARK_CERRADO') {
-              const comentarioFinal = limpiarEtiquetaRevision(row.comentario);
-              payload = {
-                ...payload,
-                colA: true,
-                colI: true,
-                colO: true,
-                usuario: activeUserLabel,
-                ...(comentarioFinal !== row.comentario ? { colL: comentarioFinal } : {}),
-              };
-              patched = {
-                ...row,
-                validado: true,
-                candado: true,
-                digitado: true,
-                enRevision: false,
-                soloEnNetSuite: esSoloEnNetSuite(comentarioFinal),
-                comentario: comentarioFinal,
-              };
-              nextMetaMap[`${row.rowNumber}_${row.codigo}`] = {
-                usuario: activeUserLabel,
-                fechaHora,
-                timestamp: Date.now(),
-              };
-              metaChanged = true;
-              activityType = 'CERRADO';
+            if (wantsClearRev) {
+              nextComentario = limpiarEtiquetaRevision(nextComentario);
+              touchComment = true;
             }
+            if (wantsClearAct) {
+              nextComentario = limpiarEtiquetaActualizado(nextComentario);
+              touchComment = true;
+            }
+          }
 
+          const payload: Record<string, any> = {
+            rowNumber: row.rowNumber,
+            codigo: row.codigo,
+          };
+          let hasUpdatePayload = false;
+
+          if (touchComment) {
+            payload.colL = nextComentario;
+            if (row.candado) payload.forceUnlock = true;
+            hasUpdatePayload = true;
+          }
+
+          if (wantsValidado) {
+            payload.colA = true;
+            if (row.candado) payload.forceUnlock = true;
+            hasUpdatePayload = true;
+          }
+
+          if (wantsDigitado) {
+            payload.colO = true;
+            payload.usuario = activeUserLabel;
+            hasUpdatePayload = true;
+          }
+
+          let appliedCerrado = false;
+          if (wantsCerrado) {
+            if (tieneDiferenciaCero(row)) {
+              payload.colA = true;
+              payload.colI = true;
+              payload.colO = true;
+              payload.usuario = activeUserLabel;
+              const cleaned = limpiarEtiquetaRevision(nextComentario);
+              if (cleaned !== row.comentario || touchComment) {
+                nextComentario = cleaned;
+                payload.colL = nextComentario;
+              }
+              appliedCerrado = true;
+              hasUpdatePayload = true;
+            } else {
+              skippedCerradoCount++;
+            }
+          }
+
+          let rowSucceeded = false;
+
+          if (hasUpdatePayload) {
             const res = await postSheetRowGAS('UPDATE_ITEM', payload);
             if (res && res.success) {
               if (res.version) {
                 serverVersionRef.current = res.version;
                 cachedDesgloseVersion = res.version;
               }
-              updatedMap.set(row.rowNumber, patched);
-              if (row.codigo) {
-                overridesMap.set(row.codigo.trim().toUpperCase(), {
-                  item: patched,
-                  expiresAt: overrideExpires,
-                });
+              currentRow = {
+                ...currentRow,
+                validado: wantsValidado || appliedCerrado ? true : currentRow.validado,
+                candado: appliedCerrado ? true : currentRow.candado,
+                digitado: wantsDigitado || appliedCerrado ? true : currentRow.digitado,
+                comentario: nextComentario,
+                soloEnNetSuite: esSoloEnNetSuite(nextComentario),
+                enRevision:
+                  appliedCerrado || wantsClearCom || wantsClearRev
+                    ? false
+                    : (wantsValidado || currentRow.validado) &&
+                      !currentRow.candado &&
+                      tieneMarcaRevision(nextComentario),
+                cantidadActualizada: esCantidadActualizada(nextComentario),
+              };
+              if (wantsDigitado || appliedCerrado) {
+                nextMetaMap[`${row.rowNumber}_${row.codigo}`] = {
+                  usuario: activeUserLabel,
+                  fechaHora,
+                  timestamp: Date.now(),
+                };
+                metaChanged = true;
               }
-              recordOperatorActivity(activityType, patched);
-              updatedCount++;
+              rowSucceeded = true;
             } else {
               failedCodes.push(row.codigo || `Fila ${row.rowNumber}`);
+              continue;
             }
+          }
+
+          if (wantsSlack) {
+            const slackRes = await postSheetRowGAS('SEND_SLACK_ALERT', {
+              rowNumber: currentRow.rowNumber,
+              codigo: currentRow.codigo,
+              item: currentRow.item,
+              ubicacion: currentRow.ubicacion,
+              ns: currentRow.ns,
+              almacen: currentRow.almacen,
+              salida: currentRow.salida,
+              nave7: currentRow.nave7,
+              newsoft: currentRow.newsoft,
+              dif: currentRow.dif,
+              comentario: currentRow.comentario,
+            });
+            if (slackRes && slackRes.success) {
+              if (slackRes.version) {
+                serverVersionRef.current = slackRes.version;
+                cachedDesgloseVersion = slackRes.version;
+              }
+              const slackComment =
+                slackRes.nuevoComentario ||
+                (tieneMarcaRevision(currentRow.comentario)
+                  ? currentRow.comentario
+                  : `[REVISIÓN SLACK] ${currentRow.comentario}`.trim());
+              currentRow = {
+                ...currentRow,
+                validado: true,
+                candado: false,
+                enRevision: true,
+                soloEnNetSuite: esSoloEnNetSuite(slackComment),
+                comentario: slackComment,
+              };
+              recordOperatorActivity('SLACK', currentRow);
+              rowSucceeded = true;
+            } else if (!rowSucceeded) {
+              failedCodes.push(row.codigo || `Fila ${row.rowNumber}`);
+              continue;
+            }
+          }
+
+          if (rowSucceeded) {
+            updatedMap.set(row.rowNumber, currentRow);
+            if (row.codigo) {
+              overridesMap.set(row.codigo.trim().toUpperCase(), {
+                item: currentRow,
+                expiresAt: overrideExpires,
+              });
+            }
+            if (appliedCerrado) recordOperatorActivity('CERRADO', currentRow);
+            else if (wantsDigitado) recordOperatorActivity('DIGITADO', currentRow);
+            else if (wantsValidado) recordOperatorActivity('VALIDADO', currentRow);
+            else if (wantsClearRev) recordOperatorActivity('REVISADO', currentRow);
+            else if (wantsClearAct) recordOperatorActivity('ACTUALIZADO', currentRow);
+            else if (wantsClearCom) recordOperatorActivity('EDICION', currentRow);
+            updatedCount++;
           }
         } catch {
           failedCodes.push(row.codigo || `Fila ${row.rowNumber}`);
@@ -2177,11 +2170,19 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
       if (updatedMap.size > 0) {
         setAndCacheItems((prev) => prev.map((it) => updatedMap.get(it.rowNumber) || it));
-        setSelectedRows((prev) => prev.filter((rn) => !updatedMap.has(rn)));
+        if (!wantsDelete) {
+          setSelectedRows((prev) => prev.filter((rn) => !updatedMap.has(rn)));
+        }
+      }
+
+      if (!wantsDelete) {
+        setSelectedBulkActions([]);
       }
 
       const skipNote =
-        skippedCount > 0 ? ` (${skippedCount} omitida(s) porque su DIF ≠ 0)` : '';
+        skippedCerradoCount > 0
+          ? ` (${skippedCerradoCount} omitida(s) para Cerrado porque DIF ≠ 0)`
+          : '';
 
       if (failedCodes.length === 0 && updatedCount > 0) {
         setNotification({
@@ -2193,7 +2194,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           type: 'error',
           text: `Se actualizó ${updatedCount} artículo(s)${skipNote}, pero falló: ${failedCodes.join(', ')}. Siguen seleccionados.`,
         });
-      } else {
+      } else if (!wantsDelete) {
         setNotification({
           type: 'error',
           text: `No se pudo completar la acción${skipNote}${failedCodes.length ? ` (${failedCodes.join(', ')})` : ''}.`,
@@ -2202,6 +2203,11 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     } finally {
       setClearingActualizado(false);
       setBulkActionLabel('');
+    }
+
+    if (wantsDelete) {
+      setSelectedBulkActions([]);
+      handlePromptArchiveZero(targets);
     }
   };
 
@@ -2633,6 +2639,30 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     const start = (currentPage - 1) * pageSize;
     return filteredItems.slice(start, start + pageSize);
   }, [filteredItems, currentPage, pageSize]);
+
+  // Mover con Enter/Shift+Enter hacia la siguiente/anterior fila editable en la misma columna
+  const moveEditableRow = useCallback(
+    (row: SheetRowItem, col: EditableColKey, direction: 1 | -1) => {
+      const idx = paginatedItems.findIndex((r) => r.rowNumber === row.rowNumber);
+      if (idx === -1) {
+        flushRowDraft(row.rowNumber);
+        return;
+      }
+      for (let i = idx + direction; i >= 0 && i < paginatedItems.length; i += direction) {
+        const candidate = paginatedItems[i];
+        if (col === 'comentario' || !candidate.candado) {
+          openColForEdit(candidate, col);
+          rowRefs.current[candidate.rowNumber]?.scrollIntoView({
+            block: 'nearest',
+            behavior: 'smooth',
+          });
+          return;
+        }
+      }
+      flushRowDraft(row.rowNumber);
+    },
+    [paginatedItems, openColForEdit, flushRowDraft]
+  );
 
   const copyTextToClipboard = useCallback(async (text: string, cellKey: string) => {
     try {
@@ -3144,6 +3174,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       setRevisionUbiDropdownOpen(false);
     }
     setSelectedRows([]);
+    setSelectedBulkActions([]);
     setCurrentPage(1);
     setSelectedCell(null);
     setShowTabPrintPrompt(true);
@@ -3822,14 +3853,16 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           </div>
         </div>
 
-        {/* BARRA DE ACCIONES MASIVAS GLOBAL */}
+        {/* BARRA DE ACCIONES MASIVAS MÚLTIPLES */}
         {selectedRows.length > 0 && (
           <div className="mb-2.5 p-2.5 rounded-xl bg-[#0d1017] border border-[#00f2fe]/40 flex flex-wrap items-center justify-between gap-2 shadow-lg">
             <div className="flex items-center gap-2 text-xs">
               <span className="px-2.5 py-1 rounded-lg bg-[#00f2fe]/20 text-[#00f2fe] font-mono font-black">
                 {selectedRows.length} seleccionada{selectedRows.length > 1 ? 's' : ''}
               </span>
-              <span className="text-gray-400 hidden sm:inline">Elige qué acción aplicar:</span>
+              <span className="text-gray-400 hidden sm:inline">
+                Marca una o varias acciones:
+              </span>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
@@ -3837,10 +3870,20 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 <button
                   type="button"
                   disabled={clearingActualizado}
-                  onClick={() => executeBulkAction('CLEAR_REVISION')}
+                  onClick={() => toggleBulkAction('CLEAR_REVISION')}
                   title="Borra únicamente la etiqueta de Revisión y deja el resto del comentario"
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-orange-500/20 hover:bg-orange-500 text-orange-200 hover:text-black border border-orange-400/50 text-[11px] font-black transition-all cursor-pointer disabled:opacity-50"
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer disabled:opacity-50 ${
+                    selectedBulkActions.includes('CLEAR_REVISION')
+                      ? 'bg-orange-500 text-black border-orange-300 shadow-[0_0_10px_rgba(249,115,22,0.4)]'
+                      : 'bg-orange-500/15 hover:bg-orange-500/30 text-orange-200 border-orange-400/50'
+                  }`}
                 >
+                  <input
+                    type="checkbox"
+                    checked={selectedBulkActions.includes('CLEAR_REVISION')}
+                    readOnly
+                    className="w-3 h-3 accent-black pointer-events-none"
+                  />
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>Revisado</span>
                 </button>
@@ -3850,9 +3893,19 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 <button
                   type="button"
                   disabled={clearingActualizado}
-                  onClick={() => executeBulkAction('CLEAR_ACTUALIZADO')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500 text-cyan-200 hover:text-black border border-cyan-400/50 text-[11px] font-black transition-all cursor-pointer disabled:opacity-50"
+                  onClick={() => toggleBulkAction('CLEAR_ACTUALIZADO')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer disabled:opacity-50 ${
+                    selectedBulkActions.includes('CLEAR_ACTUALIZADO')
+                      ? 'bg-cyan-500 text-black border-cyan-300 shadow-[0_0_10px_rgba(6,182,212,0.4)]'
+                      : 'bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-200 border-cyan-400/50'
+                  }`}
                 >
+                  <input
+                    type="checkbox"
+                    checked={selectedBulkActions.includes('CLEAR_ACTUALIZADO')}
+                    readOnly
+                    className="w-3 h-3 accent-black pointer-events-none"
+                  />
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Quitar "Actualizado"</span>
                 </button>
@@ -3861,9 +3914,19 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               <button
                 type="button"
                 disabled={clearingActualizado}
-                onClick={() => executeBulkAction('CLEAR_COMMENT')}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500 text-amber-200 hover:text-black border border-amber-400/50 text-[11px] font-black transition-all cursor-pointer disabled:opacity-50"
+                onClick={() => toggleBulkAction('CLEAR_COMMENT')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer disabled:opacity-50 ${
+                  selectedBulkActions.includes('CLEAR_COMMENT')
+                    ? 'bg-amber-500 text-black border-amber-300 shadow-[0_0_10px_rgba(245,158,11,0.4)]'
+                    : 'bg-amber-500/15 hover:bg-amber-500/30 text-amber-200 border-amber-400/50'
+                }`}
               >
+                <input
+                  type="checkbox"
+                  checked={selectedBulkActions.includes('CLEAR_COMMENT')}
+                  readOnly
+                  className="w-3 h-3 accent-black pointer-events-none"
+                />
                 <Eraser className="w-3.5 h-3.5" />
                 <span>Borrar comentario</span>
               </button>
@@ -3871,9 +3934,19 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               <button
                 type="button"
                 disabled={clearingActualizado}
-                onClick={() => executeBulkAction('SEND_SLACK')}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#4A154B]/70 hover:bg-[#611f69] text-purple-100 hover:text-white border border-purple-400/40 text-[11px] font-black transition-all cursor-pointer disabled:opacity-50"
+                onClick={() => toggleBulkAction('SEND_SLACK')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer disabled:opacity-50 ${
+                  selectedBulkActions.includes('SEND_SLACK')
+                    ? 'bg-[#611f69] text-white border-purple-300 shadow-[0_0_10px_rgba(168,85,247,0.4)]'
+                    : 'bg-[#4A154B]/60 hover:bg-[#611f69]/80 text-purple-100 border-purple-400/40'
+                }`}
               >
+                <input
+                  type="checkbox"
+                  checked={selectedBulkActions.includes('SEND_SLACK')}
+                  readOnly
+                  className="w-3 h-3 accent-purple-300 pointer-events-none"
+                />
                 <Send className="w-3.5 h-3.5" />
                 <span>Enviar a Slack</span>
               </button>
@@ -3881,9 +3954,19 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               <button
                 type="button"
                 disabled={clearingActualizado}
-                onClick={() => executeBulkAction('MARK_VALIDADO')}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500 text-emerald-300 hover:text-black border border-emerald-400/45 text-[11px] font-black transition-all cursor-pointer disabled:opacity-50"
+                onClick={() => toggleBulkAction('MARK_VALIDADO')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer disabled:opacity-50 ${
+                  selectedBulkActions.includes('MARK_VALIDADO')
+                    ? 'bg-emerald-500 text-black border-emerald-300 shadow-[0_0_10px_rgba(16,185,129,0.4)]'
+                    : 'bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-300 border-emerald-400/45'
+                }`}
               >
+                <input
+                  type="checkbox"
+                  checked={selectedBulkActions.includes('MARK_VALIDADO')}
+                  readOnly
+                  className="w-3 h-3 accent-black pointer-events-none"
+                />
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>Validado</span>
               </button>
@@ -3891,10 +3974,20 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               <button
                 type="button"
                 disabled={clearingActualizado}
-                onClick={() => executeBulkAction('MARK_CERRADO')}
+                onClick={() => toggleBulkAction('MARK_CERRADO')}
                 title="Cierra con candado (solo en las filas cuya DIF sea 0)"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500 text-rose-300 hover:text-white border border-rose-400/45 text-[11px] font-black transition-all cursor-pointer disabled:opacity-50"
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer disabled:opacity-50 ${
+                  selectedBulkActions.includes('MARK_CERRADO')
+                    ? 'bg-rose-500 text-white border-rose-300 shadow-[0_0_10px_rgba(244,63,94,0.4)]'
+                    : 'bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border-rose-400/45'
+                }`}
               >
+                <input
+                  type="checkbox"
+                  checked={selectedBulkActions.includes('MARK_CERRADO')}
+                  readOnly
+                  className="w-3 h-3 accent-white pointer-events-none"
+                />
                 <Lock className="w-3.5 h-3.5" />
                 <span>Cerrado</span>
               </button>
@@ -3902,9 +3995,19 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               <button
                 type="button"
                 disabled={clearingActualizado}
-                onClick={() => executeBulkAction('MARK_DIGITADO')}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500 text-sky-200 hover:text-black border border-sky-400/45 text-[11px] font-black transition-all cursor-pointer disabled:opacity-50"
+                onClick={() => toggleBulkAction('MARK_DIGITADO')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer disabled:opacity-50 ${
+                  selectedBulkActions.includes('MARK_DIGITADO')
+                    ? 'bg-sky-500 text-black border-sky-300 shadow-[0_0_10px_rgba(14,165,233,0.4)]'
+                    : 'bg-sky-500/15 hover:bg-sky-500/30 text-sky-200 border-sky-400/45'
+                }`}
               >
+                <input
+                  type="checkbox"
+                  checked={selectedBulkActions.includes('MARK_DIGITADO')}
+                  readOnly
+                  className="w-3 h-3 accent-black pointer-events-none"
+                />
                 <MonitorCheck className="w-3.5 h-3.5" />
                 <span>Digitado</span>
               </button>
@@ -3912,20 +4015,44 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               <button
                 type="button"
                 disabled={clearingActualizado || archivingZeroRows}
-                onClick={() => {
-                  const rowSet = new Set(selectedRows);
-                  const targets = items.filter((it) => rowSet.has(it.rowNumber));
-                  handlePromptArchiveZero(targets);
-                }}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-500/20 hover:bg-red-600 text-red-300 hover:text-white border border-red-400/45 text-[11px] font-black transition-all cursor-pointer disabled:opacity-50"
+                onClick={() => toggleBulkAction('DELETE')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer disabled:opacity-50 ${
+                  selectedBulkActions.includes('DELETE')
+                    ? 'bg-red-600 text-white border-red-300 shadow-[0_0_10px_rgba(239,68,68,0.4)]'
+                    : 'bg-red-500/15 hover:bg-red-600/40 text-red-300 border-red-400/45'
+                }`}
               >
+                <input
+                  type="checkbox"
+                  checked={selectedBulkActions.includes('DELETE')}
+                  readOnly
+                  className="w-3 h-3 accent-white pointer-events-none"
+                />
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Eliminar</span>
               </button>
 
+              {selectedBulkActions.length > 0 && (
+                <button
+                  type="button"
+                  disabled={clearingActualizado || archivingZeroRows}
+                  onClick={executeSelectedBulkActions}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-[11px] transition-all cursor-pointer shadow-[0_0_15px_rgba(0,242,254,0.35)] disabled:opacity-50"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>
+                    Aplicar ({selectedBulkActions.length}{' '}
+                    {selectedBulkActions.length === 1 ? 'acción' : 'acciones'})
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={() => setSelectedRows([])}
+                onClick={() => {
+                  setSelectedRows([]);
+                  setSelectedBulkActions([]);
+                }}
                 title="Quitar selección"
                 className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-gray-300 hover:text-white cursor-pointer"
               >
@@ -4025,6 +4152,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                     onCopyText={copyTextToClipboard}
                     onOpenColForEdit={openColForEdit}
                     onMoveEditableCol={moveEditableCol}
+                    onMoveEditableRow={moveEditableRow}
                     onEditingNsChange={setEditingNsValue}
                     onEditingAlmacenChange={setEditingAlmacenValue}
                     onEditingSalidaChange={setEditingSalidaValue}
@@ -4054,7 +4182,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             <strong>{filteredItems.length.toLocaleString()}</strong> artículos
             {selectedCell && (
               <span className="ml-2 text-[#00f2fe] font-mono text-[11px]">
-                • Flechas / Enter para navegar • Tab para editar • Ctrl+C para copiar
+                • Flechas / Enter para bajar • Tab para cambiar col • Ctrl+C para copiar
               </span>
             )}
           </span>
@@ -4082,7 +4210,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 onChange={(e) => setInputPage(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && handlePageJump()}
                 onBlur={handlePageJump}
-                className="w-16 px-2 py-1 text-center font-bold text-white bg-[#0d1017] border border-white/15 rounded-lg outline-none focus:border-[#00f2fe] [appearance:textfield]"
+                className="w-16 px-2 py-1 text-center font-bold text-white bg-[#0d1017] border border-white/15 rounded-lg outline-none focus:border-[#00f2fe] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
               />
               <span>
                 de <strong>{totalPages}</strong>
