@@ -5,7 +5,7 @@ import { printCuadreMSummaryTab } from './cuadreMPrintUtils';
 
 interface CuadreMSummaryTabViewProps {
   activeView: VistaCuadreM;
-  summaryRows: string[][] ;
+  summaryRows: string[][];
   summaryBg: string[][];
   loadingSummary: boolean;
   summarySearchTerm: string;
@@ -146,7 +146,7 @@ export const CuadreMSummaryTabView: React.FC<CuadreMSummaryTabViewProps> = ({
         </div>
       </div>
 
-      <div className="overflow-auto max-h-[68vh] custom-scrollbar border border-white/10 rounded-xl bg-[#0d1017]">
+      <div className="overflow-x-auto custom-scrollbar border border-white/10 rounded-xl bg-[#0d1017]">
         {loadingSummary ? (
           <div className="py-16 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
             <RefreshCw className="w-4 h-4 animate-spin text-amber-400" />
