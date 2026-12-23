@@ -324,6 +324,33 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     []
   );
 
+  // Seguro de reintento automático para peticiones GAS (evita fallos silenciosos o timeouts temporales)
+  const postGasWithRetry = useCallback(
+    async (
+      action: string,
+      payload: Record<string, any>,
+      labelForUser: string,
+      maxRetries = 4
+    ): Promise<any> => {
+      let lastError = 'Sin respuesta del servidor';
+      for (let attempt = 1; attempt <= maxRetries; attempt++) {
+        if (attempt > 1) {
+          setBulkActionLabel(`${labelForUser} (reintentando ${attempt}/${maxRetries})...`);
+          await new Promise((r) => setTimeout(r, attempt * 800));
+        }
+        try {
+          const res = await postSheetRowGAS(action, payload);
+          if (res && res.success) return res;
+          lastError = res?.error || 'Respuesta sin confirmación';
+        } catch (err: any) {
+          lastError = err?.message || 'Error de red o CORS';
+        }
+      }
+      return { success: false, error: lastError };
+    },
+    []
+  );
+
   useEffect(() => {
     if (selectedRows.length === 0 && selectedBulkActions.length > 0) {
       setSelectedBulkActions([]);
@@ -1696,15 +1723,22 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         cantidadActualizada: esCantidadActualizada(nextCom),
       };
 
+      const rowLabel = baseRow.codigo || `Fila ${baseRow.rowNumber}`;
       setAndCacheItems((prev) => prev.map((it) => (it.rowNumber === rn ? optimisticRow : it)));
       setSavingRowNums((prev) => (prev.includes(rn) ? prev : [...prev, rn]));
+      setBulkActionLabel(`Guardando ${rowLabel} en Google Sheets...`);
 
       try {
-        const res = await postSheetRowGAS('UPDATE_ITEM', {
-          rowNumber: baseRow.rowNumber,
-          codigo: baseRow.codigo,
-          ...payload,
-        });
+        const res = await postGasWithRetry(
+          'UPDATE_ITEM',
+          {
+            rowNumber: baseRow.rowNumber,
+            codigo: baseRow.codigo,
+            ...payload,
+          },
+          `Guardando ${rowLabel}`,
+          4
+        );
 
         if (res && res.success) {
           if (res.version) {
@@ -1714,7 +1748,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           if (baseRow.codigo) {
             getOverridesMap().set(baseRow.codigo.trim().toUpperCase(), {
               item: optimisticRow,
-              expiresAt: Date.now() + 12000,
+              expiresAt: Date.now() + 20000,
             });
           }
           recordOperatorActivity('EDICION', optimisticRow, nextAlm);
@@ -1722,20 +1756,23 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           setAndCacheItems((prev) => prev.map((it) => (it.rowNumber === rn ? baseRow : it)));
           setNotification({
             type: 'error',
-            text: res?.error || `No se pudieron guardar los cambios en ${baseRow.codigo}.`,
+            text:
+              res?.error ||
+              `No se pudieron guardar los cambios en ${rowLabel} tras varios intentos.`,
           });
         }
       } catch (err: any) {
         setAndCacheItems((prev) => prev.map((it) => (it.rowNumber === rn ? baseRow : it)));
         setNotification({
           type: 'error',
-          text: `Error de conexión al guardar ${baseRow.codigo}: ${err.message}`,
+          text: `Error de conexión al guardar ${rowLabel}: ${err.message}`,
         });
       } finally {
         setSavingRowNums((prev) => prev.filter((id) => id !== rn));
+        setBulkActionLabel('');
       }
     },
-    [recordOperatorActivity, setAndCacheItems]
+    [postGasWithRetry, recordOperatorActivity, setAndCacheItems]
   );
 
   const activateRowForEdit = useCallback(
@@ -1924,7 +1961,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     let skippedCerradoCount = 0;
     const failedCodes: string[] = [];
     const overridesMap = getOverridesMap();
-    const overrideExpires = Date.now() + 15000;
+    const overrideExpires = Date.now() + 20000;
     const updatedMap = new Map<number, SheetRowItem>();
     const nextMetaMap = { ...digitadoMetaMap };
     let metaChanged = false;
@@ -1936,7 +1973,11 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     });
 
     try {
-      for (const row of targets) {
+      for (let i = 0; i < targets.length; i++) {
+        const row = targets[i];
+        const rowLabel = row.codigo || `Fila ${row.rowNumber}`;
+        setBulkActionLabel(`Procesando ${i + 1}/${targets.length}: ${rowLabel}...`);
+
         try {
           let currentRow: SheetRowItem = { ...row };
           let nextComentario = currentRow.comentario;
@@ -2000,7 +2041,12 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           let rowSucceeded = false;
 
           if (hasUpdatePayload) {
-            const res = await postSheetRowGAS('UPDATE_ITEM', payload);
+            const res = await postGasWithRetry(
+              'UPDATE_ITEM',
+              payload,
+              `Guardando ${rowLabel}`,
+              4
+            );
             if (res && res.success) {
               if (res.version) {
                 serverVersionRef.current = res.version;
@@ -2031,25 +2077,30 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               }
               rowSucceeded = true;
             } else {
-              failedCodes.push(row.codigo || `Fila ${row.rowNumber}`);
+              failedCodes.push(rowLabel);
               continue;
             }
           }
 
           if (wantsSlack) {
-            const slackRes = await postSheetRowGAS('SEND_SLACK_ALERT', {
-              rowNumber: currentRow.rowNumber,
-              codigo: currentRow.codigo,
-              item: currentRow.item,
-              ubicacion: currentRow.ubicacion,
-              ns: currentRow.ns,
-              almacen: currentRow.almacen,
-              salida: currentRow.salida,
-              nave7: currentRow.nave7,
-              newsoft: currentRow.newsoft,
-              dif: currentRow.dif,
-              comentario: currentRow.comentario,
-            });
+            const slackRes = await postGasWithRetry(
+              'SEND_SLACK_ALERT',
+              {
+                rowNumber: currentRow.rowNumber,
+                codigo: currentRow.codigo,
+                item: currentRow.item,
+                ubicacion: currentRow.ubicacion,
+                ns: currentRow.ns,
+                almacen: currentRow.almacen,
+                salida: currentRow.salida,
+                nave7: currentRow.nave7,
+                newsoft: currentRow.newsoft,
+                dif: currentRow.dif,
+                comentario: currentRow.comentario,
+              },
+              `Enviando Slack ${rowLabel}`,
+              3
+            );
             if (slackRes && slackRes.success) {
               if (slackRes.version) {
                 serverVersionRef.current = slackRes.version;
@@ -2071,7 +2122,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               recordOperatorActivity('SLACK', currentRow);
               rowSucceeded = true;
             } else if (!rowSucceeded) {
-              failedCodes.push(row.codigo || `Fila ${row.rowNumber}`);
+              failedCodes.push(rowLabel);
               continue;
             }
           }
@@ -2093,7 +2144,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             updatedCount++;
           }
         } catch {
-          failedCodes.push(row.codigo || `Fila ${row.rowNumber}`);
+          failedCodes.push(rowLabel);
         }
       }
 
@@ -2104,7 +2155,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         if (!wantsDelete) setSelectedRows((prev) => prev.filter((rn) => !updatedMap.has(rn)));
       }
 
-      if (!wantsDelete) setSelectedBulkActions([]);
+      if (!wantsDelete && failedCodes.length === 0) setSelectedBulkActions([]);
 
       const skipNote =
         skippedCerradoCount > 0
@@ -2119,12 +2170,12 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       } else if (updatedCount > 0 && failedCodes.length > 0) {
         setNotification({
           type: 'error',
-          text: `Se actualizó ${updatedCount} artículo(s)${skipNote}, pero falló: ${failedCodes.join(', ')}. Siguen seleccionados.`,
+          text: `Se actualizó ${updatedCount} artículo(s)${skipNote}, pero tras 4 intentos falló: ${failedCodes.join(', ')}. Siguen seleccionados.`,
         });
       } else if (!wantsDelete) {
         setNotification({
           type: 'error',
-          text: `No se pudo completar la acción${skipNote}${failedCodes.length ? ` (${failedCodes.join(', ')})` : ''}.`,
+          text: `No se pudo completar la acción tras 4 intentos${skipNote}${failedCodes.length ? ` (${failedCodes.join(', ')})` : ''}.`,
         });
       }
     } finally {
@@ -3215,6 +3266,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     ? 'Moviendo artículo(s) a Papelera...'
     : clearingActualizado
     ? bulkActionLabel || 'Procesando acción masiva en Google Sheets...'
+    : savingRowNums.length > 0
+    ? bulkActionLabel || 'Guardando cambios en Google Sheets...'
     : restoringInProgress
     ? 'Restaurando artículo desde Papelera...'
     : savingNewItem
