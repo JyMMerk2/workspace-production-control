@@ -9,10 +9,13 @@ import {
   ChevronRight,
   Megaphone,
 } from 'lucide-react';
+import { supabase } from '../data/supabaseClient';
 import { wipEngineService } from '../services/wipEngineService';
 import { useUrgentAnnouncement, AnnouncementPriority } from '../hooks/useUrgentAnnouncement';
 
 const DISMISSED_TOOLBAR_ANNOUNCEMENT_KEY = 'boombah_dismissed_toolbar_announcement_v3';
+const UI_VISIBILITY_DOC_ID = 'global_boombah_ui_visibility';
+const UI_VISIBILITY_CACHE_KEY = 'boombah_ui_visibility_v1';
 
 const PRIORITY_BADGE_CONFIG: Record<
   AnnouncementPriority,
@@ -61,6 +64,18 @@ export const ProductionControlToolbar: React.FC = () => {
   const [isBannerVisible, setIsBannerVisible] = useState<boolean>(true);
   const [currentIndex, setCurrentIndex] = useState<number>(0);
 
+  // Interruptor global de Comunicados / Avisos desde ConfigView
+  const [globalAnnouncementsEnabled, setGlobalAnnouncementsEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(UI_VISIBILITY_CACHE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (typeof parsed.showAnnouncements === 'boolean') return parsed.showAnnouncements;
+      }
+    } catch {}
+    return true;
+  });
+
   const isMarqueePausedRef = useRef<boolean>(false);
   const offsetPxRef = useRef<number>(0);
   const halfWidthRef = useRef<number>(0);
@@ -68,8 +83,69 @@ export const ProductionControlToolbar: React.FC = () => {
 
   const items = announcement?.items || [];
   const displayMode = announcement?.displayMode || 'rotativo';
-  const hasActiveAnnouncement = items.length > 0;
+  const hasActiveAnnouncement = items.length > 0 && globalAnnouncementsEnabled;
   const listSignature = items.map((it) => `${it.id}:${it.message}`).join('|');
+
+  // Escuchar interruptor global de Comunicados desde ConfigView (en vivo por Supabase + evento local)
+  useEffect(() => {
+    const loadGlobalVisibility = async () => {
+      try {
+        const { data } = await supabase
+          .from('boombah_announcements')
+          .select('message')
+          .eq('id', UI_VISIBILITY_DOC_ID)
+          .maybeSingle();
+
+        if (data?.message) {
+          const parsed = JSON.parse(data.message);
+          if (typeof parsed.showAnnouncements === 'boolean') {
+            setGlobalAnnouncementsEnabled(parsed.showAnnouncements);
+          }
+          localStorage.setItem(UI_VISIBILITY_CACHE_KEY, JSON.stringify(parsed));
+        }
+      } catch {}
+    };
+
+    loadGlobalVisibility();
+
+    const onLocalVisibilityEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail && typeof detail.showAnnouncements === 'boolean') {
+        setGlobalAnnouncementsEnabled(detail.showAnnouncements);
+      }
+    };
+    window.addEventListener('boombah_ui_visibility_updated', onLocalVisibilityEvent);
+
+    const channel = supabase
+      .channel('boombah-announcements-visibility-channel')
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'boombah_announcements',
+          filter: `id=eq.${UI_VISIBILITY_DOC_ID}`,
+        },
+        (payload) => {
+          const row = payload.new as any;
+          if (row?.message) {
+            try {
+              const parsed = JSON.parse(row.message);
+              if (typeof parsed.showAnnouncements === 'boolean') {
+                setGlobalAnnouncementsEnabled(parsed.showAnnouncements);
+              }
+              localStorage.setItem(UI_VISIBILITY_CACHE_KEY, JSON.stringify(parsed));
+            } catch {}
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      window.removeEventListener('boombah_ui_visibility_updated', onLocalVisibilityEvent);
+      supabase.removeChannel(channel);
+    };
+  }, []);
 
   const measureMarqueeHalfWidth = useCallback(() => {
     if (marqueeTrackRef.current) {
@@ -99,7 +175,7 @@ export const ProductionControlToolbar: React.FC = () => {
       window.addEventListener('resize', measureMarqueeHalfWidth);
       return () => window.removeEventListener('resize', measureMarqueeHalfWidth);
     }
-  }, [displayMode, items, isBannerVisible, measureMarqueeHalfWidth]);
+  }, [displayMode, items, isBannerVisible, globalAnnouncementsEnabled, measureMarqueeHalfWidth]);
 
   // Rotar automáticamente cada 5 segundos cuando hay más de 1 aviso activo en modo 'rotativo'
   useEffect(() => {
