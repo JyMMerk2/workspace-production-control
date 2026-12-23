@@ -19,6 +19,9 @@ import { getInitials, tieneDiferenciaCero } from './desgloseHelpers';
 import { ParsedLoteActivo } from './DesgloseLotesBar';
 import { EditableColKey } from './desgloseCommentHelpers';
 
+const NUMERIC_INPUT_BASE =
+  'w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] rounded-lg outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none';
+
 interface DesgloseTableRowProps {
   row: SheetRowItem;
   rowRef: (el: HTMLTableRowElement | null) => void;
@@ -54,6 +57,7 @@ interface DesgloseTableRowProps {
   onCopyText: (text: string, cellKey: string) => void;
   onOpenColForEdit: (row: SheetRowItem, col: EditableColKey) => void;
   onMoveEditableCol: (row: SheetRowItem, col: EditableColKey, direction: 1 | -1) => void;
+  onMoveEditableRow: (row: SheetRowItem, col: EditableColKey, direction: 1 | -1) => void;
   onEditingNsChange: (v: string) => void;
   onEditingAlmacenChange: (v: string) => void;
   onEditingSalidaChange: (v: string) => void;
@@ -107,6 +111,7 @@ export const DesgloseTableRow: React.FC<DesgloseTableRowProps> = React.memo(
     onCopyText,
     onOpenColForEdit,
     onMoveEditableCol,
+    onMoveEditableRow,
     onEditingNsChange,
     onEditingAlmacenChange,
     onEditingSalidaChange,
@@ -336,6 +341,7 @@ export const DesgloseTableRow: React.FC<DesgloseTableRowProps> = React.memo(
               type="number"
               autoFocus
               value={editingNsValue}
+              onFocus={(e) => e.target.select()}
               onChange={(e) => onEditingNsChange(e.target.value)}
               onBlur={() => onStageNs(row)}
               onKeyDown={(e) => {
@@ -346,12 +352,12 @@ export const DesgloseTableRow: React.FC<DesgloseTableRowProps> = React.memo(
                 } else if (e.key === 'Enter') {
                   e.preventDefault();
                   onStageNs(row);
-                  onMoveEditableCol(row, 'ns', 1);
+                  onMoveEditableRow(row, 'ns', e.shiftKey ? -1 : 1);
                 } else if (e.key === 'Escape') {
                   onCancelEditCol('ns');
                 }
               }}
-              className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-indigo-400 rounded-lg outline-none [appearance:textfield]"
+              className={`${NUMERIC_INPUT_BASE} border border-indigo-400`}
             />
           ) : (
             <div
@@ -376,6 +382,7 @@ export const DesgloseTableRow: React.FC<DesgloseTableRowProps> = React.memo(
               type="number"
               autoFocus
               value={editingAlmacenValue}
+              onFocus={(e) => e.target.select()}
               onChange={(e) => onEditingAlmacenChange(e.target.value)}
               onBlur={() => onStageAlmacen(row)}
               onKeyDown={(e) => {
@@ -386,12 +393,12 @@ export const DesgloseTableRow: React.FC<DesgloseTableRowProps> = React.memo(
                 } else if (e.key === 'Enter') {
                   e.preventDefault();
                   onStageAlmacen(row);
-                  onMoveEditableCol(row, 'almacen', 1);
+                  onMoveEditableRow(row, 'almacen', e.shiftKey ? -1 : 1);
                 } else if (e.key === 'Escape') {
                   onCancelEditCol('almacen');
                 }
               }}
-              className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-emerald-400 rounded-lg outline-none [appearance:textfield]"
+              className={`${NUMERIC_INPUT_BASE} border border-emerald-400`}
             />
           ) : (
             <div
@@ -416,6 +423,7 @@ export const DesgloseTableRow: React.FC<DesgloseTableRowProps> = React.memo(
               type="number"
               autoFocus
               value={editingSalidaValue}
+              onFocus={(e) => e.target.select()}
               onChange={(e) => onEditingSalidaChange(e.target.value)}
               onBlur={() => onStageSalida(row)}
               onKeyDown={(e) => {
@@ -426,12 +434,12 @@ export const DesgloseTableRow: React.FC<DesgloseTableRowProps> = React.memo(
                 } else if (e.key === 'Enter') {
                   e.preventDefault();
                   onStageSalida(row);
-                  onMoveEditableCol(row, 'salida', 1);
+                  onMoveEditableRow(row, 'salida', e.shiftKey ? -1 : 1);
                 } else if (e.key === 'Escape') {
                   onCancelEditCol('salida');
                 }
               }}
-              className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-rose-400 rounded-lg outline-none [appearance:textfield]"
+              className={`${NUMERIC_INPUT_BASE} border border-rose-400`}
             />
           ) : (
             <div
@@ -458,6 +466,7 @@ export const DesgloseTableRow: React.FC<DesgloseTableRowProps> = React.memo(
               type="number"
               autoFocus
               value={editingNave7Value}
+              onFocus={(e) => e.target.select()}
               onChange={(e) => onEditingNave7Change(e.target.value)}
               onBlur={() => onStageNave7(row)}
               onKeyDown={(e) => {
@@ -468,12 +477,12 @@ export const DesgloseTableRow: React.FC<DesgloseTableRowProps> = React.memo(
                 } else if (e.key === 'Enter') {
                   e.preventDefault();
                   onStageNave7(row);
-                  onMoveEditableCol(row, 'nave7', 1);
+                  onMoveEditableRow(row, 'nave7', e.shiftKey ? -1 : 1);
                 } else if (e.key === 'Escape') {
                   onCancelEditCol('nave7');
                 }
               }}
-              className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-purple-400 rounded-lg outline-none [appearance:textfield]"
+              className={`${NUMERIC_INPUT_BASE} border border-purple-400`}
             />
           ) : (
             <div
@@ -530,6 +539,7 @@ export const DesgloseTableRow: React.FC<DesgloseTableRowProps> = React.memo(
               type="text"
               autoFocus
               value={editingUbicacionValue}
+              onFocus={(e) => e.target.select()}
               onChange={(e) => onEditingUbicacionChange(e.target.value.toUpperCase())}
               onBlur={() => onStageUbicacion(row)}
               onKeyDown={(e) => {
@@ -540,7 +550,7 @@ export const DesgloseTableRow: React.FC<DesgloseTableRowProps> = React.memo(
                 } else if (e.key === 'Enter') {
                   e.preventDefault();
                   onStageUbicacion(row);
-                  onMoveEditableCol(row, 'ubicacion', 1);
+                  onMoveEditableRow(row, 'ubicacion', e.shiftKey ? -1 : 1);
                 } else if (e.key === 'Escape') {
                   onCancelEditCol('ubicacion');
                 }
@@ -570,6 +580,7 @@ export const DesgloseTableRow: React.FC<DesgloseTableRowProps> = React.memo(
               type="text"
               autoFocus
               value={editingCommentValue}
+              onFocus={(e) => e.target.select()}
               onChange={(e) => onEditingCommentChange(e.target.value)}
               onBlur={() => onStageComment(row, false)}
               onKeyDown={(e) => {
@@ -580,6 +591,7 @@ export const DesgloseTableRow: React.FC<DesgloseTableRowProps> = React.memo(
                 } else if (e.key === 'Enter') {
                   e.preventDefault();
                   onStageComment(row, true);
+                  onMoveEditableRow(row, 'comentario', e.shiftKey ? -1 : 1);
                 } else if (e.key === 'Escape') {
                   onCancelEditCol('comentario');
                 }
@@ -589,7 +601,7 @@ export const DesgloseTableRow: React.FC<DesgloseTableRowProps> = React.memo(
           ) : (
             <div
               onClick={() => !isRowUpdating && onOpenColForEdit(row, 'comentario')}
-              title="Clic para editar comentario (Enter o Tab guarda toda la fila)"
+              title="Clic para editar comentario (Tab cambia columna, Enter baja de fila)"
               className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg cursor-pointer group ${
                 row.enRevision
                   ? 'text-orange-300 hover:bg-orange-500/15 font-semibold'
