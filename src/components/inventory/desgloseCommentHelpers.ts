@@ -36,6 +36,15 @@ export const tieneMarcaRevision = (comentario: string): boolean => {
   return /\[?revisi[óo]n/i.test(String(comentario || ''));
 };
 
+export const limpiarEtiquetaRevision = (comentario: string): string => {
+  return String(comentario || '')
+    .replace(/\[REVISI[ÓO]N[^\]]*\]/gi, '')
+    .replace(/\bREVISI[ÓO]N(?:\s+SLACK)?\b/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s\-•,|/]+|[\s\-•,|/]+$/g, '')
+    .trim();
+};
+
 export const esSoloEnNetSuite = (comentario: string): boolean => {
   return /\[?solo\s+en\s+netsuite\]?/i.test(String(comentario || ''));
 };
