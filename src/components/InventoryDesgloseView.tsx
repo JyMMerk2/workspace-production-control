@@ -62,6 +62,7 @@ import {
   LOTES_CACHE_KEY,
   LOTES_BAR_POS_KEY,
   BROADCAST_CHANNEL_NAME,
+  NETSUITE_SYNC_LOCK_ID,
 } from './inventory/desgloseTypes';
 import {
   broadcastSyncMessage,
@@ -95,6 +96,7 @@ const esCantidadActualizada = (comentario: string): boolean => {
   const c = String(comentario || '');
   return (
     /\[CANTIDAD\s+(ACTUALIZAD|SUMAD)/i.test(c) ||
+    /\[NETSUITE\s+ACTUALIZAD/i.test(c) ||
     /(?:cantid[a-z]{1,4}|qty)\s*(?:actualizad[oa]s?|sumad[oa]s?)/i.test(c) ||
     /\bactualizad[oa]s?\b/i.test(c)
   );
@@ -103,6 +105,7 @@ const esCantidadActualizada = (comentario: string): boolean => {
 const limpiarEtiquetaActualizado = (comentario: string): string => {
   return String(comentario || '')
     .replace(/\[CANTIDAD\s+(ACTUALIZAD|SUMAD)[^\]]*\]/gi, '')
+    .replace(/\[NETSUITE\s+ACTUALIZAD[^\]]*\]/gi, '')
     .replace(/(?:cantid[a-z]{1,4}|qty)\s*(?:actualizad[oa]s?|sumad[oa]s?)/gi, '')
     .replace(/\bactualizad[oa]s?\b/gi, '')
     .replace(/\s{2,}/g, ' ')
@@ -113,6 +116,12 @@ const limpiarEtiquetaActualizado = (comentario: string): string => {
 const tieneMarcaRevision = (comentario: string): boolean => {
   return /\[?revisi[óo]n/i.test(String(comentario || ''));
 };
+
+const esSoloEnNetSuite = (comentario: string): boolean => {
+  return /\[?solo\s+en\s+netsuite\]?/i.test(String(comentario || ''));
+};
+
+const SYNC_LOCK_MAX_AGE_MS = 5 * 60 * 1000;
 
 let cachedDesgloseItems: SheetRowItem[] = [];
 let cachedDesgloseVersion = '';
@@ -162,6 +171,17 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  // === Bloqueo global en vivo solo para Inventario durante actualización NetSuite ===
+  const [syncLockState, setSyncLockState] = useState<{
+    active: boolean;
+    message: string;
+    updatedBy: string;
+  }>({ active: false, message: '', updatedBy: '' });
+  const [showUnlockSyncPin, setShowUnlockSyncPin] = useState(false);
+  const [unlockSyncPinInput, setUnlockSyncPinInput] = useState('');
+  const [unlockSyncPinError, setUnlockSyncPinError] = useState(false);
+  const prevSyncLockActiveRef = useRef(false);
 
   // === Navegación con teclado y copia rápida (Ctrl+C) en Código / Item ===
   const [selectedCell, setSelectedCell] = useState<{
@@ -378,7 +398,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         isNewsoftCsvModalOpen ||
         isNewsoftHistoryModalOpen ||
         claimingLote ||
-        releasingLoteId !== null
+        releasingLoteId !== null ||
+        syncLockState.active
     );
   }, [
     editingNsRow,
@@ -403,6 +424,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     isNewsoftHistoryModalOpen,
     claimingLote,
     releasingLoteId,
+    syncLockState.active,
   ]);
 
   const recordOperatorActivity = useCallback(
@@ -438,7 +460,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         }
         return Array.from(map.values())
           .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
-          .slice(0, 300);
+          .slice(0, 5000);
       };
 
       let listaLocal: Nave6ActivityEvent[] = [];
@@ -592,6 +614,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               const difVal = cols[5] !== undefined && cols[5] !== '' ? cols[5] : finalNewsoftVal - nsVal;
               const ubicacion = cols[7] || cols[6] || '-';
               const comentario = cols[11] || '';
+              const soloEnNetSuite = esSoloEnNetSuite(comentario);
               const enRevision = isValid && !isLocked && tieneMarcaRevision(comentario);
               const cantidadActualizada = esCantidadActualizada(comentario);
 
@@ -602,6 +625,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 digitado: isDigitado,
                 enRevision,
                 cantidadActualizada,
+                soloEnNetSuite,
                 codigo,
                 item: itemName,
                 ns: nsVal,
@@ -662,6 +686,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 const isLocked = toBoolFlag(r[8]);
                 const isDigitado = toBoolFlag(isFull ? r[14] : r[11]);
                 const comentario = String(isFull ? r[11] ?? '' : r[9] ?? '');
+                const soloEnNetSuite = esSoloEnNetSuite(comentario);
                 const enRevision = isValid && !isLocked && tieneMarcaRevision(comentario);
                 const cantidadActualizada = esCantidadActualizada(comentario);
                 const nsVal = toCleanNumber(r[3]);
@@ -679,6 +704,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                   digitado: isDigitado,
                   enRevision,
                   cantidadActualizada,
+                  soloEnNetSuite,
                   codigo,
                   item: itemName,
                   ns: nsVal,
@@ -703,6 +729,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 const isLocked = toBoolFlag(entry.candado ?? entry.colI_Candado);
                 const isDigitado = toBoolFlag(entry.digitado ?? entry.colO_Digitado);
                 const comentario = String(entry.comentario ?? entry.colL_Comentario ?? '');
+                const soloEnNetSuite = esSoloEnNetSuite(comentario);
                 const enRevision = isValid && !isLocked && tieneMarcaRevision(comentario);
                 const cantidadActualizada = esCantidadActualizada(comentario);
                 const nsVal = toCleanNumber(entry.ns ?? entry.colD_NetSuite);
@@ -722,6 +749,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                   digitado: isDigitado,
                   enRevision,
                   cantidadActualizada,
+                  soloEnNetSuite,
                   codigo,
                   item: itemName,
                   ns: nsVal,
@@ -779,6 +807,97 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     }
   }, []);
 
+  // Escuchar el bloqueo global en vivo solo para Inventario (global_nave6_netsuite_sync_lock)
+  useEffect(() => {
+    const applyLockRow = (row: any) => {
+      if (!row || !row.active) {
+        if (prevSyncLockActiveRef.current) {
+          prevSyncLockActiveRef.current = false;
+          setSyncLockState({ active: false, message: '', updatedBy: '' });
+          fetchSheetData(true, true);
+        } else {
+          setSyncLockState({ active: false, message: '', updatedBy: '' });
+        }
+        return;
+      }
+      const updatedMs = row.updated_at ? new Date(row.updated_at).getTime() : 0;
+      if (updatedMs > 0 && Date.now() - updatedMs > SYNC_LOCK_MAX_AGE_MS) {
+        prevSyncLockActiveRef.current = false;
+        setSyncLockState({ active: false, message: '', updatedBy: '' });
+        return;
+      }
+      prevSyncLockActiveRef.current = true;
+      setSyncLockState({
+        active: true,
+        message:
+          row.message ||
+          'Actualización de cantidades de NetSuite en proceso. Edición pausada temporalmente...',
+        updatedBy: row.updated_by || 'ADMIN',
+      });
+    };
+
+    const loadLockStatus = async () => {
+      try {
+        if (!supabase) return;
+        const { data } = await supabase
+          .from('boombah_announcements')
+          .select('active, message, updated_by, updated_at')
+          .eq('id', NETSUITE_SYNC_LOCK_ID)
+          .maybeSingle();
+        applyLockRow(data);
+      } catch {}
+    };
+
+    loadLockStatus();
+    let lockChannel: any = null;
+    try {
+      if (supabase) {
+        lockChannel = supabase
+          .channel('nave6-netsuite-sync-lock-channel')
+          .on(
+            'postgres_changes',
+            {
+              event: '*',
+              schema: 'public',
+              table: 'boombah_announcements',
+              filter: `id=eq.${NETSUITE_SYNC_LOCK_ID}`,
+            },
+            (payload) => applyLockRow(payload.new)
+          )
+          .subscribe();
+      }
+    } catch {}
+
+    return () => {
+      if (lockChannel && supabase) supabase.removeChannel(lockChannel);
+    };
+  }, [fetchSheetData]);
+
+  const handleForceUnlockSyncLock = async () => {
+    if (unlockSyncPinInput.trim() !== MASTER_PIN) {
+      setUnlockSyncPinError(true);
+      return;
+    }
+    try {
+      if (supabase) {
+        await supabase.from('boombah_announcements').upsert({
+          id: NETSUITE_SYNC_LOCK_ID,
+          message: 'Desbloqueado manualmente',
+          active: false,
+          priority: 'AVISO',
+          updated_by: activeUserLabel,
+          updated_at: new Date().toISOString(),
+        });
+      }
+    } catch {}
+    prevSyncLockActiveRef.current = false;
+    setSyncLockState({ active: false, message: '', updatedBy: '' });
+    setShowUnlockSyncPin(false);
+    setUnlockSyncPinInput('');
+    setUnlockSyncPinError(false);
+    fetchSheetData(true, true);
+  };
+
   const handleCreateNewItem = async () => {
     const codigoClean = newCodigo.trim();
     const descClean = newItemDesc.trim();
@@ -831,6 +950,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           digitado: false,
           enRevision: false,
           cantidadActualizada: false,
+          soloEnNetSuite: esSoloEnNetSuite(comClean),
           codigo: codigoClean,
           item: descClean,
           ns: nsNum,
@@ -1055,6 +1175,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       const matchedRows: SheetRowItem[] = [];
       if (qty !== null) {
         for (const row of items) {
+          if (row.soloEnNetSuite) continue;
           if (!row.validado || row.candado || row.enRevision) continue;
           if (Number(row.newsoft) !== qty) continue;
           if (locationFilter) {
@@ -1092,6 +1213,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
   const getMatchLoteForRow = useCallback(
     (row: SheetRowItem) => {
+      if (row.soloEnNetSuite) return null;
       if (row.validado && row.candado) return null;
       const sesionActiva = operadorNombre.trim().toLowerCase();
       if (!sesionActiva) return null;
@@ -1310,6 +1432,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         const bal = alm - sal + nav7;
         const difNum = bal - ns;
         const com = m.colL_Comentario !== undefined ? String(m.colL_Comentario) : row.comentario;
+        const soloEnNetSuite = esSoloEnNetSuite(com);
         const enRev = isColA && !isColI && tieneMarcaRevision(com);
         const cantidadActualizada = esCantidadActualizada(com);
 
@@ -1320,6 +1443,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           digitado: isColO,
           enRevision: enRev,
           cantidadActualizada,
+          soloEnNetSuite,
           codigo: String(m.colB_Codigo || row.codigo),
           item: String(m.colC_Item || row.item),
           ns,
@@ -1457,6 +1581,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           validado: true,
           candado: false,
           enRevision: true,
+          soloEnNetSuite: esSoloEnNetSuite(comentarioActualizado),
           comentario: comentarioActualizado,
         };
         if (row.codigo) {
@@ -1482,7 +1607,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   };
 
   const handleDownloadCerradosExcel = () => {
-    const cerradosList = items.filter((it) => it.validado && it.candado);
+    const cerradosList = items.filter((it) => !it.soloEnNetSuite && it.validado && it.candado);
     if (cerradosList.length === 0) {
       setNotification({
         type: 'error',
@@ -1498,7 +1623,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   };
 
   const handleDownloadNave7Excel = () => {
-    const nave7List = items.filter((it) => (Number(it.nave7) || 0) > 0);
+    const nave7List = items.filter((it) => !it.soloEnNetSuite && (Number(it.nave7) || 0) > 0);
     if (nave7List.length === 0) {
       setNotification({
         type: 'error',
@@ -1631,6 +1756,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     setEditingCommentRow(null);
     const val = editingCommentValue.trim();
     if (val === row.comentario.trim()) return;
+    const sigueSoloNs = esSoloEnNetSuite(val);
+    const salioDeSoloNs = Boolean(row.soloEnNetSuite) && !sigueSoloNs;
     const sigueEnRevision = row.validado && !row.candado && tieneMarcaRevision(val);
     const salioDeRevision = row.enRevision && !sigueEnRevision;
     await updateRowField(
@@ -1639,11 +1766,14 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       (r) => ({
         ...r,
         comentario: val,
+        soloEnNetSuite: sigueSoloNs,
         enRevision: sigueEnRevision,
         cantidadActualizada: esCantidadActualizada(val),
       }),
       undefined,
-      salioDeRevision
+      salioDeSoloNs
+        ? `Etiqueta eliminada: el ítem ${row.codigo || row.item} pasó al filtro correspondiente.`
+        : salioDeRevision
         ? `Comentario del ítem ${row.codigo} actualizado y cerrado de Revisión.`
         : `Comentario del ítem ${row.codigo} actualizado en Google Sheets.`
     );
@@ -1731,6 +1861,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 validado: true,
                 candado: false,
                 enRevision: true,
+                soloEnNetSuite: esSoloEnNetSuite(comentarioActualizado),
                 comentario: comentarioActualizado,
               };
               updatedMap.set(row.rowNumber, patched);
@@ -1795,6 +1926,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 ...row,
                 comentario: nuevoComentario,
                 enRevision: false,
+                soloEnNetSuite: esSoloEnNetSuite(nuevoComentario),
                 cantidadActualizada: esCantidadActualizada(nuevoComentario),
               };
               activityType = 'REVISADO';
@@ -1808,6 +1940,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               patched = {
                 ...row,
                 comentario: nuevoComentario,
+                soloEnNetSuite: esSoloEnNetSuite(nuevoComentario),
                 cantidadActualizada: esCantidadActualizada(nuevoComentario),
               };
               activityType = 'ACTUALIZADO';
@@ -1820,6 +1953,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               patched = {
                 ...row,
                 comentario: '',
+                soloEnNetSuite: false,
                 enRevision: false,
                 cantidadActualizada: false,
               };
@@ -1848,6 +1982,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 candado: true,
                 digitado: true,
                 enRevision: false,
+                soloEnNetSuite: esSoloEnNetSuite(comentarioFinal),
                 comentario: comentarioFinal,
               };
               nextMetaMap[`${row.rowNumber}_${row.codigo}`] = {
@@ -2029,6 +2164,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             digitado: false,
             enRevision: false,
             cantidadActualizada: false,
+            soloEnNetSuite: esSoloEnNetSuite(target.comentario),
             codigo: target.codigo,
             item: target.item,
             ns: target.ns,
@@ -2117,6 +2253,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           candado: nuevoEstadoCandado,
           digitado: nuevoEstadoCandado ? true : row.digitado,
           comentario: comentarioFinal,
+          soloEnNetSuite: esSoloEnNetSuite(comentarioFinal),
           enRevision: nuevoEstadoCandado ? false : row.enRevision,
         };
         if (row.codigo) {
@@ -2172,6 +2309,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   };
 
   const counts = useMemo(() => {
+    let totalSinSoloNs = 0;
     let pendientes = 0;
     let validadosOk = 0;
     let revision = 0;
@@ -2179,8 +2317,14 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     let cerrados = 0;
     let nave7 = 0;
     let enCero = 0;
+    let soloNetSuite = 0;
 
     for (const it of items) {
+      if (it.soloEnNetSuite) {
+        soloNetSuite++;
+        continue;
+      }
+      totalSinSoloNs++;
       if ((Number(it.nave7) || 0) > 0) nave7++;
       if ((Number(it.ns) || 0) === 0 && (Number(it.newsoft) || 0) === 0) enCero++;
       // Prioridad: Revisión siempre por encima de Cantidades Actualizadas
@@ -2192,13 +2336,23 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       } else if (it.validado && !it.candado) validadosOk++;
       else pendientes++;
     }
-    return { pendientes, validadosOk, revision, actualizadas, cerrados, nave7, enCero };
+    return {
+      totalSinSoloNs,
+      pendientes,
+      validadosOk,
+      revision,
+      actualizadas,
+      cerrados,
+      nave7,
+      enCero,
+      soloNetSuite,
+    };
   }, [items]);
 
   const revisionUbicaciones = useMemo(() => {
     const map = new Map<string, number>();
     for (const it of items) {
-      if (!it.enRevision) continue;
+      if (it.soloEnNetSuite || !it.enRevision) continue;
       const ubi = (it.ubicacion || '-').trim().toUpperCase() || '-';
       map.set(ubi, (map.get(ubi) || 0) + 1);
     }
@@ -2236,6 +2390,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         it.ubicacion.toLowerCase().includes(q) ||
         it.comentario.toLowerCase().includes(q);
       if (!matchSearch) return false;
+      if (filterStatus === 'SOLO_NETSUITE') return Boolean(it.soloEnNetSuite);
+      if (it.soloEnNetSuite) return false;
       if (filterStatus === 'PENDIENTE') return !it.validado && !it.candado;
       if (filterStatus === 'OK')
         return it.validado && !it.candado && !it.enRevision && !it.cantidadActualizada;
@@ -2289,6 +2445,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
       const q = searchTerm.toLowerCase();
       const targetList = items.filter((it) => {
+        if (it.soloEnNetSuite) return false;
         const matchSearch =
           it.item.toLowerCase().includes(q) ||
           it.codigo.toLowerCase().includes(q) ||
@@ -2370,7 +2527,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         isNewsoftCsvModalOpen ||
         isNewsoftHistoryModalOpen ||
         Boolean(unlockTargetRow) ||
-        Boolean(archiveZeroTargets)
+        Boolean(archiveZeroTargets) ||
+        syncLockState.active
       ) {
         return;
       }
@@ -2456,6 +2614,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     isNewsoftHistoryModalOpen,
     unlockTargetRow,
     archiveZeroTargets,
+    syncLockState.active,
   ]);
 
   const allPageRowsSelected = useMemo(() => {
@@ -2544,6 +2703,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const availableLocationsForCsv = useMemo(() => {
     const map = new Map<string, number>();
     for (const r of items) {
+      if (r.soloEnNetSuite) continue;
       if (!r.validado || r.candado || r.enRevision) continue;
       if (!tieneDiferenciaCero(r) || !r.codigo.trim()) continue;
       const ubi = (r.ubicacion || '-').trim().toUpperCase() || '-';
@@ -2677,6 +2837,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             candado: true,
             digitado: true,
             enRevision: false,
+            soloEnNetSuite: esSoloEnNetSuite(limpiarEtiquetaRevision(row.comentario)),
             comentario: limpiarEtiquetaRevision(row.comentario),
           };
           closedMap.set(row.rowNumber, closedRow);
@@ -2767,6 +2928,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       candidates = items
         .filter(
           (r) =>
+            !r.soloEnNetSuite &&
             r.validado &&
             !r.candado &&
             !r.enRevision &&
@@ -2855,6 +3017,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         return 'Nave 7';
       case 'ENCERO':
         return 'En Cero';
+      case 'SOLO_NETSUITE':
+        return 'Solo en NetSuite';
       default:
         return 'Todos';
     }
@@ -2954,6 +3118,74 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         lotesBarPosition === 'bottom' && parsedLotesActivos.length > 0 ? 'pb-24' : 'pb-4'
       }`}
     >
+      {/* Overlay bloqueante global SOLO en Inventario durante actualización de NetSuite */}
+      {syncLockState.active && (
+        <div className="fixed inset-0 z-[130] bg-[#0b0e14]/85 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="p-6 rounded-2xl bg-[#12161f] border border-amber-400/50 shadow-[0_0_40px_rgba(245,158,11,0.3)] flex flex-col items-center gap-4 max-w-md w-full text-center">
+            <div className="p-3 rounded-full bg-amber-500/15 border border-amber-400/40">
+              <Loader2 className="w-9 h-9 text-amber-400 animate-spin" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-sm font-black uppercase text-amber-300 tracking-wide">
+                Actualización de NetSuite en Curso
+              </h3>
+              <p className="text-xs text-gray-200 leading-relaxed">{syncLockState.message}</p>
+              <p className="text-[11px] text-gray-400">
+                Iniciado por: <strong className="text-white">{syncLockState.updatedBy}</strong>. La edición se reactivará automáticamente al finalizar.
+              </p>
+            </div>
+
+            {!showUnlockSyncPin ? (
+              <button
+                type="button"
+                onClick={() => setShowUnlockSyncPin(true)}
+                className="text-[10px] font-bold text-gray-500 hover:text-amber-300 underline cursor-pointer"
+              >
+                Desbloqueo manual de emergencia (PIN)
+              </button>
+            ) : (
+              <div className="w-full space-y-2 pt-2 border-t border-white/10">
+                <input
+                  type="password"
+                  maxLength={6}
+                  value={unlockSyncPinInput}
+                  onChange={(e) => {
+                    setUnlockSyncPinInput(e.target.value);
+                    setUnlockSyncPinError(false);
+                  }}
+                  placeholder="PIN Maestro"
+                  className="w-full text-center tracking-[0.35em] py-1.5 rounded-xl bg-[#0d1017] border border-amber-400/40 text-white text-xs font-mono outline-none"
+                  onKeyDown={(e) => e.key === 'Enter' && handleForceUnlockSyncLock()}
+                />
+                {unlockSyncPinError && (
+                  <p className="text-[10px] text-rose-400 font-bold">PIN incorrecto.</p>
+                )}
+                <div className="flex justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowUnlockSyncPin(false);
+                      setUnlockSyncPinInput('');
+                      setUnlockSyncPinError(false);
+                    }}
+                    className="px-3 py-1 rounded-lg border border-white/10 text-[10px] text-gray-300 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleForceUnlockSyncLock}
+                    className="px-3 py-1 rounded-lg bg-amber-500 text-black text-[10px] font-black cursor-pointer"
+                  >
+                    Desbloquear
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Overlay bloqueante de carga mientras se guarda en Google Sheets */}
       {isSavingOverlayActive && (
         <div className="fixed inset-0 z-[120] bg-[#0b0e14]/75 backdrop-blur-sm flex items-center justify-center p-4">
@@ -2985,7 +3217,10 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 </span>
               </h2>
               <span className="text-xs text-gray-400">
-                Registros Totales: {items.length.toLocaleString()} artículos
+                Registros Totales: {counts.totalSinSoloNs.toLocaleString()} artículos
+                {counts.soloNetSuite > 0
+                  ? ` (+${counts.soloNetSuite.toLocaleString()} Solo en NetSuite)`
+                  : ''}
                 {lastSync ? ` • Sincronizado: ${lastSync}` : ''}
               </span>
             </div>
@@ -3094,7 +3329,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                     filterStatus === 'ALL' ? 'bg-white/15 text-white' : 'text-gray-400 hover:text-white'
                   }`}
                 >
-                  Todos ({items.length.toLocaleString()})
+                  Todos ({counts.totalSinSoloNs.toLocaleString()})
                 </button>
                 <button
                   onClick={() => handleSelectFilterTab('PENDIENTE')}
@@ -3177,6 +3412,19 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 >
                   <Archive className="w-3.5 h-3.5 text-slate-300" />
                   <span>En Cero ({counts.enCero.toLocaleString()})</span>
+                </button>
+                <button
+                  onClick={() => handleSelectFilterTab('SOLO_NETSUITE')}
+                  className={`px-3 py-1.5 rounded-lg font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+                    filterStatus === 'SOLO_NETSUITE'
+                      ? 'bg-indigo-500/25 text-indigo-200 border border-indigo-400/50'
+                      : counts.soloNetSuite > 0
+                      ? 'text-indigo-300 hover:bg-indigo-500/10'
+                      : 'text-gray-400 hover:text-white'
+                  }`}
+                >
+                  <PackagePlus className="w-3.5 h-3.5" />
+                  <span>Solo en NetSuite ({counts.soloNetSuite.toLocaleString()})</span>
                 </button>
               </div>
 
@@ -3614,12 +3862,18 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                           ? `${matchedLote.theme.badgeBg} border-l-4 ${matchedLote.theme.badgeBorder} hover:brightness-110`
                           : row.enRevision
                           ? 'bg-orange-500/5 hover:bg-orange-500/10'
+                          : row.soloEnNetSuite
+                          ? 'bg-indigo-500/5 hover:bg-indigo-500/10'
                           : 'hover:bg-white/5'
                       }`}
                     >
                       <td className="py-2.5 px-3">
                         <div className="flex flex-col items-start gap-1">
-                          {row.validado && row.candado ? (
+                          {row.soloEnNetSuite ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-black text-indigo-300 bg-indigo-500/15 px-2 py-0.5 rounded border border-indigo-400/40">
+                              <PackagePlus className="w-3 h-3" /> Solo NetSuite
+                            </span>
+                          ) : row.validado && row.candado ? (
                             <span className="inline-flex items-center gap-1 text-[10px] font-black text-rose-400 bg-rose-500/10 px-2 py-0.5 rounded border border-rose-500/30">
                               <ShieldCheck className="w-3 h-3" /> Cerrado
                             </span>
@@ -3745,7 +3999,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                         }`}
                       >
                         <div className="inline-flex items-center gap-1.5">
-                          <span>{row.codigo}</span>
+                          <span>{row.codigo || '—'}</span>
                           {isCodigoCopied ? (
                             <span className="inline-flex items-center gap-0.5 text-[9px] font-sans font-black px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300">
                               <Check className="w-2.5 h-2.5" /> OK
@@ -4027,6 +4281,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                             className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg cursor-pointer group ${
                               row.enRevision
                                 ? 'text-orange-300 hover:bg-orange-500/15 font-semibold'
+                                : row.soloEnNetSuite
+                                ? 'text-indigo-200 hover:bg-indigo-500/15 font-semibold'
                                 : 'hover:bg-amber-500/15 hover:text-amber-200'
                             }`}
                           >
