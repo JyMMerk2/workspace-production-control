@@ -25,6 +25,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
+import { NAVE6_KPI_TABLE } from '../utils/productionActivityTracker';
 import { Nave6ActivityEvent } from './InventarioKpiUsuariosView';
 import {
   InventoryItem,
@@ -361,7 +362,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       datos: { codigo: string; item: string; ubicacion: string; cantidad: number }
     ) => {
       const nuevoEvento: Nave6ActivityEvent = {
-        id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        id: `${Date.now()}_${activeUserLabel}_${accion}_${Math.random().toString(36).slice(2, 7)}`,
         usuario: activeUserLabel,
         accion,
         codigo: datos.codigo,
@@ -393,6 +394,21 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
 
       try {
         if (supabase) {
+          await supabase.from(NAVE6_KPI_TABLE).upsert(
+            {
+              id: nuevoEvento.id,
+              usuario: nuevoEvento.usuario,
+              accion: nuevoEvento.accion,
+              codigo: nuevoEvento.codigo,
+              item: nuevoEvento.item,
+              ubicacion: nuevoEvento.ubicacion,
+              cantidad: nuevoEvento.cantidad,
+              fecha: nuevoEvento.fecha,
+              timestamp: nuevoEvento.timestamp,
+            },
+            { onConflict: 'id' }
+          );
+
           const { data } = await supabase
             .from('boombah_announcements')
             .select('message')
@@ -415,7 +431,9 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
             updated_at: new Date().toISOString(),
           });
         }
-      } catch {}
+      } catch (err) {
+        console.warn('[KPI] Excepción guardando actividad de operador (Pase):', err);
+      }
     },
     [activeUserLabel]
   );
