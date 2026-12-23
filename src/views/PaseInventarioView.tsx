@@ -2624,9 +2624,9 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       </div>
 
       {/* Grid: Lista Izquierda | Formulario Derecho */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-        {/* LADO IZQUIERDO */}
-        <div className="xl:col-span-4 bg-[#12161f] border border-white/10 rounded-2xl p-4 flex flex-col max-h-[750px]">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        {/* LADO IZQUIERDO — sin altura fija ni scroll interno para mostrar todas las tarjetas */}
+        <div className="xl:col-span-4 bg-[#12161f] border border-white/10 rounded-2xl p-4 flex flex-col">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/10 mb-2">
             <span className="text-xs font-black uppercase text-white tracking-wider">
               {sizeBreakdownRows.length > 0 && !isCreatingBreakdown
@@ -2654,7 +2654,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
             </div>
           </div>
 
-          <div className="overflow-y-auto space-y-2 flex-1 custom-scrollbar pr-1">
+          <div className="space-y-2">
             {itemsList.length > 0 ? (
               itemsList.map((it) => {
                 const draftMatch = sizeBreakdownRows.find(
