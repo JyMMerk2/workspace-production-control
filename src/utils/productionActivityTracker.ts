@@ -6,6 +6,8 @@ import {
 } from '../types';
 
 export const PROD_ACTIVITY_GLOBAL_ID = 'global_production_kpi_activity_v1';
+export const PROD_KPI_TABLE = 'produccion_kpi_activity';
+export const NAVE6_KPI_TABLE = 'nave6_kpi_activity';
 export const PROD_PRESENCE_PREFIX = 'prod_presence_';
 export const PROD_ACTIVITY_LOCAL_CACHE = 'boombah_prod_kpi_activity_cache_v1';
 export const PROD_PRESENCE_LOCAL_CACHE = 'boombah_prod_kpi_presence_cache_v1';
@@ -588,9 +590,9 @@ export async function logProductionActivity(params: {
   for (const item of [entry, ...currentList]) {
     if (item?.id) dedupMap.set(item.id, item);
   }
-  const nextList = Array.from(dedupMap.values())
-    .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
-    .slice(0, 3000);
+  const nextList = Array.from(dedupMap.values()).sort(
+    (a, b) => (b.timestamp || 0) - (a.timestamp || 0)
+  );
 
   try {
     localStorage.setItem(PROD_ACTIVITY_LOCAL_CACHE, JSON.stringify(nextList));
@@ -604,37 +606,21 @@ export async function logProductionActivity(params: {
 
   try {
     if (supabase) {
-      const { data } = await supabase
-        .from('boombah_announcements')
-        .select('message')
-        .eq('id', PROD_ACTIVITY_GLOBAL_ID)
-        .maybeSingle();
-
-      let remoteList: ProductionActivityLog[] = [];
-      if (data?.message) {
-        try {
-          const parsed = JSON.parse(data.message);
-          if (Array.isArray(parsed)) remoteList = parsed;
-        } catch {}
-      }
-
-      const mergedMap = new Map<string, ProductionActivityLog>();
-      for (const item of [entry, ...remoteList, ...nextList]) {
-        if (item?.id) mergedMap.set(item.id, item);
-      }
-
-      const finalSorted = Array.from(mergedMap.values())
-        .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
-        .slice(0, 3000);
-
-      await supabase.from('boombah_announcements').upsert({
-        id: PROD_ACTIVITY_GLOBAL_ID,
-        message: JSON.stringify(finalSorted),
-        active: true,
-        priority: 'AVISO',
-        updated_by: user,
-        updated_at: new Date().toISOString(),
-      });
+      // 1) Guardado permanente e ilimitado como fila independiente en produccion_kpi_activity
+      await supabase.from(PROD_KPI_TABLE).upsert(
+        {
+          id: entry.id,
+          usuario: entry.user,
+          accion: String(entry.action || ''),
+          modulo: String(entry.module || ''),
+          orden: entry.po || '',
+          detalle: entry.details || '',
+          cantidad: Number(entry.pieces) || 0,
+          fecha: entry.dateStr,
+          timestamp: entry.timestamp,
+        },
+        { onConflict: 'id' }
+      );
     }
   } catch {}
 }
@@ -708,46 +694,28 @@ export async function syncAppImprovementsForLead(force = false): Promise<number>
       if (item?.id) mergedMap.set(item.id, item);
     }
 
-    const sortedLocal = Array.from(mergedMap.values())
-      .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
-      .slice(0, 3000);
+    const sortedLocal = Array.from(mergedMap.values()).sort(
+      (a, b) => (b.timestamp || 0) - (a.timestamp || 0)
+    );
 
     try {
       localStorage.setItem(PROD_ACTIVITY_LOCAL_CACHE, JSON.stringify(sortedLocal));
     } catch {}
 
     if (supabase) {
-      const { data } = await supabase
-        .from('boombah_announcements')
-        .select('message')
-        .eq('id', PROD_ACTIVITY_GLOBAL_ID)
-        .maybeSingle();
-
-      let remoteList: ProductionActivityLog[] = [];
-      if (data?.message) {
-        try {
-          const parsed = JSON.parse(data.message);
-          if (Array.isArray(parsed)) remoteList = parsed;
-        } catch {}
-      }
-
-      const remoteMerged = new Map<string, ProductionActivityLog>();
-      for (const item of [...newEntries, ...remoteList, ...sortedLocal]) {
-        if (item?.id) remoteMerged.set(item.id, item);
-      }
-
-      const finalRemote = Array.from(remoteMerged.values())
-        .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
-        .slice(0, 3000);
-
-      await supabase.from('boombah_announcements').upsert({
-        id: PROD_ACTIVITY_GLOBAL_ID,
-        message: JSON.stringify(finalRemote),
-        active: true,
-        priority: 'AVISO',
-        updated_by: 'JMERCADO',
-        updated_at: new Date().toISOString(),
-      });
+      // Guardar cada mejora de la app en produccion_kpi_activity sin límite
+      const rowsToUpsert = newEntries.map((entry) => ({
+        id: entry.id,
+        usuario: entry.user,
+        accion: String(entry.action || 'MEJORA_APP'),
+        modulo: String(entry.module || 'APP_MEJORA'),
+        orden: entry.po || '',
+        detalle: entry.details || '',
+        cantidad: Number(entry.pieces) || 0,
+        fecha: entry.dateStr,
+        timestamp: entry.timestamp,
+      }));
+      await supabase.from(PROD_KPI_TABLE).upsert(rowsToUpsert, { onConflict: 'id' });
     }
 
     return newEntries.length;
@@ -796,7 +764,7 @@ export async function logInventoryBulkUploadActivity(params: {
       : '';
   const detailsText = `Carga CSV PROGRESO: +${params.addedCount} ítems nuevos (${statusLabel})${failText}${sampleText}`;
 
-  // 1) Registrar en KPIs de Producción
+  // 1) Registrar en KPIs de Producción (tabla ilimitada produccion_kpi_activity)
   await logProductionActivity({
     user,
     module: 'INVENTARIO',
@@ -830,7 +798,7 @@ export async function logInventoryBulkUploadActivity(params: {
       if (Array.isArray(parsed)) localList = parsed;
     }
 
-    const updatedLocal = [nave6Event, ...localList].slice(0, 300);
+    const updatedLocal = [nave6Event, ...localList];
     localStorage.setItem(cacheKey, JSON.stringify(updatedLocal));
 
     // Notificar en vivo a la vista de KPIs de Inventario
@@ -840,37 +808,22 @@ export async function logInventoryBulkUploadActivity(params: {
       bc.close();
     } catch {}
 
-    // Persistir en Supabase para que todos los usuarios lo vean
+    // Persistir en la tabla ilimitada nave6_kpi_activity en Supabase
     if (supabase) {
-      const { data } = await supabase
-        .from('boombah_announcements')
-        .select('message')
-        .eq('id', 'global_nave6_season_activity')
-        .maybeSingle();
-
-      let remoteList: any[] = [];
-      if (data?.message) {
-        const parsedRemote = JSON.parse(data.message);
-        if (Array.isArray(parsedRemote)) remoteList = parsedRemote;
-      }
-
-      const dedup = new Map<string, any>();
-      for (const ev of [nave6Event, ...remoteList, ...localList]) {
-        if (ev?.id) dedup.set(ev.id, ev);
-      }
-
-      const merged = Array.from(dedup.values())
-        .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
-        .slice(0, 300);
-
-      await supabase.from('boombah_announcements').upsert({
-        id: 'global_nave6_season_activity',
-        message: JSON.stringify(merged),
-        active: true,
-        priority: 'AVISO',
-        updated_by: user,
-        updated_at: new Date().toISOString(),
-      });
+      await supabase.from(NAVE6_KPI_TABLE).upsert(
+        {
+          id: nave6Event.id,
+          usuario: nave6Event.usuario,
+          accion: nave6Event.accion,
+          codigo: nave6Event.codigo,
+          item: nave6Event.item,
+          ubicacion: nave6Event.ubicacion,
+          cantidad: nave6Event.cantidad,
+          fecha: nave6Event.fecha,
+          timestamp: nave6Event.timestamp,
+        },
+        { onConflict: 'id' }
+      );
     }
   } catch {}
 }
