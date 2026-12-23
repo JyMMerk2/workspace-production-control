@@ -198,7 +198,7 @@ export const CuadreMAvisosInicioView: React.FC<CuadreMAvisosInicioViewProps> = (
                 </span>
               </div>
 
-              <div className="space-y-1.5 max-h-64 overflow-y-auto custom-scrollbar pr-1">
+              <div className="space-y-1.5">
                 {weeklyValidation.allWeekAlerts.map((alert) => {
                   const locationsText = alert.occurrences
                     .map((o) => `${o.day} [${o.line} #${o.rowNumber}: ${o.reportado} pcs]`)
@@ -266,7 +266,7 @@ export const CuadreMAvisosInicioView: React.FC<CuadreMAvisosInicioViewProps> = (
                 </span>
               </div>
 
-              <div className="space-y-1.5 max-h-64 overflow-y-auto custom-scrollbar pr-1">
+              <div className="space-y-1.5">
                 {weeklyValidation.allWeekModuleMismatches.map((m, idx) => {
                   const isEditingThis = parallelEditingPo === m.po;
                   return (
@@ -351,9 +351,9 @@ export const CuadreMAvisosInicioView: React.FC<CuadreMAvisosInicioViewProps> = (
                 ✓ Este PO ya fue corregido o no tiene filas pendientes.
               </div>
             ) : (
-              <div className="overflow-x-auto max-h-[340px] custom-scrollbar border border-white/10 rounded-xl bg-[#0d1017]">
+              <div className="overflow-x-auto custom-scrollbar border border-white/10 rounded-xl bg-[#0d1017]">
                 <table className="w-full text-left text-xs border-collapse">
-                  <thead className="sticky top-0 bg-[#161b26] text-[10px] font-black uppercase text-gray-400 border-b border-white/10">
+                  <thead className="bg-[#161b26] text-[10px] font-black uppercase text-gray-400 border-b border-white/10">
                     <tr>
                       <th className="py-2 px-2.5">Día / Mód</th>
                       <th className="py-2 px-2">Cap. PO_NS</th>
@@ -779,7 +779,7 @@ export const CuadreMAvisosInicioView: React.FC<CuadreMAvisosInicioViewProps> = (
         )}
 
         {isGlobalSearchActive && (
-          <div className="overflow-x-auto max-h-[52vh] custom-scrollbar border border-white/10 rounded-xl">
+          <div className="overflow-x-auto custom-scrollbar border border-white/10 rounded-xl">
             {loadingDay ? (
               <div className="py-16 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
                 <RefreshCw className="w-4 h-4 animate-spin text-[#00f2fe]" />
@@ -787,7 +787,7 @@ export const CuadreMAvisosInicioView: React.FC<CuadreMAvisosInicioViewProps> = (
               </div>
             ) : (
               <table className="w-full text-left text-xs border-collapse">
-                <thead className="sticky top-0 bg-[#0d1017] z-10">
+                <thead className="bg-[#0d1017]">
                   <tr className="border-b border-white/10 text-gray-400 font-bold uppercase text-[10px]">
                     <th className="py-3 px-2.5 text-center w-14">Fila</th>
                     <th className="py-3 px-3">Reportado En (Módulo)</th>
