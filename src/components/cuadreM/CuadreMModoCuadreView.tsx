@@ -595,7 +595,7 @@ export const CuadreMModoCuadreView: React.FC<CuadreMModoCuadreViewProps> = ({
   };
 
   return createPortal(
-    <div className="fixed inset-0 w-screen h-dvh z-[9999] overflow-y-auto bg-white text-slate-950 cuadre-led-frame p-4 md:p-6">
+    <div className="fixed inset-0 w-screen min-h-screen z-[9999] overflow-x-hidden overflow-y-auto bg-white text-slate-950 cuadre-led-frame p-4 md:p-6">
       <div className="max-w-[1750px] mx-auto space-y-4 pb-10">
         {/* Encabezado Modo Cuadre en Pantalla Completa */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-slate-300 pb-3.5">
