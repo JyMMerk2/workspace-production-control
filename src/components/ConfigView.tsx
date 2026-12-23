@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Settings,
   Lock,
@@ -14,6 +14,12 @@ import {
   Info,
   Layers,
   MoveHorizontal,
+  Edit2,
+  Check,
+  X,
+  Eye,
+  EyeOff,
+  Sparkles,
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
 import {
@@ -25,6 +31,9 @@ import {
 interface ConfigViewProps {
   authenticatedUser: string;
 }
+
+const UI_VISIBILITY_DOC_ID = 'global_boombah_ui_visibility';
+const UI_VISIBILITY_CACHE_KEY = 'boombah_ui_visibility_v1';
 
 const PRIORITY_STYLES: Record<
   AnnouncementPriority,
@@ -83,6 +92,84 @@ export const ConfigView: React.FC<ConfigViewProps> = ({ authenticatedUser }) => 
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  // Interruptores globales de visibilidad: Anuncios / Comunicados y Novedades
+  const [showAnnouncementsBar, setShowAnnouncementsBar] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(UI_VISIBILITY_CACHE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (typeof parsed.showAnnouncements === 'boolean') return parsed.showAnnouncements;
+      }
+    } catch {}
+    return true;
+  });
+
+  const [showNovedadesBar, setShowNovedadesBar] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(UI_VISIBILITY_CACHE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (typeof parsed.showNovedades === 'boolean') return parsed.showNovedades;
+      }
+    } catch {}
+    return true;
+  });
+
+  const [savingVisibility, setSavingVisibility] = useState(false);
+
+  useEffect(() => {
+    const loadVisibility = async () => {
+      try {
+        const { data } = await supabase
+          .from('boombah_announcements')
+          .select('message')
+          .eq('id', UI_VISIBILITY_DOC_ID)
+          .maybeSingle();
+
+        if (data?.message) {
+          const parsed = JSON.parse(data.message);
+          if (typeof parsed.showAnnouncements === 'boolean') {
+            setShowAnnouncementsBar(parsed.showAnnouncements);
+          }
+          if (typeof parsed.showNovedades === 'boolean') {
+            setShowNovedadesBar(parsed.showNovedades);
+          }
+          localStorage.setItem(UI_VISIBILITY_CACHE_KEY, JSON.stringify(parsed));
+        }
+      } catch {}
+    };
+    loadVisibility();
+  }, []);
+
+  const persistUiVisibility = async (nextAnnouncements: boolean, nextNovedades: boolean) => {
+    const payload = {
+      showAnnouncements: nextAnnouncements,
+      showNovedades: nextNovedades,
+      updatedBy: safeUser,
+      updatedAt: Date.now(),
+    };
+    setShowAnnouncementsBar(nextAnnouncements);
+    setShowNovedadesBar(nextNovedades);
+    try {
+      localStorage.setItem(UI_VISIBILITY_CACHE_KEY, JSON.stringify(payload));
+      window.dispatchEvent(new CustomEvent('boombah_ui_visibility_updated', { detail: payload }));
+    } catch {}
+
+    setSavingVisibility(true);
+    try {
+      await supabase.from('boombah_announcements').upsert({
+        id: UI_VISIBILITY_DOC_ID,
+        message: JSON.stringify(payload),
+        active: true,
+        priority: 'AVISO',
+        updated_by: safeUser,
+        updated_at: new Date().toISOString(),
+      });
+    } catch {} finally {
+      setSavingVisibility(false);
+    }
+  };
+
   // Gestión de múltiples avisos globales
   const {
     announcement,
@@ -96,6 +183,11 @@ export const ConfigView: React.FC<ConfigViewProps> = ({ authenticatedUser }) => 
   const [urgentText, setUrgentText] = useState<string>('');
   const [urgentPriority, setUrgentPriority] = useState<AnnouncementPriority>('URGENTE');
   const [urgentFeedback, setUrgentFeedback] = useState<string>('');
+
+  // Estados para editar un aviso existente en línea
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState<string>('');
+  const [editingPriority, setEditingPriority] = useState<AnnouncementPriority>('URGENTE');
 
   const activeItems = announcement?.items || [];
   const currentDisplayMode: AnnouncementDisplayMode = announcement?.displayMode || 'rotativo';
@@ -112,6 +204,30 @@ export const ConfigView: React.FC<ConfigViewProps> = ({ authenticatedUser }) => 
     setUrgentFeedback(
       `¡Aviso [${urgentPriority}] agregado! Ya está visible en vivo para todos los usuarios.`
     );
+  };
+
+  const handleStartEdit = (item: { id: string; message: string; priority: AnnouncementPriority }) => {
+    setEditingId(item.id);
+    setEditingText(item.message);
+    setEditingPriority(item.priority || 'URGENTE');
+    setUrgentFeedback('');
+  };
+
+  const handleCancelEdit = () => {
+    setEditingId(null);
+    setEditingText('');
+  };
+
+  const handleSaveEdit = async (id: string) => {
+    const clean = editingText.trim();
+    if (!clean) return;
+    setUrgentFeedback('');
+    // Elimina la versión anterior y agrega la versión editada con el texto y prioridad actualizados
+    await removeAnnouncement(id, safeUser);
+    await addAnnouncement(clean, safeUser, editingPriority, currentDisplayMode);
+    setEditingId(null);
+    setEditingText('');
+    setUrgentFeedback(`¡Aviso [${editingPriority}] editado y actualizado en vivo!`);
   };
 
   const handleChangeMode = async (mode: AnnouncementDisplayMode) => {
@@ -241,6 +357,85 @@ export const ConfigView: React.FC<ConfigViewProps> = ({ authenticatedUser }) => 
         <div className="flex items-center gap-2 text-sm md:text-base font-extrabold uppercase tracking-wider text-[#00f2fe]">
           <Settings className="w-5 h-5" />
           <span>CONFIGURACIÓN DE CUENTA Y SISTEMA</span>
+        </div>
+      </div>
+
+      {/* INTERRUPTORES GLOBALES: ACTIVAR / DESACTIVAR ANUNCIOS Y NOVEDADES */}
+      <div className="bg-[#12161f] border border-[#00f2fe]/35 rounded-xl p-5 shadow-lg space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-[#00f2fe]">
+            <Sparkles className="w-4 h-4" />
+            <span>Visibilidad Global de Barras (Aplica en vivo a todos)</span>
+          </div>
+          {savingVisibility && (
+            <span className="text-[10px] font-mono text-amber-300">Guardando...</span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <button
+            type="button"
+            disabled={savingVisibility}
+            onClick={() => persistUiVisibility(!showAnnouncementsBar, showNovedadesBar)}
+            className={`flex items-center justify-between gap-3 p-3.5 rounded-xl border transition-all cursor-pointer ${
+              showAnnouncementsBar
+                ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200'
+                : 'bg-[#0d1017] border-white/10 text-gray-400 hover:text-white'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 text-left">
+              {showAnnouncementsBar ? (
+                <Eye className="w-4 h-4 text-emerald-400 shrink-0" />
+              ) : (
+                <EyeOff className="w-4 h-4 text-gray-500 shrink-0" />
+              )}
+              <div>
+                <div className="text-xs font-black uppercase">Barra de Comunicados / Avisos</div>
+                <div className="text-[10px] opacity-80">
+                  {showAnnouncementsBar ? 'Activa y visible para todos' : 'Oculta para todos'}
+                </div>
+              </div>
+            </div>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                showAnnouncementsBar ? 'bg-emerald-400 text-[#0b0e14]' : 'bg-white/10 text-gray-300'
+              }`}
+            >
+              {showAnnouncementsBar ? 'ON' : 'OFF'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={savingVisibility}
+            onClick={() => persistUiVisibility(showAnnouncementsBar, !showNovedadesBar)}
+            className={`flex items-center justify-between gap-3 p-3.5 rounded-xl border transition-all cursor-pointer ${
+              showNovedadesBar
+                ? 'bg-cyan-500/15 border-[#00f2fe]/50 text-cyan-200'
+                : 'bg-[#0d1017] border-white/10 text-gray-400 hover:text-white'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 text-left">
+              {showNovedadesBar ? (
+                <Eye className="w-4 h-4 text-[#00f2fe] shrink-0" />
+              ) : (
+                <EyeOff className="w-4 h-4 text-gray-500 shrink-0" />
+              )}
+              <div>
+                <div className="text-xs font-black uppercase">Barra de Novedades (Ticker)</div>
+                <div className="text-[10px] opacity-80">
+                  {showNovedadesBar ? 'Activa y visible para todos' : 'Oculta para todos'}
+                </div>
+              </div>
+            </div>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                showNovedadesBar ? 'bg-[#00f2fe] text-[#0b0e14]' : 'bg-white/10 text-gray-300'
+              }`}
+            >
+              {showNovedadesBar ? 'ON' : 'OFF'}
+            </span>
+          </button>
         </div>
       </div>
 
@@ -408,7 +603,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({ authenticatedUser }) => 
           )}
         </form>
 
-        {/* Lista de Avisos Publicados Actualmente */}
+        {/* Lista de Avisos Publicados Actualmente (con Edición en línea) */}
         {activeItems.length > 0 && (
           <div className="pt-4 border-t border-white/10 space-y-2.5">
             <div className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
@@ -417,6 +612,62 @@ export const ConfigView: React.FC<ConfigViewProps> = ({ authenticatedUser }) => 
             <div className="space-y-2">
               {activeItems.map((item) => {
                 const style = PRIORITY_STYLES[item.priority] || PRIORITY_STYLES.URGENTE;
+                const isEditing = editingId === item.id;
+
+                if (isEditing) {
+                  return (
+                    <div
+                      key={item.id}
+                      className="p-3 rounded-lg bg-[#0d1017] border border-amber-400/60 space-y-2.5"
+                    >
+                      <div className="flex flex-wrap gap-1.5">
+                        {(['URGENTE', 'PRIORIDAD', 'NO OLVIDAR', 'AVISO'] as AnnouncementPriority[]).map(
+                          (lvl) => (
+                            <button
+                              key={lvl}
+                              type="button"
+                              onClick={() => setEditingPriority(lvl)}
+                              className={`px-2 py-0.5 rounded text-[10px] font-black uppercase border cursor-pointer ${
+                                editingPriority === lvl
+                                  ? PRIORITY_STYLES[lvl].btnActiveClass
+                                  : 'bg-[#12161f] text-gray-400 border-white/10'
+                              }`}
+                            >
+                              {lvl}
+                            </button>
+                          )
+                        )}
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={editingText}
+                        onChange={(e) => setEditingText(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-[#12161f] border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400"
+                        autoFocus
+                      />
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={handleCancelEdit}
+                          className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-gray-300 text-xs font-bold cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>Cancelar</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSaving || !editingText.trim()}
+                          onClick={() => handleSaveEdit(item.id)}
+                          className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-[#0b0e14] text-xs font-black cursor-pointer disabled:opacity-50"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Guardar Cambios</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+
                 return (
                   <div
                     key={item.id}
@@ -440,15 +691,26 @@ export const ConfigView: React.FC<ConfigViewProps> = ({ authenticatedUser }) => 
                       </span>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveOne(item.id)}
-                      disabled={isSaving}
-                      title="Eliminar este aviso"
-                      className="p-1 rounded bg-black/25 hover:bg-red-500/40 text-white/75 hover:text-white transition-colors cursor-pointer shrink-0"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleStartEdit(item)}
+                        disabled={isSaving}
+                        title="Editar este aviso"
+                        className="p-1 rounded bg-black/25 hover:bg-amber-500/40 text-white/75 hover:text-white transition-colors cursor-pointer"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveOne(item.id)}
+                        disabled={isSaving}
+                        title="Eliminar este aviso"
+                        className="p-1 rounded bg-black/25 hover:bg-red-500/40 text-white/75 hover:text-white transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 );
               })}
