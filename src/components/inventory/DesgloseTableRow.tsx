@@ -590,7 +590,7 @@ export const DesgloseTableRow: React.FC<DesgloseTableRowProps> = React.memo(
                   if (e.shiftKey) onMoveEditableCol(row, 'comentario', -1);
                 } else if (e.key === 'Enter') {
                   e.preventDefault();
-                  onStageComment(row, true);
+                  onStageComment(row, false);
                   onMoveEditableRow(row, 'comentario', e.shiftKey ? -1 : 1);
                 } else if (e.key === 'Escape') {
                   onCancelEditCol('comentario');
