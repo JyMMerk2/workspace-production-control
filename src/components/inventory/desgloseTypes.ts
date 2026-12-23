@@ -5,6 +5,7 @@ export interface SheetRowItem {
   digitado: boolean;
   enRevision: boolean;
   cantidadActualizada: boolean;
+  soloEnNetSuite?: boolean;
   codigo: string;
   item: string;
   ns: number;
@@ -39,7 +40,17 @@ export interface DigitadoMeta {
 export interface Nave6ActivityEvent {
   id: string;
   usuario: string;
-  accion: 'VALIDADO' | 'CERRADO' | 'DIGITADO' | 'EDICION' | 'SLACK';
+  accion:
+    | 'VALIDADO'
+    | 'CERRADO'
+    | 'DIGITADO'
+    | 'EDICION'
+    | 'ACTUALIZADO'
+    | 'REVISADO'
+    | 'CREACION'
+    | 'ELIMINADO'
+    | 'RESTAURADO'
+    | 'SLACK';
   codigo: string;
   item: string;
   ubicacion: string;
@@ -86,7 +97,8 @@ export type DesgloseFilterTab =
   | 'ACTUALIZADA'
   | 'CERRADO'
   | 'NAVE7'
-  | 'ENCERO';
+  | 'ENCERO'
+  | 'SOLO_NETSUITE';
 
 export const USER_COLOR_PALETTE: UserColorTheme[] = [
   {
@@ -198,3 +210,4 @@ export const ACTIVITY_LOG_CACHE_KEY = 'nave6_season_activity_v1';
 export const LOTES_CACHE_KEY = 'nave6_lotes_activos_cache_v1';
 export const LOTES_BAR_POS_KEY = 'nave6_lotes_bar_position_v1';
 export const BROADCAST_CHANNEL_NAME = 'nave6_realtime_sync_channel';
+export const NETSUITE_SYNC_LOCK_ID = 'global_nave6_netsuite_sync_lock';
