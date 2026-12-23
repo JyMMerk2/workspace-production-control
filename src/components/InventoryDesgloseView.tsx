@@ -433,7 +433,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       cantidadOverride?: number
     ) => {
       const nuevoEvento: Nave6ActivityEvent = {
-        id: `${Date.now()}_${activeUserLabel}_${Math.random().toString(36).slice(2, 7)}`,
+        id: `${Date.now()}_${activeUserLabel}_${accion}_${Math.random().toString(36).slice(2, 7)}`,
         usuario: activeUserLabel,
         accion,
         codigo: row.codigo,
@@ -982,7 +982,10 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         setFilterStatus('ALL');
         setRevisionUbicacionesSelected([]);
         setCurrentPage(1);
-        recordOperatorActivity(newValidado ? 'VALIDADO' : 'EDICION', createdItem, balNewsoft);
+        recordOperatorActivity('CREACION', createdItem, balNewsoft);
+        if (newValidado) {
+          recordOperatorActivity('VALIDADO', createdItem, balNewsoft);
+        }
         setNotification({
           type: 'success',
           text:
@@ -2126,11 +2129,11 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               });
             }
             if (appliedCerrado) recordOperatorActivity('CERRADO', currentRow);
-            else if (wantsDigitado) recordOperatorActivity('DIGITADO', currentRow);
-            else if (wantsValidado) recordOperatorActivity('VALIDADO', currentRow);
-            else if (wantsClearRev) recordOperatorActivity('REVISADO', currentRow);
-            else if (wantsClearAct) recordOperatorActivity('ACTUALIZADO', currentRow);
-            else if (wantsClearCom) recordOperatorActivity('EDICION', currentRow);
+            if (wantsDigitado) recordOperatorActivity('DIGITADO', currentRow);
+            if (wantsValidado) recordOperatorActivity('VALIDADO', currentRow);
+            if (wantsClearRev) recordOperatorActivity('REVISADO', currentRow);
+            if (wantsClearAct) recordOperatorActivity('ACTUALIZADO', currentRow);
+            if (wantsClearCom) recordOperatorActivity('EDICION', currentRow);
             updatedCount++;
           }
         } catch {
