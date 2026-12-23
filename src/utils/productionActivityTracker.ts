@@ -607,7 +607,7 @@ export async function logProductionActivity(params: {
   try {
     if (supabase) {
       // 1) Guardado permanente e ilimitado como fila independiente en produccion_kpi_activity
-      await supabase.from(PROD_KPI_TABLE).upsert(
+      const { error: tableErr } = await supabase.from(PROD_KPI_TABLE).upsert(
         {
           id: entry.id,
           usuario: entry.user,
@@ -621,8 +621,13 @@ export async function logProductionActivity(params: {
         },
         { onConflict: 'id' }
       );
+      if (tableErr) {
+        console.warn('[KPI] Error guardando en produccion_kpi_activity:', tableErr.message);
+      }
     }
-  } catch {}
+  } catch (err) {
+    console.warn('[KPI] Excepción guardando en produccion_kpi_activity:', err);
+  }
 }
 
 export async function syncAppImprovementsForLead(force = false): Promise<number> {
@@ -715,7 +720,12 @@ export async function syncAppImprovementsForLead(force = false): Promise<number>
         fecha: entry.dateStr,
         timestamp: entry.timestamp,
       }));
-      await supabase.from(PROD_KPI_TABLE).upsert(rowsToUpsert, { onConflict: 'id' });
+      const { error } = await supabase
+        .from(PROD_KPI_TABLE)
+        .upsert(rowsToUpsert, { onConflict: 'id' });
+      if (error) {
+        console.warn('[KPI] Error guardando mejoras de app en Supabase:', error.message);
+      }
     }
 
     return newEntries.length;
@@ -810,7 +820,7 @@ export async function logInventoryBulkUploadActivity(params: {
 
     // Persistir en la tabla ilimitada nave6_kpi_activity en Supabase
     if (supabase) {
-      await supabase.from(NAVE6_KPI_TABLE).upsert(
+      const { error } = await supabase.from(NAVE6_KPI_TABLE).upsert(
         {
           id: nave6Event.id,
           usuario: nave6Event.usuario,
@@ -824,6 +834,11 @@ export async function logInventoryBulkUploadActivity(params: {
         },
         { onConflict: 'id' }
       );
+      if (error) {
+        console.warn('[KPI] Error guardando en nave6_kpi_activity:', error.message);
+      }
     }
-  } catch {}
+  } catch (err) {
+    console.warn('[KPI] Excepción guardando carga masiva en nave6_kpi_activity:', err);
+  }
 }
