@@ -31,6 +31,7 @@ import {
   Eraser,
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
+import { NAVE6_KPI_TABLE } from '../utils/productionActivityTracker';
 import {
   NewsoftCsvBatchModals,
   NewsoftCsvCandidateItem,
@@ -478,6 +479,26 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
       try {
         if (supabase) {
+          // 1) Guardado permanente e ilimitado en nave6_kpi_activity
+          const { error: kpiErr } = await supabase.from(NAVE6_KPI_TABLE).upsert(
+            {
+              id: nuevoEvento.id,
+              usuario: nuevoEvento.usuario,
+              accion: nuevoEvento.accion,
+              codigo: nuevoEvento.codigo,
+              item: nuevoEvento.item,
+              ubicacion: nuevoEvento.ubicacion,
+              cantidad: nuevoEvento.cantidad,
+              fecha: nuevoEvento.fecha,
+              timestamp: nuevoEvento.timestamp,
+            },
+            { onConflict: 'id' }
+          );
+          if (kpiErr) {
+            console.warn('[KPI] Error guardando en nave6_kpi_activity:', kpiErr.message);
+          }
+
+          // 2) Respaldo en boombah_announcements (global_nave6_season_activity)
           const { data } = await supabase
             .from('boombah_announcements')
             .select('message')
@@ -504,7 +525,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             updated_at: new Date().toISOString(),
           });
         }
-      } catch {}
+      } catch (err) {
+        console.warn('[KPI] Excepción guardando actividad de operador:', err);
+      }
     },
     [activeUserLabel]
   );
