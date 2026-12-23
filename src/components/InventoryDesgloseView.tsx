@@ -1,29 +1,18 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   FileSpreadsheet,
-  Search,
   RefreshCw,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  ChevronDown,
-  ChevronUp,
   Lock,
   ExternalLink,
   X,
   AlertCircle,
-  AlertTriangle,
   Download,
-  Send,
-  Archive,
   Trash2,
   PackagePlus,
-  Printer,
-  MapPin,
-  History,
   Loader2,
-  MonitorCheck,
-  Eraser,
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
 import { NAVE6_KPI_TABLE } from '../utils/productionActivityTracker';
@@ -86,6 +75,8 @@ import {
   DesgloseSecurityModals,
 } from './inventory/DesgloseModals';
 import { DesgloseTableRow } from './inventory/DesgloseTableRow';
+import { DesgloseBulkActionsBar, BulkActionKey } from './inventory/DesgloseBulkActionsBar';
+import { DesgloseFilterHeader } from './inventory/DesgloseFilterHeader';
 import {
   EditableColKey,
   EDITABLE_COL_ORDER,
@@ -97,16 +88,6 @@ import {
 } from './inventory/desgloseCommentHelpers';
 
 export type { Nave6ActivityEvent };
-
-type BulkActionKey =
-  | 'CLEAR_REVISION'
-  | 'CLEAR_ACTUALIZADO'
-  | 'CLEAR_COMMENT'
-  | 'SEND_SLACK'
-  | 'MARK_VALIDADO'
-  | 'MARK_CERRADO'
-  | 'MARK_DIGITADO'
-  | 'DELETE';
 
 let cachedDesgloseItems: SheetRowItem[] = [];
 let cachedDesgloseVersion = '';
@@ -158,7 +139,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     text: string;
   } | null>(null);
 
-  // === Bloqueo global en vivo solo para Inventario durante actualización NetSuite ===
   const [syncLockState, setSyncLockState] = useState<{
     active: boolean;
     message: string;
@@ -169,7 +149,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const [unlockSyncPinError, setUnlockSyncPinError] = useState(false);
   const prevSyncLockActiveRef = useRef(false);
 
-  // === Navegación con teclado y copia rápida (Ctrl+C) en Código / Item ===
   const [selectedCell, setSelectedCell] = useState<{
     rowNumber: number;
     col: 'codigo' | 'item';
@@ -205,9 +184,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const [loteInput, setLoteInput] = useState<string>('');
   const [claimingLote, setClaimingLote] = useState<boolean>(false);
   const [releasingLoteId, setReleasingLoteId] = useState<string | null>(null);
-
   const [showTopBars, setShowTopBars] = useState<boolean>(false);
-
   const [lotesBarPosition, setLotesBarPosition] = useState<'top' | 'bottom'>(() => {
     try {
       const saved = localStorage.getItem(LOTES_BAR_POS_KEY);
@@ -227,9 +204,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   };
 
   useEffect(() => {
-    if (authenticatedUser && !operadorNombre) {
-      setOperadorNombre(authenticatedUser);
-    }
+    if (authenticatedUser && !operadorNombre) setOperadorNombre(authenticatedUser);
   }, [authenticatedUser, operadorNombre]);
 
   const activeUserLabel = (
@@ -259,7 +234,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const [editingCommentRow, setEditingCommentRow] = useState<number | null>(null);
   const [editingCommentValue, setEditingCommentValue] = useState<string>('');
 
-  // === Edición rápida por fila en borrador ===
   const [activeEditRowNum, setActiveEditRowNum] = useState<number | null>(null);
   const [rowDraft, setRowDraft] = useState<Partial<SheetRowItem>>({});
   const [savingRowNums, setSavingRowNums] = useState<number[]>([]);
@@ -376,9 +350,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         setRevisionUbiDropdownOpen(false);
       }
     };
-    if (revisionUbiDropdownOpen) {
-      document.addEventListener('mousedown', handleOutsideClick);
-    }
+    if (revisionUbiDropdownOpen) document.addEventListener('mousedown', handleOutsideClick);
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, [revisionUbiDropdownOpen]);
 
@@ -480,16 +452,18 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         if (saved) listaLocal = JSON.parse(saved);
       } catch {}
 
-      const actualizadaLocal = mergeById([[nuevoEvento], listaLocal]);
       try {
-        localStorage.setItem(ACTIVITY_LOG_CACHE_KEY, JSON.stringify(actualizadaLocal));
+        localStorage.setItem(
+          ACTIVITY_LOG_CACHE_KEY,
+          JSON.stringify(mergeById([[nuevoEvento], listaLocal]))
+        );
       } catch {}
 
       broadcastSyncMessage({ type: 'ACTIVITY_UPDATED', event: nuevoEvento });
 
       try {
         if (supabase) {
-          const { error: kpiErr } = await supabase.from(NAVE6_KPI_TABLE).upsert(
+          await supabase.from(NAVE6_KPI_TABLE).upsert(
             {
               id: nuevoEvento.id,
               usuario: nuevoEvento.usuario,
@@ -503,9 +477,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             },
             { onConflict: 'id' }
           );
-          if (kpiErr) {
-            console.warn('[KPI] Error guardando en nave6_kpi_activity:', kpiErr.message);
-          }
 
           const { data } = await supabase
             .from('boombah_announcements')
@@ -645,18 +616,15 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               const difVal = cols[5] !== undefined && cols[5] !== '' ? cols[5] : finalNewsoftVal - nsVal;
               const ubicacion = cols[7] || cols[6] || '-';
               const comentario = cols[11] || '';
-              const soloEnNetSuite = esSoloEnNetSuite(comentario);
-              const enRevision = isValid && !isLocked && tieneMarcaRevision(comentario);
-              const cantidadActualizada = esCantidadActualizada(comentario);
 
               let builtItem: SheetRowItem = {
                 rowNumber: i + 1,
                 validado: isValid,
                 candado: isLocked,
                 digitado: isDigitado,
-                enRevision,
-                cantidadActualizada,
-                soloEnNetSuite,
+                enRevision: isValid && !isLocked && tieneMarcaRevision(comentario),
+                cantidadActualizada: esCantidadActualizada(comentario),
+                soloEnNetSuite: esSoloEnNetSuite(comentario),
                 codigo,
                 item: itemName,
                 ns: nsVal,
@@ -717,9 +685,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 const isLocked = toBoolFlag(r[8]);
                 const isDigitado = toBoolFlag(isFull ? r[14] : r[11]);
                 const comentario = String(isFull ? r[11] ?? '' : r[9] ?? '');
-                const soloEnNetSuite = esSoloEnNetSuite(comentario);
-                const enRevision = isValid && !isLocked && tieneMarcaRevision(comentario);
-                const cantidadActualizada = esCantidadActualizada(comentario);
                 const nsVal = toCleanNumber(r[3]);
                 const almacenEVal = toCleanNumber(r[4]);
                 const salidaGVal = toCleanNumber(r[6]);
@@ -733,9 +698,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                   validado: isValid,
                   candado: isLocked,
                   digitado: isDigitado,
-                  enRevision,
-                  cantidadActualizada,
-                  soloEnNetSuite,
+                  enRevision: isValid && !isLocked && tieneMarcaRevision(comentario),
+                  cantidadActualizada: esCantidadActualizada(comentario),
+                  soloEnNetSuite: esSoloEnNetSuite(comentario),
                   codigo,
                   item: itemName,
                   ns: nsVal,
@@ -760,9 +725,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 const isLocked = toBoolFlag(entry.candado ?? entry.colI_Candado);
                 const isDigitado = toBoolFlag(entry.digitado ?? entry.colO_Digitado);
                 const comentario = String(entry.comentario ?? entry.colL_Comentario ?? '');
-                const soloEnNetSuite = esSoloEnNetSuite(comentario);
-                const enRevision = isValid && !isLocked && tieneMarcaRevision(comentario);
-                const cantidadActualizada = esCantidadActualizada(comentario);
                 const nsVal = toCleanNumber(entry.ns ?? entry.colD_NetSuite);
                 const almacenEVal = toCleanNumber(entry.almacen ?? entry.colE_Newsoft);
                 const salidaGVal = toCleanNumber(entry.salida ?? entry.colG_Salida);
@@ -778,9 +740,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                   validado: isValid,
                   candado: isLocked,
                   digitado: isDigitado,
-                  enRevision,
-                  cantidadActualizada,
-                  soloEnNetSuite,
+                  enRevision: isValid && !isLocked && tieneMarcaRevision(comentario),
+                  cantidadActualizada: esCantidadActualizada(comentario),
+                  soloEnNetSuite: esSoloEnNetSuite(comentario),
                   codigo,
                   item: itemName,
                   ns: nsVal,
@@ -838,7 +800,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     }
   }, []);
 
-  // Escuchar el bloqueo global en vivo solo para Inventario (global_nave6_netsuite_sync_lock)
   useEffect(() => {
     const applyLockRow = (row: any) => {
       if (!row || !row.active) {
@@ -1207,7 +1168,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     const mapped = lotesActivos.map((itemLote, originalIndex) => {
       const userKey = itemLote.usuario.trim().toLowerCase();
       const theme = getStableUserTheme(userKey);
-
       const { qty, locationFilter } = parseLoteTarget(itemLote.lote);
       const matchedRows: SheetRowItem[] = [];
       if (qty !== null) {
@@ -1238,11 +1198,11 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     });
 
     mapped.sort((a, b) => {
-      const userA = a.data.usuario.trim().toUpperCase();
-      const userB = b.data.usuario.trim().toUpperCase();
-      const cmp = userA.localeCompare(userB, 'es', { sensitivity: 'base' });
-      if (cmp !== 0) return cmp;
-      return a.originalIndex - b.originalIndex;
+      const cmp = a.data.usuario
+        .trim()
+        .toUpperCase()
+        .localeCompare(b.data.usuario.trim().toUpperCase(), 'es', { sensitivity: 'base' });
+      return cmp !== 0 ? cmp : a.originalIndex - b.originalIndex;
     });
 
     return mapped.map((entry) => entry.data);
@@ -1250,19 +1210,20 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
   const getMatchLoteForRow = useCallback(
     (row: SheetRowItem) => {
-      if (row.soloEnNetSuite) return null;
-      if (row.validado && row.candado) return null;
+      if (row.soloEnNetSuite || (row.validado && row.candado)) return null;
       const sesionActiva = operadorNombre.trim().toLowerCase();
       if (!sesionActiva) return null;
       const rowUbi = row.ubicacion.trim().toUpperCase();
 
       for (const lote of parsedLotesActivos) {
         if (lote.usuario.trim().toLowerCase() !== sesionActiva) continue;
-        if (lote.targetQty === null) continue;
-        if (Number(row.newsoft) !== lote.targetQty) continue;
-        if (lote.targetLocation) {
-          if (rowUbi !== lote.targetLocation && !rowUbi.startsWith(`${lote.targetLocation}-`))
-            continue;
+        if (lote.targetQty === null || Number(row.newsoft) !== lote.targetQty) continue;
+        if (
+          lote.targetLocation &&
+          rowUbi !== lote.targetLocation &&
+          !rowUbi.startsWith(`${lote.targetLocation}-`)
+        ) {
+          continue;
         }
         return lote;
       }
@@ -1278,15 +1239,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
       for (const existing of parsedLotesActivos) {
         if (ignoreId && existing.id === ignoreId) continue;
-
-        if (existing.lote.trim().toUpperCase() === rawNorm) {
-          return existing;
-        }
-
+        if (existing.lote.trim().toUpperCase() === rawNorm) return existing;
         if (qty !== null && existing.targetQty !== null && qty === existing.targetQty) {
-          if (!locationFilter || !existing.targetLocation) {
-            return existing;
-          }
+          if (!locationFilter || !existing.targetLocation) return existing;
           if (
             locationFilter === existing.targetLocation ||
             locationFilter.startsWith(`${existing.targetLocation}-`) ||
@@ -1396,10 +1351,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           text: `Lote actualizado a "${lote}" correctamente.`,
         });
         return true;
-      } else {
-        setNotification({ type: 'error', text: res?.error || 'No se pudo cambiar el lote.' });
-        return false;
       }
+      setNotification({ type: 'error', text: res?.error || 'No se pudo cambiar el lote.' });
+      return false;
     } catch (err: any) {
       setNotification({ type: 'error', text: 'Error al cambiar lote: ' + err.message });
       return false;
@@ -1469,18 +1423,15 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         const bal = alm - sal + nav7;
         const difNum = bal - ns;
         const com = m.colL_Comentario !== undefined ? String(m.colL_Comentario) : row.comentario;
-        const soloEnNetSuite = esSoloEnNetSuite(com);
-        const enRev = isColA && !isColI && tieneMarcaRevision(com);
-        const cantidadActualizada = esCantidadActualizada(com);
 
         const patched: SheetRowItem = {
           ...row,
           validado: isColA,
           candado: isColI,
           digitado: isColO,
-          enRevision: enRev,
-          cantidadActualizada,
-          soloEnNetSuite,
+          enRevision: isColA && !isColI && tieneMarcaRevision(com),
+          cantidadActualizada: esCantidadActualizada(com),
+          soloEnNetSuite: esSoloEnNetSuite(com),
           codigo: String(m.colB_Codigo || row.codigo),
           item: String(m.colC_Item || row.item),
           ns,
@@ -1678,7 +1629,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     });
   };
 
-  // === Guarda en una sola petición todos los cambios acumulados de una fila sin bloquear la pantalla ===
   const flushRowDraft = useCallback(
     async (targetRowNumber?: number) => {
       const rn = targetRowNumber ?? activeEditRowRef.current;
@@ -1942,9 +1892,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       const nextDraft = { ...rowDraftRef.current, comentario: val };
       rowDraftRef.current = nextDraft;
       setRowDraft(nextDraft);
-      if (saveNow) {
-        flushRowDraft(row.rowNumber);
-      }
+      if (saveNow) flushRowDraft(row.rowNumber);
     },
     [editingCommentValue, flushRowDraft]
   );
@@ -1955,7 +1903,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     );
   };
 
-  // === Ejecución combinada de múltiples acciones seleccionadas en una sola pasada por fila ===
   const executeSelectedBulkActions = async () => {
     if (selectedRows.length === 0 || selectedBulkActions.length === 0 || clearingActualizado) {
       return;
@@ -1966,7 +1913,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     const targets = items.filter((it) => rowSet.has(it.rowNumber));
     if (targets.length === 0) return;
 
-    // Si solo seleccionó Eliminar, abre directamente el modal con PIN
     if (actions.length === 1 && actions[0] === 'DELETE') {
       handlePromptArchiveZero(targets);
       return;
@@ -2032,13 +1978,11 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             if (row.candado) payload.forceUnlock = true;
             hasUpdatePayload = true;
           }
-
           if (wantsValidado) {
             payload.colA = true;
             if (row.candado) payload.forceUnlock = true;
             hasUpdatePayload = true;
           }
-
           if (wantsDigitado) {
             payload.colO = true;
             payload.usuario = activeUserLabel;
@@ -2164,20 +2108,14 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         }
       }
 
-      if (metaChanged) {
-        persistDigitadoMeta(nextMetaMap);
-      }
+      if (metaChanged) persistDigitadoMeta(nextMetaMap);
 
       if (updatedMap.size > 0) {
         setAndCacheItems((prev) => prev.map((it) => updatedMap.get(it.rowNumber) || it));
-        if (!wantsDelete) {
-          setSelectedRows((prev) => prev.filter((rn) => !updatedMap.has(rn)));
-        }
+        if (!wantsDelete) setSelectedRows((prev) => prev.filter((rn) => !updatedMap.has(rn)));
       }
 
-      if (!wantsDelete) {
-        setSelectedBulkActions([]);
-      }
+      if (!wantsDelete) setSelectedBulkActions([]);
 
       const skipNote =
         skippedCerradoCount > 0
@@ -2489,7 +2427,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       if (it.validado && it.candado) cerrados++;
       else if (it.enRevision) revision++;
       else if (it.cantidadActualizada) {
-        // Ya se contabilizó arriba en actualizadas++; no se duplica en validadosOk
       } else if (it.validado && !it.candado) validadosOk++;
       else pendientes++;
     }
@@ -2569,8 +2506,15 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
     if (filterStatus === 'REVISION' && revisionUbicacionesSelected.length > 0) {
       return [...list].sort((a, b) => {
-        const cmpUbi = (a.ubicacion || '-').toUpperCase().localeCompare((b.ubicacion || '-').toUpperCase(), undefined, { numeric: true, sensitivity: 'base' });
-        return cmpUbi !== 0 ? cmpUbi : a.codigo.localeCompare(b.codigo, undefined, { numeric: true, sensitivity: 'base' });
+        const cmpUbi = (a.ubicacion || '-')
+          .toUpperCase()
+          .localeCompare((b.ubicacion || '-').toUpperCase(), undefined, {
+            numeric: true,
+            sensitivity: 'base',
+          });
+        return cmpUbi !== 0
+          ? cmpUbi
+          : a.codigo.localeCompare(b.codigo, undefined, { numeric: true, sensitivity: 'base' });
       });
     }
     return list;
@@ -2640,7 +2584,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     return filteredItems.slice(start, start + pageSize);
   }, [filteredItems, currentPage, pageSize]);
 
-  // Mover con Enter/Shift+Enter hacia la siguiente/anterior fila editable en la misma columna
   const moveEditableRow = useCallback(
     (row: SheetRowItem, col: EditableColKey, direction: 1 | -1) => {
       const idx = paginatedItems.findIndex((r) => r.rowNumber === row.rowNumber);
@@ -2691,7 +2634,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     };
   }, []);
 
-  // Navegación con Enter / Flechas / Tab y copia con Ctrl+C en Código e Item
   useEffect(() => {
     const handleGridKeyDown = (e: KeyboardEvent) => {
       if (!selectedCell || paginatedItems.length === 0) return;
@@ -2743,8 +2685,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
       if (e.key === 'ArrowDown' || e.key === 'Enter') {
         e.preventDefault();
-        const nextIdx = Math.min(paginatedItems.length - 1, currentIdx + 1);
-        const nextRow = paginatedItems[nextIdx];
+        const nextRow = paginatedItems[Math.min(paginatedItems.length - 1, currentIdx + 1)];
         if (nextRow) {
           setSelectedCell({ rowNumber: nextRow.rowNumber, col: selectedCell.col });
           rowRefs.current[nextRow.rowNumber]?.scrollIntoView({
@@ -2757,8 +2698,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
       if (e.key === 'ArrowUp') {
         e.preventDefault();
-        const prevIdx = Math.max(0, currentIdx - 1);
-        const prevRow = paginatedItems[prevIdx];
+        const prevRow = paginatedItems[Math.max(0, currentIdx - 1)];
         if (prevRow) {
           setSelectedCell({ rowNumber: prevRow.rowNumber, col: selectedCell.col });
           rowRefs.current[prevRow.rowNumber]?.scrollIntoView({
@@ -2781,9 +2721,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         return;
       }
 
-      if (e.key === 'Escape') {
-        setSelectedCell(null);
-      }
+      if (e.key === 'Escape') setSelectedCell(null);
     };
 
     window.addEventListener('keydown', handleGridKeyDown);
@@ -2890,8 +2828,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const availableLocationsForCsv = useMemo(() => {
     const map = new Map<string, number>();
     for (const r of items) {
-      if (r.soloEnNetSuite) continue;
-      if (!r.validado || r.candado || r.enRevision) continue;
+      if (r.soloEnNetSuite || !r.validado || r.candado || r.enRevision) continue;
       if (!tieneDiferenciaCero(r) || !r.codigo.trim()) continue;
       const ubi = (r.ubicacion || '-').trim().toUpperCase() || '-';
       map.set(ubi, (map.get(ubi) || 0) + 1);
@@ -3308,7 +3245,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         lotesBarPosition === 'bottom' && parsedLotesActivos.length > 0 ? 'pb-24' : 'pb-4'
       }`}
     >
-      {/* Overlay bloqueante global SOLO en Inventario durante actualización de NetSuite */}
       {syncLockState.active && (
         <div className="fixed inset-0 z-[130] bg-[#0b0e14]/85 backdrop-blur-md flex items-center justify-center p-4">
           <div className="p-6 rounded-2xl bg-[#12161f] border border-amber-400/50 shadow-[0_0_40px_rgba(245,158,11,0.3)] flex flex-col items-center gap-4 max-w-md w-full text-center">
@@ -3324,7 +3260,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 Iniciado por: <strong className="text-white">{syncLockState.updatedBy}</strong>. La edición se reactivará automáticamente al finalizar.
               </p>
             </div>
-
             {!showUnlockSyncPin ? (
               <button
                 type="button"
@@ -3376,7 +3311,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         </div>
       )}
 
-      {/* Overlay bloqueante de carga mientras se guarda en Google Sheets (no bloquea edición por fila) */}
       {isSavingOverlayActive && (
         <div className="fixed inset-0 z-[120] bg-[#0b0e14]/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="p-5 rounded-2xl bg-[#12161f] border border-emerald-500/40 shadow-[0_0_30px_rgba(16,185,129,0.25)] flex flex-col items-center gap-3 max-w-xs w-full text-center">
@@ -3391,7 +3325,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         </div>
       )}
 
-      {/* Barra Superior con Controles */}
       {showTopBars && (
         <div className="flex flex-wrap items-center justify-between gap-3 bg-[#12161f] p-3.5 rounded-2xl border border-white/10 shadow-lg">
           <div className="flex items-center gap-2.5">
@@ -3425,7 +3358,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               <PackagePlus className="w-4 h-4" />
               <span>Nuevo Ítem</span>
             </button>
-
             <button
               onClick={handleDownloadNave7Excel}
               disabled={counts.nave7 === 0}
@@ -3434,7 +3366,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               <Download className="w-3.5 h-3.5" />
               <span>Descargar Nave 7 ({counts.nave7.toLocaleString()})</span>
             </button>
-
             <button
               onClick={handleDownloadCerradosExcel}
               disabled={counts.cerrados === 0}
@@ -3443,7 +3374,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               <Download className="w-3.5 h-3.5" />
               <span>Descargar Cerrados ({counts.cerrados.toLocaleString()})</span>
             </button>
-
             <button
               onClick={() => fetchSheetData(false, true)}
               disabled={loading}
@@ -3452,7 +3382,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[#00f2fe]' : ''}`} />
               <span>Actualizar</span>
             </button>
-
             <button
               onClick={() => setIsPinModalOpen(true)}
               className="flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500 hover:text-black font-black text-xs transition-all cursor-pointer shadow-[0_0_15px_rgba(245,158,11,0.2)]"
@@ -3465,7 +3394,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         </div>
       )}
 
-      {/* Lotes en Proceso */}
       <DesgloseLotesBar
         parsedLotesActivos={parsedLotesActivos}
         operadorNombre={operadorNombre}
@@ -3484,7 +3412,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         showControlsBar={showTopBars}
       />
 
-      {/* Notificaciones */}
       {notification && (
         <div
           className={`p-3 rounded-xl text-xs flex items-center justify-between gap-2 ${
@@ -3507,560 +3434,66 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         </div>
       )}
 
-      {/* Tabla Completa */}
       <div className="w-full bg-[#12161f] border border-white/10 rounded-xl p-2.5 sm:p-3 shadow-lg flex flex-col">
-        <div className="flex flex-wrap items-start justify-between gap-2 mb-2.5">
-          <div className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex flex-wrap items-center bg-[#0d1017] rounded-xl border border-white/10 p-1 text-xs gap-1">
-                <button
-                  onClick={() => handleSelectFilterTab('ALL')}
-                  className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer ${
-                    filterStatus === 'ALL' ? 'bg-white/15 text-white' : 'text-gray-400 hover:text-white'
-                  }`}
-                >
-                  Todos ({counts.totalSinSoloNs.toLocaleString()})
-                </button>
-                <button
-                  onClick={() => handleSelectFilterTab('PENDIENTE')}
-                  className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer ${
-                    filterStatus === 'PENDIENTE'
-                      ? 'bg-amber-500/20 text-amber-400'
-                      : 'text-gray-400 hover:text-white'
-                  }`}
-                >
-                  Pendientes ({counts.pendientes.toLocaleString()})
-                </button>
-                <button
-                  onClick={() => handleSelectFilterTab('OK')}
-                  className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer ${
-                    filterStatus === 'OK'
-                      ? 'bg-emerald-500/20 text-emerald-400'
-                      : 'text-gray-400 hover:text-white'
-                  }`}
-                >
-                  Validados OK ({counts.validadosOk.toLocaleString()})
-                </button>
-                <button
-                  onClick={() => handleSelectFilterTab('REVISION')}
-                  className={`px-3 py-1.5 rounded-lg font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                    filterStatus === 'REVISION'
-                      ? 'bg-orange-500/25 text-orange-300 border border-orange-500/40'
-                      : counts.revision > 0
-                      ? 'text-orange-400 hover:bg-orange-500/10'
-                      : 'text-gray-400 hover:text-white'
-                  }`}
-                >
-                  <AlertTriangle className="w-3.5 h-3.5" />
-                  <span>Revisión ({counts.revision.toLocaleString()})</span>
-                </button>
-                <button
-                  onClick={() => handleSelectFilterTab('ACTUALIZADA')}
-                  className={`px-3 py-1.5 rounded-lg font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                    filterStatus === 'ACTUALIZADA'
-                      ? 'bg-cyan-500/25 text-cyan-300 border border-cyan-500/40'
-                      : counts.actualizadas > 0
-                      ? 'text-cyan-400 hover:bg-cyan-500/10'
-                      : 'text-gray-400 hover:text-white'
-                  }`}
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  <span>Cantidades Actualizadas ({counts.actualizadas.toLocaleString()})</span>
-                </button>
-                <button
-                  onClick={() => handleSelectFilterTab('CERRADO')}
-                  className={`px-3 py-1.5 rounded-lg font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                    filterStatus === 'CERRADO'
-                      ? 'bg-rose-500/20 text-rose-400'
-                      : 'text-gray-400 hover:text-white'
-                  }`}
-                >
-                  <Lock className="w-3 h-3" />
-                  <span>Cerrados ({counts.cerrados.toLocaleString()})</span>
-                </button>
-                <button
-                  onClick={() => handleSelectFilterTab('NAVE7')}
-                  className={`px-3 py-1.5 rounded-lg font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                    filterStatus === 'NAVE7'
-                      ? 'bg-purple-500/25 text-purple-300 border border-purple-500/40'
-                      : counts.nave7 > 0
-                      ? 'text-purple-400 hover:bg-purple-500/10'
-                      : 'text-gray-400 hover:text-white'
-                  }`}
-                >
-                  <span>Nave 7 ({counts.nave7.toLocaleString()})</span>
-                </button>
-                <button
-                  onClick={() => handleSelectFilterTab('ENCERO')}
-                  className={`px-3 py-1.5 rounded-lg font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                    filterStatus === 'ENCERO'
-                      ? 'bg-slate-600/40 text-slate-200 border border-slate-400/50'
-                      : counts.enCero > 0
-                      ? 'text-slate-300 hover:bg-white/10'
-                      : 'text-gray-400 hover:text-white'
-                  }`}
-                >
-                  <Archive className="w-3.5 h-3.5 text-slate-300" />
-                  <span>En Cero ({counts.enCero.toLocaleString()})</span>
-                </button>
-                <button
-                  onClick={() => handleSelectFilterTab('SOLO_NETSUITE')}
-                  className={`px-3 py-1.5 rounded-lg font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                    filterStatus === 'SOLO_NETSUITE'
-                      ? 'bg-indigo-500/25 text-indigo-200 border border-indigo-400/50'
-                      : counts.soloNetSuite > 0
-                      ? 'text-indigo-300 hover:bg-indigo-500/10'
-                      : 'text-gray-400 hover:text-white'
-                  }`}
-                >
-                  <PackagePlus className="w-3.5 h-3.5" />
-                  <span>Solo en NetSuite ({counts.soloNetSuite.toLocaleString()})</span>
-                </button>
-              </div>
+        <DesgloseFilterHeader
+          filterStatus={filterStatus}
+          counts={counts}
+          pageSize={pageSize}
+          showTopBars={showTopBars}
+          filteredCount={filteredItems.length}
+          safeBatchCount={safeBatchCount}
+          archivingZeroRows={archivingZeroRows}
+          revisionUbiDropdownRef={revisionUbiDropdownRef}
+          revisionUbiDropdownOpen={revisionUbiDropdownOpen}
+          revisionUbicacionesSelected={revisionUbicacionesSelected}
+          revisionUbicacionesLabel={revisionUbicacionesLabel}
+          revisionUbiSearch={revisionUbiSearch}
+          filteredRevisionUbicaciones={filteredRevisionUbicaciones}
+          showTabPrintPrompt={showTabPrintPrompt}
+          activeTabLabel={activeTabLabel}
+          exportingNewsoftCsv={exportingNewsoftCsv}
+          totalEligibleNewsoftInTab={totalEligibleNewsoftInTab}
+          closedCsvBatchesCount={closedCsvBatches.length}
+          searchTerm={searchTerm}
+          onSelectFilterTab={handleSelectFilterTab}
+          onPageSizeChange={(size) => {
+            flushRowDraft();
+            setPageSize(size);
+            setCurrentPage(1);
+          }}
+          onToggleTopBars={() => setShowTopBars((prev) => !prev)}
+          onArchiveZeroBatch={() => handlePromptArchiveZero(filteredItems)}
+          onToggleRevisionUbiDropdown={() => setRevisionUbiDropdownOpen((prev) => !prev)}
+          onRevisionUbiSearchChange={setRevisionUbiSearch}
+          onClearRevisionUbicaciones={() => {
+            setRevisionUbicacionesSelected([]);
+            setCurrentPage(1);
+          }}
+          onToggleRevisionUbicacion={handleToggleRevisionUbicacion}
+          onOpenPrintModal={() => setIsTabPrintModalOpen(true)}
+          onOpenNewsoftCsvModal={() => setIsNewsoftCsvModalOpen(true)}
+          onOpenNewsoftHistoryModal={() => setIsNewsoftHistoryModalOpen(true)}
+          onDismissPrintPrompt={() => setShowTabPrintPrompt(false)}
+          onSearchTermChange={(val) => {
+            setSearchTerm(val);
+            setCurrentPage(1);
+          }}
+        />
 
-              <select
-                value={pageSize}
-                onChange={(e) => {
-                  flushRowDraft();
-                  setPageSize(Number(e.target.value));
-                  setCurrentPage(1);
-                }}
-                className="bg-[#0d1017] border border-white/10 text-xs text-gray-300 rounded-xl px-2.5 py-1.5 outline-none font-bold cursor-pointer"
-              >
-                <option value={25}>25 por pág.</option>
-                <option value={50}>50 por pág.</option>
-                <option value={100}>100 por pág.</option>
-                <option value={200}>200 por pág.</option>
-              </select>
-
-              <button
-                type="button"
-                onClick={() => setShowTopBars((prev) => !prev)}
-                title={
-                  showTopBars
-                    ? 'Ocultar barras superiores para ver en pantalla completa'
-                    : 'Mostrar barras superiores de controles y lotes'
-                }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0d1017] hover:bg-white/10 border border-white/15 text-xs font-bold text-cyan-300 transition-all cursor-pointer"
-              >
-                {showTopBars ? (
-                  <>
-                    <ChevronUp className="w-3.5 h-3.5" />
-                    <span>Ocultar barras</span>
-                  </>
-                ) : (
-                  <>
-                    <ChevronDown className="w-3.5 h-3.5" />
-                    <span>Mostrar barras</span>
-                  </>
-                )}
-              </button>
-
-              {filterStatus === 'ENCERO' && filteredItems.length > 0 && (
-                <button
-                  type="button"
-                  disabled={archivingZeroRows}
-                  onClick={() => handlePromptArchiveZero(filteredItems)}
-                  className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500 text-rose-300 hover:text-white border border-rose-500/40 font-black text-xs transition-all cursor-pointer disabled:opacity-50"
-                >
-                  {archivingZeroRows ? (
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Trash2 className="w-3.5 h-3.5" />
-                  )}
-                  <span>
-                    {archivingZeroRows
-                      ? 'Moviendo lote...'
-                      : `Mover lote seguro de ${safeBatchCount} a Papelera (Total: ${filteredItems.length.toLocaleString()})`}
-                  </span>
-                </button>
-              )}
-            </div>
-
-            {(filterStatus === 'REVISION' || (showTabPrintPrompt && filteredItems.length > 0)) && (
-              <div className="flex flex-wrap items-center gap-2 pl-1">
-                {filterStatus === 'REVISION' && (
-                  <div ref={revisionUbiDropdownRef} className="relative">
-                    <button
-                      type="button"
-                      onClick={() => setRevisionUbiDropdownOpen((prev) => !prev)}
-                      className="inline-flex items-center gap-1.5 bg-[#0d1017] hover:bg-orange-500/10 border border-orange-500/45 rounded-lg px-2.5 py-1 text-[11px] cursor-pointer transition-colors"
-                    >
-                      <MapPin className="w-3.5 h-3.5 text-orange-400 shrink-0" />
-                      <span className="text-gray-400 font-bold">Ubicaciones:</span>
-                      <span className="text-orange-300 font-mono font-black">
-                        {revisionUbicacionesSelected.length === 0
-                          ? `Todas (${counts.revision})`
-                          : `${revisionUbicacionesSelected.length} sel. (${revisionUbicacionesLabel})`}
-                      </span>
-                      <ChevronDown className="w-3.5 h-3.5 text-orange-300" />
-                    </button>
-
-                    {revisionUbiDropdownOpen && (
-                      <div className="absolute left-0 top-full mt-1.5 w-64 bg-[#0d1017] border border-orange-500/45 rounded-xl shadow-2xl z-40 overflow-hidden">
-                        <div className="p-2 border-b border-white/10 bg-[#12161f] space-y-1.5">
-                          <div className="relative">
-                            <Search className="w-3 h-3 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                            <input
-                              type="text"
-                              placeholder="Filtrar ubicación..."
-                              value={revisionUbiSearch}
-                              onChange={(e) => setRevisionUbiSearch(e.target.value)}
-                              className="w-full pl-7 pr-2 py-1 rounded-lg bg-[#0d1017] border border-white/15 text-[11px] text-white font-mono uppercase placeholder:normal-case placeholder:font-sans focus:border-orange-400 outline-none"
-                              autoFocus
-                            />
-                          </div>
-                          <div className="flex items-center justify-between text-[10px]">
-                            <span className="text-gray-400 font-bold">Marca una o varias:</span>
-                            {revisionUbicacionesSelected.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setRevisionUbicacionesSelected([]);
-                                  setCurrentPage(1);
-                                }}
-                                className="text-orange-300 hover:underline font-black cursor-pointer"
-                              >
-                                Limpiar ({revisionUbicacionesSelected.length})
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                        <div className="max-h-56 overflow-y-auto custom-scrollbar divide-y divide-white/5">
-                          {filteredRevisionUbicaciones.length > 0 ? (
-                            filteredRevisionUbicaciones.map((u) => {
-                              const checked = revisionUbicacionesSelected.includes(u.ubicacion);
-                              return (
-                                <label
-                                  key={u.ubicacion}
-                                  className={`px-3 py-1.5 text-xs font-mono flex items-center justify-between gap-2 cursor-pointer select-none transition-colors ${
-                                    checked
-                                      ? 'bg-orange-500/20 text-orange-200 font-bold'
-                                      : 'text-gray-300 hover:bg-white/5'
-                                  }`}
-                                >
-                                  <div className="flex items-center gap-2 truncate">
-                                    <input
-                                      type="checkbox"
-                                      checked={checked}
-                                      onChange={() => handleToggleRevisionUbicacion(u.ubicacion)}
-                                      className="w-3.5 h-3.5 accent-orange-400 rounded cursor-pointer shrink-0"
-                                    />
-                                    <span className="truncate">{u.ubicacion}</span>
-                                  </div>
-                                  <span className="text-[10px] px-1.5 py-0.2 rounded bg-white/10 text-gray-300 shrink-0">
-                                    {u.count}
-                                  </span>
-                                </label>
-                              );
-                            })
-                          ) : (
-                            <div className="px-3 py-3 text-center text-[11px] text-gray-500">
-                              Sin coincidencias
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {filterStatus === 'REVISION' &&
-                  revisionUbicacionesSelected.map((ubi) => (
-                    <span
-                      key={ubi}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-500/15 border border-orange-400/40 text-[10px] font-mono font-bold text-orange-300"
-                    >
-                      <span>{ubi}</span>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleRevisionUbicacion(ubi)}
-                        className="hover:text-white cursor-pointer"
-                      >
-                        <X className="w-2.5 h-2.5" />
-                      </button>
-                    </span>
-                  ))}
-
-                {showTabPrintPrompt && filteredItems.length > 0 && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setIsTabPrintModalOpen(true)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#00f2fe]/15 hover:bg-[#00f2fe] text-[#00f2fe] hover:text-[#0b0e14] border border-[#00f2fe]/40 text-[11px] font-black transition-all cursor-pointer"
-                    >
-                      <Printer className="w-3.5 h-3.5" />
-                      <span>
-                        Imprimir {activeTabLabel} ({filteredItems.length.toLocaleString()})
-                      </span>
-                    </button>
-
-                    {filterStatus === 'OK' && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={exportingNewsoftCsv || totalEligibleNewsoftInTab === 0}
-                          onClick={() => setIsNewsoftCsvModalOpen(true)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500 text-emerald-300 hover:text-black border border-emerald-400/50 text-[11px] font-black transition-all cursor-pointer disabled:opacity-40"
-                        >
-                          {exportingNewsoftCsv ? (
-                            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Download className="w-3.5 h-3.5" />
-                          )}
-                          <span>
-                            {exportingNewsoftCsv
-                              ? 'Cerrando en Sheets...'
-                              : `Descargar CSV NewSoft y Cerrar (${totalEligibleNewsoftInTab.toLocaleString()})`}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setIsNewsoftHistoryModalOpen(true)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500 text-cyan-300 hover:text-black border border-cyan-400/45 text-[11px] font-black transition-all cursor-pointer"
-                        >
-                          <History className="w-3.5 h-3.5" />
-                          <span>Lotes CSV Cerrados ({closedCsvBatches.length})</span>
-                        </button>
-                      </>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => setShowTabPrintPrompt(false)}
-                      className="p-1 rounded-md text-gray-500 hover:text-gray-300 cursor-pointer"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div className="relative">
-            <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              placeholder="Buscar SKU, código, ubicación o comentario..."
-              value={searchTerm}
-              onChange={(e) => {
-                setSearchTerm(e.target.value);
-                setCurrentPage(1);
-              }}
-              className="pl-9 pr-4 py-2 rounded-xl bg-[#0d1017] border border-white/10 text-xs text-white placeholder-gray-500 focus:border-amber-400 outline-none w-64 sm:w-80"
-            />
-          </div>
-        </div>
-
-        {/* BARRA DE ACCIONES MASIVAS MÚLTIPLES */}
-        {selectedRows.length > 0 && (
-          <div className="mb-2.5 p-2.5 rounded-xl bg-[#0d1017] border border-[#00f2fe]/40 flex flex-wrap items-center justify-between gap-2 shadow-lg">
-            <div className="flex items-center gap-2 text-xs">
-              <span className="px-2.5 py-1 rounded-lg bg-[#00f2fe]/20 text-[#00f2fe] font-mono font-black">
-                {selectedRows.length} seleccionada{selectedRows.length > 1 ? 's' : ''}
-              </span>
-              <span className="text-gray-400 hidden sm:inline">
-                Marca una o varias acciones:
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(filterStatus === 'REVISION' || hasSelectedRevision) && (
-                <button
-                  type="button"
-                  disabled={clearingActualizado}
-                  onClick={() => toggleBulkAction('CLEAR_REVISION')}
-                  title="Borra únicamente la etiqueta de Revisión y deja el resto del comentario"
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer disabled:opacity-50 ${
-                    selectedBulkActions.includes('CLEAR_REVISION')
-                      ? 'bg-orange-500 text-black border-orange-300 shadow-[0_0_10px_rgba(249,115,22,0.4)]'
-                      : 'bg-orange-500/15 hover:bg-orange-500/30 text-orange-200 border-orange-400/50'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={selectedBulkActions.includes('CLEAR_REVISION')}
-                    readOnly
-                    className="w-3 h-3 accent-black pointer-events-none"
-                  />
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Revisado</span>
-                </button>
-              )}
-
-              {(filterStatus === 'ACTUALIZADA' || hasSelectedActualizado) && (
-                <button
-                  type="button"
-                  disabled={clearingActualizado}
-                  onClick={() => toggleBulkAction('CLEAR_ACTUALIZADO')}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer disabled:opacity-50 ${
-                    selectedBulkActions.includes('CLEAR_ACTUALIZADO')
-                      ? 'bg-cyan-500 text-black border-cyan-300 shadow-[0_0_10px_rgba(6,182,212,0.4)]'
-                      : 'bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-200 border-cyan-400/50'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={selectedBulkActions.includes('CLEAR_ACTUALIZADO')}
-                    readOnly
-                    className="w-3 h-3 accent-black pointer-events-none"
-                  />
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Quitar "Actualizado"</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                disabled={clearingActualizado}
-                onClick={() => toggleBulkAction('CLEAR_COMMENT')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer disabled:opacity-50 ${
-                  selectedBulkActions.includes('CLEAR_COMMENT')
-                    ? 'bg-amber-500 text-black border-amber-300 shadow-[0_0_10px_rgba(245,158,11,0.4)]'
-                    : 'bg-amber-500/15 hover:bg-amber-500/30 text-amber-200 border-amber-400/50'
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  checked={selectedBulkActions.includes('CLEAR_COMMENT')}
-                  readOnly
-                  className="w-3 h-3 accent-black pointer-events-none"
-                />
-                <Eraser className="w-3.5 h-3.5" />
-                <span>Borrar comentario</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={clearingActualizado}
-                onClick={() => toggleBulkAction('SEND_SLACK')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer disabled:opacity-50 ${
-                  selectedBulkActions.includes('SEND_SLACK')
-                    ? 'bg-[#611f69] text-white border-purple-300 shadow-[0_0_10px_rgba(168,85,247,0.4)]'
-                    : 'bg-[#4A154B]/60 hover:bg-[#611f69]/80 text-purple-100 border-purple-400/40'
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  checked={selectedBulkActions.includes('SEND_SLACK')}
-                  readOnly
-                  className="w-3 h-3 accent-purple-300 pointer-events-none"
-                />
-                <Send className="w-3.5 h-3.5" />
-                <span>Enviar a Slack</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={clearingActualizado}
-                onClick={() => toggleBulkAction('MARK_VALIDADO')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer disabled:opacity-50 ${
-                  selectedBulkActions.includes('MARK_VALIDADO')
-                    ? 'bg-emerald-500 text-black border-emerald-300 shadow-[0_0_10px_rgba(16,185,129,0.4)]'
-                    : 'bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-300 border-emerald-400/45'
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  checked={selectedBulkActions.includes('MARK_VALIDADO')}
-                  readOnly
-                  className="w-3 h-3 accent-black pointer-events-none"
-                />
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Validado</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={clearingActualizado}
-                onClick={() => toggleBulkAction('MARK_CERRADO')}
-                title="Cierra con candado (solo en las filas cuya DIF sea 0)"
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer disabled:opacity-50 ${
-                  selectedBulkActions.includes('MARK_CERRADO')
-                    ? 'bg-rose-500 text-white border-rose-300 shadow-[0_0_10px_rgba(244,63,94,0.4)]'
-                    : 'bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border-rose-400/45'
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  checked={selectedBulkActions.includes('MARK_CERRADO')}
-                  readOnly
-                  className="w-3 h-3 accent-white pointer-events-none"
-                />
-                <Lock className="w-3.5 h-3.5" />
-                <span>Cerrado</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={clearingActualizado}
-                onClick={() => toggleBulkAction('MARK_DIGITADO')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer disabled:opacity-50 ${
-                  selectedBulkActions.includes('MARK_DIGITADO')
-                    ? 'bg-sky-500 text-black border-sky-300 shadow-[0_0_10px_rgba(14,165,233,0.4)]'
-                    : 'bg-sky-500/15 hover:bg-sky-500/30 text-sky-200 border-sky-400/45'
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  checked={selectedBulkActions.includes('MARK_DIGITADO')}
-                  readOnly
-                  className="w-3 h-3 accent-black pointer-events-none"
-                />
-                <MonitorCheck className="w-3.5 h-3.5" />
-                <span>Digitado</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={clearingActualizado || archivingZeroRows}
-                onClick={() => toggleBulkAction('DELETE')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer disabled:opacity-50 ${
-                  selectedBulkActions.includes('DELETE')
-                    ? 'bg-red-600 text-white border-red-300 shadow-[0_0_10px_rgba(239,68,68,0.4)]'
-                    : 'bg-red-500/15 hover:bg-red-600/40 text-red-300 border-red-400/45'
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  checked={selectedBulkActions.includes('DELETE')}
-                  readOnly
-                  className="w-3 h-3 accent-white pointer-events-none"
-                />
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Eliminar</span>
-              </button>
-
-              {selectedBulkActions.length > 0 && (
-                <button
-                  type="button"
-                  disabled={clearingActualizado || archivingZeroRows}
-                  onClick={executeSelectedBulkActions}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-[11px] transition-all cursor-pointer shadow-[0_0_15px_rgba(0,242,254,0.35)] disabled:opacity-50"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>
-                    Aplicar ({selectedBulkActions.length}{' '}
-                    {selectedBulkActions.length === 1 ? 'acción' : 'acciones'})
-                  </span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedRows([]);
-                  setSelectedBulkActions([]);
-                }}
-                title="Quitar selección"
-                className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-gray-300 hover:text-white cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
+        <DesgloseBulkActionsBar
+          selectedCount={selectedRows.length}
+          filterStatus={filterStatus}
+          hasSelectedRevision={hasSelectedRevision}
+          hasSelectedActualizado={hasSelectedActualizado}
+          selectedBulkActions={selectedBulkActions}
+          disabled={clearingActualizado || archivingZeroRows}
+          onToggleBulkAction={toggleBulkAction}
+          onExecute={executeSelectedBulkActions}
+          onClearSelection={() => {
+            setSelectedRows([]);
+            setSelectedBulkActions([]);
+          }}
+        />
 
         <div className="w-full overflow-x-auto custom-scrollbar border border-white/5 rounded-xl">
           <table className="w-full text-left text-xs border-collapse">
@@ -4175,7 +3608,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           </table>
         </div>
 
-        {/* Paginación Inferior + Botón de Papelera Externa */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2.5 mt-2 border-t border-white/10 text-xs text-gray-400">
           <span>
             Mostrando <strong>{paginatedItems.length}</strong> de{' '}
@@ -4242,7 +3674,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         </div>
       </div>
 
-      {/* Modales NewSoft CSV */}
       <NewsoftCsvBatchModals
         maxBatchSize={MAX_NEWSOFT_CSV_BATCH}
         isSelectModalOpen={isNewsoftCsvModalOpen}
@@ -4280,7 +3711,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         reopeningBatchId={reopeningBatchId}
       />
 
-      {/* Modales Modulares */}
       <DesglosePrintModal
         isOpen={isTabPrintModalOpen}
         onClose={() => setIsTabPrintModalOpen(false)}
