@@ -1653,7 +1653,7 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
             </div>
           </div>
 
-          <div className="overflow-x-auto max-h-[58vh] custom-scrollbar border border-white/10 rounded-xl">
+          <div className="overflow-x-auto custom-scrollbar border border-white/10 rounded-xl">
             <table className="w-full text-left text-xs border-collapse">
               <thead className="sticky top-0 bg-[#0d1017] text-gray-400 uppercase text-[10px] font-black border-b border-white/10">
                 <tr>
