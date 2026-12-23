@@ -274,6 +274,21 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const [editingCommentRow, setEditingCommentRow] = useState<number | null>(null);
   const [editingCommentValue, setEditingCommentValue] = useState<string>('');
 
+  // === Edición rápida por fila en borrador (guarda todo junto al cambiar de ítem o llegar a la última columna) ===
+  const [activeEditRowNum, setActiveEditRowNum] = useState<number | null>(null);
+  const [rowDraft, setRowDraft] = useState<Partial<SheetRowItem>>({});
+  const [savingRowNums, setSavingRowNums] = useState<number[]>([]);
+  const activeEditRowRef = useRef<number | null>(null);
+  const rowDraftRef = useRef<Partial<SheetRowItem>>({});
+
+  useEffect(() => {
+    activeEditRowRef.current = activeEditRowNum;
+  }, [activeEditRowNum]);
+
+  useEffect(() => {
+    rowDraftRef.current = rowDraft;
+  }, [rowDraft]);
+
   const [searchTerm, setSearchTerm] = useState('');
   const [filterStatus, setFilterStatus] = useState<DesgloseFilterTab>('ALL');
   const [revisionUbicacionesSelected, setRevisionUbicacionesSelected] = useState<string[]>([]);
@@ -378,7 +393,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
   useEffect(() => {
     isBusyRef.current = Boolean(
-      editingNsRow !== null ||
+      activeEditRowNum !== null ||
+        savingRowNums.length > 0 ||
+        editingNsRow !== null ||
         editingAlmacenRow !== null ||
         editingSalidaRow !== null ||
         editingNave7Row !== null ||
@@ -403,6 +420,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         syncLockState.active
     );
   }, [
+    activeEditRowNum,
+    savingRowNums.length,
     editingNsRow,
     editingAlmacenRow,
     editingSalidaRow,
@@ -1661,145 +1680,208 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     });
   };
 
-  const updateRowField = async (
-    row: SheetRowItem,
-    payloadExtra: Record<string, any>,
-    patchFn: (r: SheetRowItem) => SheetRowItem,
-    activityQty?: number,
-    successMsg?: string
-  ) => {
-    setUpdatingRow(row.rowNumber);
-    setNotification(null);
-    try {
-      const res = await postSheetRowGAS('UPDATE_ITEM', {
-        rowNumber: row.rowNumber,
-        codigo: row.codigo,
-        ...payloadExtra,
-      });
-      if (res && res.success) {
-        if (res.version) {
-          serverVersionRef.current = res.version;
-          cachedDesgloseVersion = res.version;
-        }
-        const patched = patchFn(row);
-        if (row.codigo) {
-          getOverridesMap().set(row.codigo.trim().toUpperCase(), {
-            item: patched,
-            expiresAt: Date.now() + 12000,
+  // === Guarda en una sola petición todos los cambios acumulados de una fila sin bloquear la pantalla ===
+  const flushRowDraft = useCallback(
+    async (targetRowNumber?: number) => {
+      const rn = targetRowNumber ?? activeEditRowRef.current;
+      if (rn === null) return;
+
+      const draft = { ...rowDraftRef.current };
+      setActiveEditRowNum(null);
+      setRowDraft({});
+      activeEditRowRef.current = null;
+      rowDraftRef.current = {};
+
+      const baseRow = itemsRef.current.find((it) => it.rowNumber === rn);
+      if (!baseRow) return;
+
+      const payload: Record<string, any> = {};
+      let hasChanges = false;
+
+      if (draft.ns !== undefined && draft.ns !== baseRow.ns) {
+        payload.colD = draft.ns;
+        hasChanges = true;
+      }
+      if (draft.almacen !== undefined && draft.almacen !== baseRow.almacen) {
+        payload.colE = draft.almacen;
+        hasChanges = true;
+      }
+      if (draft.salida !== undefined && draft.salida !== baseRow.salida) {
+        payload.colG = draft.salida;
+        hasChanges = true;
+      }
+      if (draft.nave7 !== undefined && draft.nave7 !== baseRow.nave7) {
+        payload.colN = draft.nave7;
+        hasChanges = true;
+      }
+      if (
+        draft.ubicacion !== undefined &&
+        draft.ubicacion.trim().toUpperCase() !== baseRow.ubicacion.trim().toUpperCase()
+      ) {
+        payload.colH = draft.ubicacion.trim().toUpperCase();
+        hasChanges = true;
+      }
+      if (
+        draft.comentario !== undefined &&
+        draft.comentario.trim() !== baseRow.comentario.trim()
+      ) {
+        payload.colL = draft.comentario.trim();
+        if (baseRow.candado) payload.forceUnlock = true;
+        hasChanges = true;
+      }
+
+      if (!hasChanges) return;
+
+      const nextNs = draft.ns ?? baseRow.ns;
+      const nextAlm = draft.almacen ?? baseRow.almacen;
+      const nextSal = draft.salida ?? baseRow.salida;
+      const nextNav7 = draft.nave7 ?? baseRow.nave7;
+      const nextBal = nextAlm - nextSal + nextNav7;
+      const nextUbi =
+        draft.ubicacion !== undefined
+          ? draft.ubicacion.trim().toUpperCase()
+          : baseRow.ubicacion;
+      const nextCom =
+        draft.comentario !== undefined ? draft.comentario.trim() : baseRow.comentario;
+
+      const optimisticRow: SheetRowItem = {
+        ...baseRow,
+        ns: nextNs,
+        almacen: nextAlm,
+        salida: nextSal,
+        nave7: nextNav7,
+        newsoft: nextBal,
+        dif: nextBal - nextNs,
+        ubicacion: nextUbi,
+        comentario: nextCom,
+        soloEnNetSuite: esSoloEnNetSuite(nextCom),
+        enRevision: baseRow.validado && !baseRow.candado && tieneMarcaRevision(nextCom),
+        cantidadActualizada: esCantidadActualizada(nextCom),
+      };
+
+      // Actualización optimista inmediata + guardado en segundo plano sin overlay
+      setAndCacheItems((prev) => prev.map((it) => (it.rowNumber === rn ? optimisticRow : it)));
+      setSavingRowNums((prev) => (prev.includes(rn) ? prev : [...prev, rn]));
+
+      try {
+        const res = await postSheetRowGAS('UPDATE_ITEM', {
+          rowNumber: baseRow.rowNumber,
+          codigo: baseRow.codigo,
+          ...payload,
+        });
+
+        if (res && res.success) {
+          if (res.version) {
+            serverVersionRef.current = res.version;
+            cachedDesgloseVersion = res.version;
+          }
+          if (baseRow.codigo) {
+            getOverridesMap().set(baseRow.codigo.trim().toUpperCase(), {
+              item: optimisticRow,
+              expiresAt: Date.now() + 12000,
+            });
+          }
+          recordOperatorActivity('EDICION', optimisticRow, nextAlm);
+        } else {
+          setAndCacheItems((prev) => prev.map((it) => (it.rowNumber === rn ? baseRow : it)));
+          setNotification({
+            type: 'error',
+            text: res?.error || `No se pudieron guardar los cambios en ${baseRow.codigo}.`,
           });
         }
-        setAndCacheItems((prev) => prev.map((it) => (it.rowNumber === row.rowNumber ? patched : it)));
-        recordOperatorActivity('EDICION', patched, activityQty);
-        if (successMsg) setNotification({ type: 'success', text: successMsg });
-      } else {
-        setNotification({ type: 'error', text: res?.error || 'No se pudo actualizar en Sheets.' });
+      } catch (err: any) {
+        setAndCacheItems((prev) => prev.map((it) => (it.rowNumber === rn ? baseRow : it)));
+        setNotification({
+          type: 'error',
+          text: `Error de conexión al guardar ${baseRow.codigo}: ${err.message}`,
+        });
+      } finally {
+        setSavingRowNums((prev) => prev.filter((id) => id !== rn));
       }
-    } catch (err: any) {
-      setNotification({ type: 'error', text: 'Error de conexión: ' + err.message });
-    } finally {
-      setUpdatingRow(null);
-    }
-  };
+    },
+    [recordOperatorActivity, setAndCacheItems]
+  );
 
-  const handleSaveNetSuite = async (row: SheetRowItem) => {
+  // Asegura que si se hace clic en una nueva fila, se guarde el borrador de la fila anterior al instante
+  const activateRowForEdit = useCallback(
+    (rowNumber: number) => {
+      if (activeEditRowRef.current !== null && activeEditRowRef.current !== rowNumber) {
+        flushRowDraft(activeEditRowRef.current);
+      }
+      if (activeEditRowRef.current !== rowNumber) {
+        setActiveEditRowNum(rowNumber);
+        setRowDraft({});
+        activeEditRowRef.current = rowNumber;
+        rowDraftRef.current = {};
+      }
+    },
+    [flushRowDraft]
+  );
+
+  const stageNsDraft = (row: SheetRowItem) => {
     setEditingNsRow(null);
     const val = parseFloat(editingNsValue);
-    if (row.candado || isNaN(val) || val === row.ns) return;
-    await updateRowField(
-      row,
-      { colD: val },
-      (r) => ({ ...r, ns: val, dif: r.newsoft - val }),
-      val,
-      `Cantidad NetSuite del ítem ${row.codigo} actualizada a ${val}.`
-    );
+    if (row.candado || isNaN(val)) return;
+    setRowDraft((prev) => {
+      const next = { ...prev, ns: val };
+      rowDraftRef.current = next;
+      return next;
+    });
   };
 
-  const handleSaveAlmacen = async (row: SheetRowItem) => {
+  const stageAlmacenDraft = (row: SheetRowItem) => {
     setEditingAlmacenRow(null);
     const val = parseFloat(editingAlmacenValue);
-    if (row.candado || isNaN(val) || val === row.almacen) return;
-    await updateRowField(
-      row,
-      { colE: val },
-      (r) => {
-        const bal = val - r.salida + r.nave7;
-        return { ...r, almacen: val, newsoft: bal, dif: bal - r.ns };
-      },
-      val,
-      `Cantidad Inventario (Col E) del ítem ${row.codigo} actualizada a ${val}.`
-    );
+    if (row.candado || isNaN(val)) return;
+    setRowDraft((prev) => {
+      const next = { ...prev, almacen: val };
+      rowDraftRef.current = next;
+      return next;
+    });
   };
 
-  const handleSaveSalida = async (row: SheetRowItem) => {
+  const stageSalidaDraft = (row: SheetRowItem) => {
     setEditingSalidaRow(null);
     const val = parseFloat(editingSalidaValue);
-    if (row.candado || isNaN(val) || val === row.salida) return;
-    await updateRowField(
-      row,
-      { colG: val },
-      (r) => {
-        const bal = r.almacen - val + r.nave7;
-        return { ...r, salida: val, newsoft: bal, dif: bal - r.ns };
-      },
-      val,
-      `Salida del ítem ${row.codigo} actualizada a ${val}.`
-    );
+    if (row.candado || isNaN(val)) return;
+    setRowDraft((prev) => {
+      const next = { ...prev, salida: val };
+      rowDraftRef.current = next;
+      return next;
+    });
   };
 
-  const handleSaveNave7 = async (row: SheetRowItem) => {
+  const stageNave7Draft = (row: SheetRowItem) => {
     setEditingNave7Row(null);
     const val = parseFloat(editingNave7Value);
-    if (row.candado || isNaN(val) || val === row.nave7) return;
-    await updateRowField(
-      row,
-      { colN: val },
-      (r) => {
-        const bal = r.almacen - r.salida + val;
-        return { ...r, nave7: val, newsoft: bal, dif: bal - r.ns };
-      },
-      val,
-      `Cantidad Nave 7 del ítem ${row.codigo} actualizada a ${val}.`
-    );
+    if (row.candado || isNaN(val)) return;
+    setRowDraft((prev) => {
+      const next = { ...prev, nave7: val };
+      rowDraftRef.current = next;
+      return next;
+    });
   };
 
-  const handleSaveUbicacion = async (row: SheetRowItem) => {
+  const stageUbicacionDraft = (row: SheetRowItem) => {
     setEditingUbicacionRow(null);
     const val = editingUbicacionValue.trim().toUpperCase();
-    if (row.candado || !val || val === row.ubicacion.trim().toUpperCase()) return;
-    await updateRowField(
-      row,
-      { colH: val },
-      (r) => ({ ...r, ubicacion: val }),
-      undefined,
-      `Ubicación del ítem ${row.codigo} actualizada a ${val}.`
-    );
+    if (row.candado || !val) return;
+    setRowDraft((prev) => {
+      const next = { ...prev, ubicacion: val };
+      rowDraftRef.current = next;
+      return next;
+    });
   };
 
-  const handleSaveComment = async (row: SheetRowItem) => {
+  const stageCommentDraft = (row: SheetRowItem, saveNow = false) => {
     setEditingCommentRow(null);
     const val = editingCommentValue.trim();
-    if (val === row.comentario.trim()) return;
-    const sigueSoloNs = esSoloEnNetSuite(val);
-    const salioDeSoloNs = Boolean(row.soloEnNetSuite) && !sigueSoloNs;
-    const sigueEnRevision = row.validado && !row.candado && tieneMarcaRevision(val);
-    const salioDeRevision = row.enRevision && !sigueEnRevision;
-    await updateRowField(
-      row,
-      { colL: val, ...(row.candado ? { forceUnlock: true } : {}) },
-      (r) => ({
-        ...r,
-        comentario: val,
-        soloEnNetSuite: sigueSoloNs,
-        enRevision: sigueEnRevision,
-        cantidadActualizada: esCantidadActualizada(val),
-      }),
-      undefined,
-      salioDeSoloNs
-        ? `Etiqueta eliminada: el ítem ${row.codigo || row.item} pasó al filtro correspondiente.`
-        : salioDeRevision
-        ? `Comentario del ítem ${row.codigo} actualizado y cerrado de Revisión.`
-        : `Comentario del ítem ${row.codigo} actualizado en Google Sheets.`
-    );
+    const nextDraft = { ...rowDraftRef.current, comentario: val };
+    rowDraftRef.current = nextDraft;
+    setRowDraft(nextDraft);
+    if (saveNow) {
+      flushRowDraft(row.rowNumber);
+    }
   };
 
   // === Acciones masivas globales (secuenciales 1 en 1 para evitar colisiones en GAS) ===
@@ -3003,6 +3085,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   };
 
   const handleSelectFilterTab = (tab: DesgloseFilterTab) => {
+    flushRowDraft();
     setFilterStatus(tab);
     if (tab !== 'REVISION') {
       setRevisionUbicacionesSelected([]);
@@ -3082,6 +3165,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   };
 
   const handlePageJump = () => {
+    flushRowDraft();
     const pageNum = parseInt(inputPage, 10);
     if (!isNaN(pageNum)) {
       const validPage = Math.max(1, Math.min(pageNum, totalPages));
@@ -3209,7 +3293,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         </div>
       )}
 
-      {/* Overlay bloqueante de carga mientras se guarda en Google Sheets */}
+      {/* Overlay bloqueante de carga mientras se guarda en Google Sheets (no bloquea edición por fila) */}
       {isSavingOverlayActive && (
         <div className="fixed inset-0 z-[120] bg-[#0b0e14]/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="p-5 rounded-2xl bg-[#12161f] border border-emerald-500/40 shadow-[0_0_30px_rgba(16,185,129,0.25)] flex flex-col items-center gap-3 max-w-xs w-full text-center">
@@ -3454,6 +3538,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
               <select
                 value={pageSize}
                 onChange={(e) => {
+                  flushRowDraft();
                   setPageSize(Number(e.target.value));
                   setCurrentPage(1);
                 }}
@@ -3850,7 +3935,36 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 </tr>
               ) : (
                 paginatedItems.map((row) => {
-                  const isDifCero = tieneDiferenciaCero(row);
+                  const isRowDraftActive = activeEditRowNum === row.rowNumber;
+                  const isRowSavingBg = savingRowNums.includes(row.rowNumber);
+                  const effNs =
+                    isRowDraftActive && rowDraft.ns !== undefined ? rowDraft.ns : row.ns;
+                  const effAlmacen =
+                    isRowDraftActive && rowDraft.almacen !== undefined
+                      ? rowDraft.almacen
+                      : row.almacen;
+                  const effSalida =
+                    isRowDraftActive && rowDraft.salida !== undefined
+                      ? rowDraft.salida
+                      : row.salida;
+                  const effNave7 =
+                    isRowDraftActive && rowDraft.nave7 !== undefined ? rowDraft.nave7 : row.nave7;
+                  const effNewsoft = isRowDraftActive
+                    ? effAlmacen - effSalida + effNave7
+                    : row.newsoft;
+                  const effDif = isRowDraftActive ? effNewsoft - effNs : row.dif;
+                  const effUbicacion =
+                    isRowDraftActive && rowDraft.ubicacion !== undefined
+                      ? rowDraft.ubicacion
+                      : row.ubicacion;
+                  const effComentario =
+                    isRowDraftActive && rowDraft.comentario !== undefined
+                      ? rowDraft.comentario
+                      : row.comentario;
+
+                  const isDifCero = isRowDraftActive
+                    ? effNewsoft - effNs === 0
+                    : tieneDiferenciaCero(row);
                   const isRowUpdating = updatingRow === row.rowNumber;
                   const isDigitadoUpdating = updatingDigitadoRow === row.rowNumber;
                   const isSendingSlack = sendingSlackRow === row.rowNumber;
@@ -3871,7 +3985,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                         rowRefs.current[row.rowNumber] = el;
                       }}
                       className={`transition-colors ${
-                        isRowSelected
+                        isRowDraftActive
+                          ? 'bg-emerald-500/10 ring-1 ring-inset ring-emerald-400/40'
+                          : isRowSelected
                           ? 'bg-cyan-500/15'
                           : highlightedRowNum === row.rowNumber
                           ? matchedLote
@@ -3888,7 +4004,11 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                     >
                       <td className="py-2.5 px-3">
                         <div className="flex flex-col items-start gap-1">
-                          {row.soloEnNetSuite ? (
+                          {isRowSavingBg ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-black text-cyan-300 bg-cyan-500/15 px-2 py-0.5 rounded border border-cyan-400/40">
+                              <Loader2 className="w-3 h-3 animate-spin" /> Guardando...
+                            </span>
+                          ) : row.soloEnNetSuite ? (
                             <span className="inline-flex items-center gap-1 text-[10px] font-black text-indigo-300 bg-indigo-500/15 px-2 py-0.5 rounded border border-indigo-400/40">
                               <PackagePlus className="w-3 h-3" /> Solo NetSuite
                             </span>
@@ -4067,9 +4187,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                             autoFocus
                             value={editingNsValue}
                             onChange={(e) => setEditingNsValue(e.target.value)}
-                            onBlur={() => handleSaveNetSuite(row)}
+                            onBlur={() => stageNsDraft(row)}
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter') handleSaveNetSuite(row);
+                              if (e.key === 'Enter') stageNsDraft(row);
                               if (e.key === 'Escape') setEditingNsRow(null);
                             }}
                             className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-indigo-400 rounded-lg outline-none [appearance:textfield]"
@@ -4078,8 +4198,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                           <div
                             onClick={() => {
                               if (!row.candado && !isRowUpdating) {
+                                activateRowForEdit(row.rowNumber);
                                 setEditingNsRow(row.rowNumber);
-                                setEditingNsValue(String(row.ns));
+                                setEditingNsValue(String(effNs));
                               }
                             }}
                             className={`inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg ${
@@ -4088,7 +4209,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                                 : 'text-gray-200 hover:bg-indigo-500/15 hover:text-indigo-300 cursor-pointer group'
                             }`}
                           >
-                            <span>{row.ns.toLocaleString()}</span>
+                            <span>{effNs.toLocaleString()}</span>
                             {!row.candado && (
                               <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100 text-indigo-400" />
                             )}
@@ -4103,9 +4224,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                             autoFocus
                             value={editingAlmacenValue}
                             onChange={(e) => setEditingAlmacenValue(e.target.value)}
-                            onBlur={() => handleSaveAlmacen(row)}
+                            onBlur={() => stageAlmacenDraft(row)}
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter') handleSaveAlmacen(row);
+                              if (e.key === 'Enter') stageAlmacenDraft(row);
                               if (e.key === 'Escape') setEditingAlmacenRow(null);
                             }}
                             className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-emerald-400 rounded-lg outline-none [appearance:textfield]"
@@ -4114,8 +4235,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                           <div
                             onClick={() => {
                               if (!row.candado && !isRowUpdating) {
+                                activateRowForEdit(row.rowNumber);
                                 setEditingAlmacenRow(row.rowNumber);
-                                setEditingAlmacenValue(String(row.almacen));
+                                setEditingAlmacenValue(String(effAlmacen));
                               }
                             }}
                             className={`inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg ${
@@ -4124,7 +4246,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                                 : 'text-emerald-300 hover:bg-emerald-500/15 cursor-pointer group'
                             }`}
                           >
-                            <span>{row.almacen.toLocaleString()}</span>
+                            <span>{effAlmacen.toLocaleString()}</span>
                             {!row.candado && (
                               <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100 text-emerald-400" />
                             )}
@@ -4139,9 +4261,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                             autoFocus
                             value={editingSalidaValue}
                             onChange={(e) => setEditingSalidaValue(e.target.value)}
-                            onBlur={() => handleSaveSalida(row)}
+                            onBlur={() => stageSalidaDraft(row)}
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter') handleSaveSalida(row);
+                              if (e.key === 'Enter') stageSalidaDraft(row);
                               if (e.key === 'Escape') setEditingSalidaRow(null);
                             }}
                             className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-rose-400 rounded-lg outline-none [appearance:textfield]"
@@ -4150,19 +4272,20 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                           <div
                             onClick={() => {
                               if (!row.candado && !isRowUpdating) {
+                                activateRowForEdit(row.rowNumber);
                                 setEditingSalidaRow(row.rowNumber);
-                                setEditingSalidaValue(String(row.salida));
+                                setEditingSalidaValue(String(effSalida));
                               }
                             }}
                             className={`inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg ${
                               row.candado
                                 ? 'text-gray-400'
-                                : row.salida > 0
+                                : effSalida > 0
                                 ? 'text-rose-300 hover:bg-rose-500/15 cursor-pointer group font-bold'
                                 : 'text-gray-400 hover:bg-rose-500/15 hover:text-rose-300 cursor-pointer group'
                             }`}
                           >
-                            <span>{row.salida.toLocaleString()}</span>
+                            <span>{effSalida.toLocaleString()}</span>
                             {!row.candado && (
                               <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100 text-rose-400" />
                             )}
@@ -4177,9 +4300,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                             autoFocus
                             value={editingNave7Value}
                             onChange={(e) => setEditingNave7Value(e.target.value)}
-                            onBlur={() => handleSaveNave7(row)}
+                            onBlur={() => stageNave7Draft(row)}
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter') handleSaveNave7(row);
+                              if (e.key === 'Enter') stageNave7Draft(row);
                               if (e.key === 'Escape') setEditingNave7Row(null);
                             }}
                             className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-purple-400 rounded-lg outline-none [appearance:textfield]"
@@ -4188,19 +4311,20 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                           <div
                             onClick={() => {
                               if (!row.candado && !isRowUpdating) {
+                                activateRowForEdit(row.rowNumber);
                                 setEditingNave7Row(row.rowNumber);
-                                setEditingNave7Value(String(row.nave7));
+                                setEditingNave7Value(String(effNave7));
                               }
                             }}
                             className={`inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg ${
                               row.candado
                                 ? 'text-gray-400'
-                                : row.nave7 > 0
+                                : effNave7 > 0
                                 ? 'text-purple-300 hover:bg-purple-500/15 cursor-pointer group font-bold'
                                 : 'text-gray-400 hover:bg-purple-500/15 hover:text-purple-300 cursor-pointer group'
                             }`}
                           >
-                            <span>{row.nave7.toLocaleString()}</span>
+                            <span>{effNave7.toLocaleString()}</span>
                             {!row.candado && (
                               <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100 text-purple-400" />
                             )}
@@ -4213,25 +4337,25 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                           <span
                             className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg border font-black ${matchedLote.theme.badgeBg} ${matchedLote.theme.badgeBorder} ${matchedLote.theme.badgeText}`}
                           >
-                            <span>{row.newsoft.toLocaleString()}</span>
+                            <span>{effNewsoft.toLocaleString()}</span>
                             <span className="text-[10px] opacity-90">({matchedLote.initials})</span>
                           </span>
                         ) : (
-                          <span className="text-[#00f2fe]">{row.newsoft.toLocaleString()}</span>
+                          <span className="text-[#00f2fe]">{effNewsoft.toLocaleString()}</span>
                         )}
                       </td>
 
                       <td className="py-2.5 px-3 text-right font-mono">
-                        {typeof row.dif === 'number' && row.dif > 0 ? (
-                          <span className="text-amber-400 font-bold">+{row.dif}</span>
-                        ) : typeof row.dif === 'number' && row.dif < 0 ? (
-                          <span className="text-rose-400 font-bold">{row.dif}</span>
-                        ) : typeof row.dif === 'string' &&
-                          (row.dif.includes('Restar') ||
-                            row.dif.includes('Agregar') ||
-                            row.dif.includes('No')) ? (
+                        {typeof effDif === 'number' && effDif > 0 ? (
+                          <span className="text-amber-400 font-bold">+{effDif}</span>
+                        ) : typeof effDif === 'number' && effDif < 0 ? (
+                          <span className="text-rose-400 font-bold">{effDif}</span>
+                        ) : typeof effDif === 'string' &&
+                          (effDif.includes('Restar') ||
+                            effDif.includes('Agregar') ||
+                            effDif.includes('No')) ? (
                           <span className="text-rose-400 font-bold text-[10px] bg-rose-500/10 px-1.5 py-0.5 rounded border border-rose-500/20">
-                            {row.dif}
+                            {effDif}
                           </span>
                         ) : (
                           <span className="text-emerald-400 font-bold">0</span>
@@ -4245,9 +4369,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                             autoFocus
                             value={editingUbicacionValue}
                             onChange={(e) => setEditingUbicacionValue(e.target.value.toUpperCase())}
-                            onBlur={() => handleSaveUbicacion(row)}
+                            onBlur={() => stageUbicacionDraft(row)}
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter') handleSaveUbicacion(row);
+                              if (e.key === 'Enter') stageUbicacionDraft(row);
                               if (e.key === 'Escape') setEditingUbicacionRow(null);
                             }}
                             className="w-24 px-2 py-1 font-bold text-white uppercase bg-[#0d1017] border border-amber-400 rounded-lg outline-none"
@@ -4256,8 +4380,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                           <div
                             onClick={() => {
                               if (!row.candado && !isRowUpdating) {
+                                activateRowForEdit(row.rowNumber);
                                 setEditingUbicacionRow(row.rowNumber);
-                                setEditingUbicacionValue(row.ubicacion === '-' ? '' : row.ubicacion);
+                                setEditingUbicacionValue(effUbicacion === '-' ? '' : effUbicacion);
                               }
                             }}
                             className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg ${
@@ -4266,7 +4391,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                                 : 'text-gray-300 hover:bg-amber-500/15 hover:text-amber-300 cursor-pointer group'
                             }`}
                           >
-                            <span>{row.ubicacion}</span>
+                            <span>{effUbicacion}</span>
                             {!row.candado && (
                               <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100 text-amber-400" />
                             )}
@@ -4281,9 +4406,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                             autoFocus
                             value={editingCommentValue}
                             onChange={(e) => setEditingCommentValue(e.target.value)}
-                            onBlur={() => handleSaveComment(row)}
+                            onBlur={() => stageCommentDraft(row, false)}
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter') handleSaveComment(row);
+                              if (e.key === 'Enter') stageCommentDraft(row, true);
                               if (e.key === 'Escape') setEditingCommentRow(null);
                             }}
                             className="w-full px-2 py-1 text-xs text-white bg-[#0d1017] border border-amber-400 rounded-lg outline-none"
@@ -4292,11 +4417,12 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                           <div
                             onClick={() => {
                               if (!isRowUpdating) {
+                                activateRowForEdit(row.rowNumber);
                                 setEditingCommentRow(row.rowNumber);
-                                setEditingCommentValue(row.comentario);
+                                setEditingCommentValue(effComentario);
                               }
                             }}
-                            title="Clic para editar comentario"
+                            title="Clic para editar comentario (Enter guarda toda la fila)"
                             className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg cursor-pointer group ${
                               row.enRevision
                                 ? 'text-orange-300 hover:bg-orange-500/15 font-semibold'
@@ -4306,7 +4432,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                             }`}
                           >
                             <span className="truncate">
-                              {row.comentario || <span className="text-gray-600">—</span>}
+                              {effComentario || <span className="text-gray-600">—</span>}
                             </span>
                             <Edit2 className="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-100 text-amber-400" />
                           </div>
@@ -4392,14 +4518,20 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             </div>
             <div className="flex items-center gap-1">
               <button
-                onClick={() => setCurrentPage((p) => Math.max(p - 1, 1))}
+                onClick={() => {
+                  flushRowDraft();
+                  setCurrentPage((p) => Math.max(p - 1, 1));
+                }}
                 disabled={currentPage === 1}
                 className="p-1.5 rounded-lg border border-white/10 hover:bg-white/5 disabled:opacity-30 text-white cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
               <button
-                onClick={() => setCurrentPage((p) => Math.min(p + 1, totalPages))}
+                onClick={() => {
+                  flushRowDraft();
+                  setCurrentPage((p) => Math.min(p + 1, totalPages));
+                }}
                 disabled={currentPage === totalPages}
                 className="p-1.5 rounded-lg border border-white/10 hover:bg-white/5 disabled:opacity-30 text-white cursor-pointer"
               >
