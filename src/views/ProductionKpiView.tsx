@@ -31,9 +31,10 @@ import {
   Monitor,
 } from 'lucide-react';
 import { supabase } from '../data/supabaseClient';
-import { ProductionActivityLog } from '../types';
+import { ProductionActivityLog, ProductionKpiModule } from '../types';
 import {
   PROD_ACTIVITY_GLOBAL_ID,
+  PROD_KPI_TABLE,
   PROD_PRESENCE_PREFIX,
   PROD_ACTIVITY_LOCAL_CACHE,
   PROD_PRESENCE_LOCAL_CACHE,
@@ -348,29 +349,39 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
 
       const now = Date.now();
       if (supabase) {
-        const [{ data: actRow }, { data: presRows }, { data: hiddenRow }, { data: avatarsRow }] =
-          await Promise.all([
-            supabase
-              .from('boombah_announcements')
-              .select('message')
-              .eq('id', PROD_ACTIVITY_GLOBAL_ID)
-              .maybeSingle(),
-            supabase
-              .from('boombah_announcements')
-              .select('id, message, updated_at')
-              .like('id', `${PROD_PRESENCE_PREFIX}%`)
-              .eq('active', true),
-            supabase
-              .from('boombah_announcements')
-              .select('message')
-              .eq('id', PROD_HIDDEN_USERS_DOC_ID)
-              .maybeSingle(),
-            supabase
-              .from('boombah_announcements')
-              .select('message')
-              .eq('id', GLOBAL_USER_AVATARS_DOC_ID)
-              .maybeSingle(),
-          ]);
+        const [
+          { data: actRow },
+          { data: presRows },
+          { data: hiddenRow },
+          { data: avatarsRow },
+          kpiTableRes,
+        ] = await Promise.all([
+          supabase
+            .from('boombah_announcements')
+            .select('message')
+            .eq('id', PROD_ACTIVITY_GLOBAL_ID)
+            .maybeSingle(),
+          supabase
+            .from('boombah_announcements')
+            .select('id, message, updated_at')
+            .like('id', `${PROD_PRESENCE_PREFIX}%`)
+            .eq('active', true),
+          supabase
+            .from('boombah_announcements')
+            .select('message')
+            .eq('id', PROD_HIDDEN_USERS_DOC_ID)
+            .maybeSingle(),
+          supabase
+            .from('boombah_announcements')
+            .select('message')
+            .eq('id', GLOBAL_USER_AVATARS_DOC_ID)
+            .maybeSingle(),
+          supabase
+            .from(PROD_KPI_TABLE)
+            .select('id, usuario, accion, modulo, orden, detalle, cantidad, fecha, timestamp')
+            .order('timestamp', { ascending: false })
+            .catch(() => null),
+        ]);
 
         if (avatarsRow?.message) {
           try {
@@ -411,25 +422,49 @@ export const ProductionKpiView: React.FC<ProductionKpiViewProps> = ({
           } catch {}
         }
 
+        const remoteFromTable: ProductionActivityLog[] = [];
+        if (kpiTableRes && Array.isArray(kpiTableRes.data)) {
+          for (const row of kpiTableRes.data) {
+            if (!row || !row.id) continue;
+            const ts = Number(row.timestamp) || 0;
+            const dt = new Date(ts);
+            remoteFromTable.push({
+              id: String(row.id),
+              timestamp: ts,
+              dateStr: String(row.fecha || ''),
+              hour: ts > 0 ? dt.getHours() : 0,
+              user: String(row.usuario || 'JMERCADO'),
+              module: String(row.modulo || 'WORKSPACE') as ProductionKpiModule,
+              action: String(row.accion || 'EDICION') as ProductionActivityLog['action'],
+              po: row.orden ? String(row.orden) : undefined,
+              pieces: Number(row.cantidad) || 0,
+              details: row.detalle ? String(row.detalle) : undefined,
+            });
+          }
+        }
+
+        let remoteLegacy: ProductionActivityLog[] = [];
         if (actRow?.message) {
           try {
-            const remote = JSON.parse(actRow.message);
-            if (Array.isArray(remote)) {
-              setLogs((prev) => {
-                const map = new Map<string, ProductionActivityLog>();
-                for (const item of [...remote, ...prev]) {
-                  if (item?.id) map.set(item.id, item);
-                }
-                const sorted = Array.from(map.values()).sort(
-                  (a, b) => (b.timestamp || 0) - (a.timestamp || 0)
-                );
-                try {
-                  localStorage.setItem(PROD_ACTIVITY_LOCAL_CACHE, JSON.stringify(sorted));
-                } catch {}
-                return sorted;
-              });
-            }
+            const parsed = JSON.parse(actRow.message);
+            if (Array.isArray(parsed)) remoteLegacy = parsed;
           } catch {}
+        }
+
+        if (remoteFromTable.length > 0 || remoteLegacy.length > 0) {
+          setLogs((prev) => {
+            const map = new Map<string, ProductionActivityLog>();
+            for (const item of [...remoteFromTable, ...remoteLegacy, ...prev]) {
+              if (item?.id) map.set(item.id, item);
+            }
+            const sorted = Array.from(map.values()).sort(
+              (a, b) => (b.timestamp || 0) - (a.timestamp || 0)
+            );
+            try {
+              localStorage.setItem(PROD_ACTIVITY_LOCAL_CACHE, JSON.stringify(sorted));
+            } catch {}
+            return sorted;
+          });
         }
 
         if (Array.isArray(presRows)) {
