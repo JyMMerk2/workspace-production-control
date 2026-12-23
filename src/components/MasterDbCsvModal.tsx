@@ -13,10 +13,15 @@ import {
   PlusCircle,
   Replace,
   HelpCircle,
+  History,
+  KeyRound,
+  ShieldCheck,
+  Lock,
 } from 'lucide-react';
 import { CUADRE_F_APPS_SCRIPT_URL } from './cuadreF/cuadreFTypes';
 import { CUADRE_M_APPS_SCRIPT_URL } from './cuadreM/cuadreMTypes';
 import { logInventoryBulkUploadActivity } from '../utils/productionActivityTracker';
+import { supabase } from '../data/supabaseClient';
 
 export interface MasterSheetMeta {
   name: string;
@@ -47,9 +52,35 @@ interface ProgresoUploadReport {
   timestamp: string;
 }
 
+interface NetSuiteSyncSummary {
+  success: boolean;
+  dryRun: boolean;
+  backupName?: string;
+  totalEnReporte: number;
+  sinCambios: number;
+  soloColDActualizados: number;
+  movidosAActualizados: number;
+  soloEnNetSuite: number;
+  noEncontrados: number;
+  muestraSoloEnNetSuite?: { name: string; qty: number }[];
+  muestraNoEncontrados?: { fila: number; codigo: string; item: string; ns: number }[];
+  message?: string;
+  error?: string;
+}
+
+interface InventoryBackupItem {
+  name: string;
+  label: string;
+  rowCount: number;
+  lastRow: number;
+}
+
 type DuplicateQtyPolicy = 'ASK' | 'ADD' | 'REPLACE';
 
 const INVENTORY_PROGRESO_SHEET = 'PROGRESO (Inventario Nave 6)';
+const INVENTORY_NETSUITE_SYNC_SHEET = 'ACTUALIZAR QTY NETSUITE (PROGRESO)';
+const MASTER_PIN = '030621';
+const NETSUITE_SYNC_LOCK_ID = 'global_nave6_netsuite_sync_lock';
 
 const FIXED_MASTER_SHEET_NAMES: string[] = [
   'PO_NS FullDye & Apparel',
@@ -61,6 +92,7 @@ const FIXED_MASTER_SHEET_NAMES: string[] = [
   'CustomizationQueue2Results',
   'META',
   INVENTORY_PROGRESO_SHEET,
+  INVENTORY_NETSUITE_SYNC_SHEET,
 ];
 
 const SHEETS_CACHE_KEY = 'boombah_master_sheets_counts_v1';
@@ -71,6 +103,11 @@ function isInventoryProgresoSheet(sheetName: string): boolean {
   return upper === INVENTORY_PROGRESO_SHEET.toUpperCase() || upper === 'PROGRESO';
 }
 
+function isInventoryNetSuiteSyncSheet(sheetName: string): boolean {
+  const upper = (sheetName || '').trim().toUpperCase();
+  return upper === INVENTORY_NETSUITE_SYNC_SHEET.toUpperCase();
+}
+
 function isPoNsOrCapturaSheet(sheetName: string): boolean {
   const upper = (sheetName || '').trim().toUpperCase();
   return (
@@ -78,6 +115,23 @@ function isPoNsOrCapturaSheet(sheetName: string): boolean {
     upper === 'PO_NS MOCHILAS' ||
     upper === 'CAPTURA'
   );
+}
+
+async function setInventorySyncLock(active: boolean, userLabel: string, message?: string) {
+  try {
+    if (!supabase) return;
+    await supabase.from('boombah_announcements').upsert({
+      id: NETSUITE_SYNC_LOCK_ID,
+      message: active
+        ? message ||
+          `Actualización de cantidades de NetSuite en proceso por ${userLabel}. Edición pausada temporalmente...`
+        : 'Sin bloqueo activo',
+      active,
+      priority: active ? 'URGENTE' : 'AVISO',
+      updated_by: userLabel,
+      updated_at: new Date().toISOString(),
+    });
+  } catch {}
 }
 
 async function syncMasterTablesToOperationalBooks(uploadedSheet: string): Promise<void> {
@@ -138,6 +192,7 @@ function buildOrderedSheetsList(
         item &&
         item.name &&
         !item.name.startsWith('_') &&
+        !item.name.startsWith('BACKUP_PROGRESO_') &&
         !orderedNames.includes(item.name)
       ) {
         orderedNames.push(item.name);
@@ -211,6 +266,80 @@ function splitRecordsIntoSafeBatches(records: string[]): string[] {
     batches.push(records.slice(i, i + ROWS_PER_BATCH).join('\n'));
   }
   return batches;
+}
+
+function printNetSuiteSyncSummary(summary: NetSuiteSyncSummary, fileName: string) {
+  const win = window.open('', '_blank', 'width=920,height=700');
+  if (!win) return;
+  const esc = (s: any) =>
+    String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+
+  const soloRows = (summary.muestraSoloEnNetSuite || [])
+    .map(
+      (it, i) => `<tr><td>${i + 1}</td><td><b>${esc(it.name)}</b></td><td style="text-align:right">${esc(it.qty)}</td></tr>`
+    )
+    .join('');
+
+  const missingRows = (summary.muestraNoEncontrados || [])
+    .map(
+      (it, i) =>
+        `<tr><td>${i + 1}</td><td>${esc(it.fila)}</td><td>${esc(it.codigo)}</td><td>${esc(it.item)}</td><td style="text-align:right">${esc(it.ns)}</td></tr>`
+    )
+    .join('');
+
+  win.document.write(`
+    <!doctype html>
+    <html lang="es">
+    <head>
+      <meta charset="utf-8" />
+      <title>Resumen Actualización NetSuite - PROGRESO</title>
+      <style>
+        body { font-family: Arial, sans-serif; color: #111; margin: 24px; font-size: 12px; }
+        h1 { font-size: 18px; margin: 0 0 4px; }
+        .meta { color: #555; margin-bottom: 16px; }
+        .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 18px; }
+        .card { border: 1px solid #ccc; border-radius: 6px; padding: 10px; }
+        .num { font-size: 20px; font-weight: bold; }
+        table { width: 100%; border-collapse: collapse; margin-top: 8px; margin-bottom: 16px; }
+        th, td { border: 1px solid #ddd; padding: 6px 8px; text-align: left; }
+        th { background: #f3f4f6; font-size: 11px; text-transform: uppercase; }
+        @media print { .no-print { display: none; } }
+      </style>
+    </head>
+    <body>
+      <div class="no-print" style="text-align:right;margin-bottom:10px;">
+        <button onclick="window.print()" style="padding:8px 16px;font-weight:bold;cursor:pointer;">Imprimir / Guardar PDF</button>
+      </div>
+      <h1>Resumen de Actualización Qty NetSuite — PROGRESO</h1>
+      <div class="meta">
+        Archivo: ${esc(fileName || 'NetSuite Report')} • Modo: ${summary.dryRun ? 'SIMULACIÓN (PREVIA)' : 'APLICADO EN SHEETS'}
+        ${summary.backupName ? ` • Backup: <b>${esc(summary.backupName)}</b>` : ''}
+      </div>
+      <div class="grid">
+        <div class="card"><div>Total en Reporte</div><div class="num">${summary.totalEnReporte}</div></div>
+        <div class="card"><div>Sin Cambios</div><div class="num">${summary.sinCambios}</div></div>
+        <div class="card"><div>Solo Col D (Cuadran)</div><div class="num">${summary.soloColDActualizados}</div></div>
+        <div class="card"><div>Movidos a Actualizadas</div><div class="num">${summary.movidosAActualizados}</div></div>
+        <div class="card"><div>Nuevos (Solo en NetSuite)</div><div class="num">${summary.soloEnNetSuite}</div></div>
+        <div class="card"><div>No Encontrados en Reporte</div><div class="num">${summary.noEncontrados}</div></div>
+      </div>
+      ${
+        soloRows
+          ? `<h3>Muestra Solo en NetSuite</h3><table><thead><tr><th>#</th><th>Name</th><th>Location On Hand</th></tr></thead><tbody>${soloRows}</tbody></table>`
+          : ''
+      }
+      ${
+        missingRows
+          ? `<h3>Muestra No Encontrados en NetSuite (hoja NO_ENCONTRADOS)</h3><table><thead><tr><th>#</th><th>Fila</th><th>Código</th><th>Item</th><th>NS Actual</th></tr></thead><tbody>${missingRows}</tbody></table>`
+          : ''
+      }
+    </body>
+    </html>
+  `);
+  win.document.close();
 }
 
 function printProgresoReport(report: ProgresoUploadReport) {
@@ -453,7 +582,11 @@ export const MasterDbCsvDropdown: React.FC<MasterDbCsvDropdownProps> = ({
               >
                 <span className="font-bold truncate">{sh.name}</span>
                 <span className="text-[10px] font-mono text-gray-400 ml-2 shrink-0">
-                  {sh.rowCount > 0 ? `${sh.rowCount} filas` : 'CSV'}
+                  {isInventoryNetSuiteSyncSheet(sh.name)
+                    ? 'SYNC'
+                    : sh.rowCount > 0
+                    ? `${sh.rowCount} filas`
+                    : 'CSV'}
                 </span>
               </button>
             ))}
@@ -498,7 +631,26 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   const [progressText, setProgressText] = useState<string>('');
   const [uploadReport, setUploadReport] = useState<ProgresoUploadReport | null>(null);
   const [reportTab, setReportTab] = useState<'FAILED' | 'UPDATED' | 'ADDED'>('FAILED');
+
+  // === Estados para ACTUALIZAR QTY NETSUITE + RESTAURAR BACKUP ===
+  const [nsSummary, setNsSummary] = useState<NetSuiteSyncSummary | null>(null);
+  const [isRestoreModalOpen, setIsRestoreModalOpen] = useState<boolean>(false);
+  const [backupsList, setBackupsList] = useState<InventoryBackupItem[]>([]);
+  const [loadingBackups, setLoadingBackups] = useState<boolean>(false);
+  const [selectedBackupName, setSelectedBackupName] = useState<string>('');
+  const [restorePinInput, setRestorePinInput] = useState<string>('');
+  const [restorePinError, setRestorePinError] = useState<boolean>(false);
+  const [restoringBackup, setRestoringBackup] = useState<boolean>(false);
+
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const activeUserLabel = (
+    sessionStorage.getItem('authenticated_user') ||
+    localStorage.getItem('authenticated_user') ||
+    'OPERADOR'
+  )
+    .trim()
+    .toUpperCase();
 
   useEffect(() => {
     if (!isOpen) return;
@@ -516,6 +668,10 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     setConfirmSmallContractsOverride(false);
     setProgressText('');
     setUploadReport(null);
+    setNsSummary(null);
+    setIsRestoreModalOpen(false);
+    setRestorePinInput('');
+    setRestorePinError(false);
 
     (async () => {
       try {
@@ -537,10 +693,120 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     setConfirmSmallContractsOverride(false);
   }, [targetSheet, uploadMode, parsedRecords]);
 
+  const handleOpenRestoreBackups = async () => {
+    setIsRestoreModalOpen(true);
+    setSelectedBackupName('');
+    setRestorePinInput('');
+    setRestorePinError(false);
+    setLoadingBackups(true);
+    try {
+      const res = await fetch(`${appsScriptUrl}?action=GET_INVENTARIO_BACKUPS`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.success && Array.isArray(data.backups)) {
+          setBackupsList(data.backups);
+          if (data.backups.length > 0) setSelectedBackupName(data.backups[0].name);
+        }
+      }
+    } catch {} finally {
+      setLoadingBackups(false);
+    }
+  };
+
+  const handleConfirmRestoreBackup = async () => {
+    if (restorePinInput.trim() !== MASTER_PIN || !selectedBackupName) {
+      setRestorePinError(true);
+      return;
+    }
+    setRestoringBackup(true);
+    setRestorePinError(false);
+    try {
+      await setInventorySyncLock(
+        true,
+        activeUserLabel,
+        `Restaurando versión de seguridad (${selectedBackupName}) en PROGRESO...`
+      );
+      const res = await fetch(appsScriptUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'RESTORE_INVENTARIO_BACKUP',
+          backupName: selectedBackupName,
+        }),
+      });
+      const data = await res.json();
+      if (data && data.success) {
+        setIsRestoreModalOpen(false);
+        onClose();
+        onUploadSuccess(
+          INVENTORY_NETSUITE_SYNC_SHEET,
+          data.message || `PROGRESO restaurado desde ${selectedBackupName}.`
+        );
+      } else {
+        onUploadError(data?.error || 'No se pudo restaurar el backup seleccionado.');
+      }
+    } catch (err: any) {
+      onUploadError('Error al restaurar backup: ' + (err.message || String(err)));
+    } finally {
+      await setInventorySyncLock(false, activeUserLabel);
+      setRestoringBackup(false);
+    }
+  };
+
+  const handleRunNetSuiteSync = async (dryRun: boolean) => {
+    if (parsedRecords.length === 0 || uploading) return;
+    setUploading(true);
+    setProgressText(
+      dryRun
+        ? 'Simulando cruce contra PROGRESO (sin modificar datos)...'
+        : 'Creando backup automático y actualizando PROGRESO...'
+    );
+
+    try {
+      if (!dryRun) {
+        await setInventorySyncLock(true, activeUserLabel);
+      }
+      const { encoded, isGzip } = await compressCsvForUpload(parsedRecords.join('\n'));
+      const res = await fetch(appsScriptUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'SYNC_NETSUITE_INVENTARIO',
+          gzip: isGzip,
+          data: encoded,
+          dryRun,
+          usuario: activeUserLabel,
+        }),
+      });
+      const data = (await res.json()) as NetSuiteSyncSummary;
+      if (data && data.success) {
+        setNsSummary(data);
+        if (!dryRun) {
+          onUploadSuccess(
+            INVENTORY_NETSUITE_SYNC_SHEET,
+            data.message ||
+              `Actualización NetSuite aplicada. Movidos a Actualizadas: ${data.movidosAActualizados}, Nuevos: ${data.soloEnNetSuite}.`
+          );
+        }
+      } else {
+        onUploadError(data?.error || 'Error al procesar el archivo de NetSuite.');
+      }
+    } catch (err: any) {
+      onUploadError('Error de conexión con Apps Script: ' + (err.message || String(err)));
+    } finally {
+      if (!dryRun) {
+        await setInventorySyncLock(false, activeUserLabel);
+      }
+      setUploading(false);
+      setProgressText('');
+    }
+  };
+
   const handleFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setFileName(file.name);
+    setNsSummary(null);
 
     const reader = new FileReader();
     reader.onload = (ev) => {
@@ -765,6 +1031,10 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   };
 
   const handleConfirmUpload = () => {
+    if (isInventoryNetSuiteSyncSheet(targetSheet)) {
+      handleRunNetSuiteSync(true);
+      return;
+    }
     const isProgreso = isInventoryProgresoSheet(targetSheet);
     if (isProgreso && duplicateQtyPolicy === 'ASK') {
       setPendingUploadRecords(parsedRecords);
@@ -826,6 +1096,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   if (!isOpen) return null;
 
   const isProgreso = isInventoryProgresoSheet(targetSheet);
+  const isNetSuiteSync = isInventoryNetSuiteSyncSheet(targetSheet);
   const isCaptura = targetSheet.toUpperCase() === 'CAPTURA';
   const isPoNsSheet =
     targetSheet.toUpperCase() === 'PO_NS FULLDYE & APPAREL' ||
@@ -1055,7 +1326,9 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
         <div className="flex items-center justify-between border-b border-white/10 pb-3">
           <span className="text-xs font-black uppercase text-emerald-300 flex items-center gap-2">
             <Database className="w-4 h-4" />
-            {isProgreso
+            {isNetSuiteSync
+              ? 'Actualizar Qty NetSuite (PROGRESO)'
+              : isProgreso
               ? 'Agregar Nuevos Ítems a Inventario (PROGRESO)'
               : 'Actualizar Pestaña en BOOMBAH_DB_MAESTRA_PRODUCCION'}
           </span>
@@ -1078,6 +1351,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
               onChange={(e) => {
                 const next = e.target.value;
                 setTargetSheet(next);
+                setNsSummary(null);
                 if (isInventoryProgresoSheet(next)) {
                   setUploadMode('APPEND');
                   setInventoryInitialStatus('UNCHECKED');
@@ -1090,13 +1364,85 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
             >
               {sheetsList.map((sh) => (
                 <option key={sh.name} value={sh.name}>
-                  {sh.name} {sh.rowCount > 0 ? `(${sh.rowCount} filas actuales)` : ''}
+                  {sh.name} {sh.rowCount > 0 && !isInventoryNetSuiteSyncSheet(sh.name) ? `(${sh.rowCount} filas actuales)` : ''}
                 </option>
               ))}
             </select>
           </div>
 
-          {isProgreso ? (
+          {isNetSuiteSync ? (
+            <div className="space-y-3">
+              <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-400/35 text-[11px] space-y-1.5 text-cyan-100">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-black uppercase text-cyan-300 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4" /> Actualización Segura + Backup Automático
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleOpenRestoreBackups}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-black border border-amber-400/50 text-[10px] font-black cursor-pointer"
+                  >
+                    <History className="w-3 h-3" />
+                    Restaurar Versión
+                  </button>
+                </div>
+                <p className="text-[10px] text-gray-300 leading-relaxed">
+                  • Cruza <b>Name</b> (exacto, sin 1ra/2da letra o tras <b>:</b>) y suma duplicados.<br />
+                  • Actualiza <b>Col D (NetSuite)</b>. Si difiere del <b>Total Balance Newsoft</b>, agrega <b>[NETSUITE ACTUALIZADO]</b> en Col L.<br />
+                  • Nuevos van a <b>Solo en NetSuite</b> y faltantes a <b>NO_ENCONTRADOS</b>.<br />
+                  • Bloquea temporalmente la edición solo en <b>Inventario</b> mientras guarda.
+                </p>
+              </div>
+
+              {nsSummary && (
+                <div className="p-3 rounded-xl bg-[#0d1017] border border-emerald-400/40 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-black uppercase text-emerald-300">
+                      {nsSummary.dryRun ? 'Vista Previa (Simulación)' : '¡Actualización Aplicada!'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => printNetSuiteSyncSummary(nsSummary, fileName)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-white/15 bg-white/5 hover:bg-white/15 text-[10px] font-bold text-gray-200 cursor-pointer"
+                    >
+                      <Printer className="w-3 h-3" /> Imprimir
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-center text-[10px]">
+                    <div className="p-2 rounded-lg bg-white/5">
+                      <div className="text-gray-400">En reporte</div>
+                      <div className="text-sm font-black text-white">{nsSummary.totalEnReporte.toLocaleString()}</div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-white/5">
+                      <div className="text-gray-400">Sin cambios</div>
+                      <div className="text-sm font-black text-gray-200">{nsSummary.sinCambios.toLocaleString()}</div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-emerald-500/15 border border-emerald-400/30">
+                      <div className="text-emerald-300">Solo Col D</div>
+                      <div className="text-sm font-black text-white">{nsSummary.soloColDActualizados.toLocaleString()}</div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-cyan-500/15 border border-cyan-400/30">
+                      <div className="text-cyan-300">A Actualizadas</div>
+                      <div className="text-sm font-black text-white">{nsSummary.movidosAActualizados.toLocaleString()}</div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-amber-500/15 border border-amber-400/30">
+                      <div className="text-amber-300">Solo en NetSuite</div>
+                      <div className="text-sm font-black text-white">{nsSummary.soloEnNetSuite.toLocaleString()}</div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-rose-500/15 border border-rose-400/30">
+                      <div className="text-rose-300">No encontrados</div>
+                      <div className="text-sm font-black text-white">{nsSummary.noEncontrados.toLocaleString()}</div>
+                    </div>
+                  </div>
+                  {nsSummary.backupName && (
+                    <div className="text-[10px] font-mono text-emerald-300">
+                      Backup creado: {nsSummary.backupName}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : isProgreso ? (
             <>
               <div className="space-y-2">
                 <label className="block text-[11px] font-bold text-gray-400">
@@ -1253,7 +1599,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
           <div>
             <label className="block text-[11px] font-bold text-gray-400 mb-1">
-              3. Seleccionar archivo CSV
+              {isNetSuiteSync ? '2. Seleccionar archivo CSV de NetSuite' : '3. Seleccionar archivo CSV'}
             </label>
             <input
               ref={inputRef}
@@ -1300,7 +1646,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
             </div>
           )}
 
-          {previewLines.length > 0 && (
+          {previewLines.length > 0 && !nsSummary && (
             <div className="bg-[#0d1017] border border-white/10 rounded-xl p-2.5 space-y-1">
               <div className="text-[10px] font-black uppercase text-emerald-300">
                 Vista previa ({parsedRecords.length.toLocaleString()} registros detectados):
@@ -1320,21 +1666,142 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
           >
             Cancelar
           </button>
-          <button
-            type="button"
-            disabled={
-              uploading ||
-              parsedRecords.length === 0 ||
-              (isSuspiciousContractsReplace && !confirmSmallContractsOverride)
-            }
-            onClick={handleConfirmUpload}
-            className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs cursor-pointer disabled:opacity-40"
-          >
-            <Upload className={`w-3.5 h-3.5 ${uploading ? 'animate-bounce' : ''}`} />
-            <span>{uploading ? progressText || 'Subiendo...' : 'Subir CSV Ahora'}</span>
-          </button>
+
+          {isNetSuiteSync && nsSummary && nsSummary.dryRun ? (
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => handleRunNetSuiteSync(false)}
+              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-black text-xs cursor-pointer disabled:opacity-40"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>{uploading ? progressText || 'Aplicando...' : 'Confirmar y Aplicar'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={
+                uploading ||
+                parsedRecords.length === 0 ||
+                (isSuspiciousContractsReplace && !confirmSmallContractsOverride)
+              }
+              onClick={handleConfirmUpload}
+              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs cursor-pointer disabled:opacity-40"
+            >
+              <Upload className={`w-3.5 h-3.5 ${uploading ? 'animate-bounce' : ''}`} />
+              <span>
+                {uploading
+                  ? progressText || 'Procesando...'
+                  : isNetSuiteSync
+                  ? 'Simular Cruce (Vista Previa)'
+                  : 'Subir CSV Ahora'}
+              </span>
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Modal de Restaurar Versión (Backup) con PIN Maestro */}
+      {isRestoreModalOpen && (
+        <div className="fixed inset-0 z-[10070] flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm">
+          <div className="bg-[#12161f] border border-amber-400/50 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <span className="text-xs font-black uppercase text-amber-300 flex items-center gap-2">
+                <History className="w-4 h-4" /> Restaurar Versión de PROGRESO
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsRestoreModalOpen(false)}
+                className="text-gray-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {loadingBackups ? (
+              <div className="py-6 text-center text-xs text-gray-300 flex items-center justify-center gap-2">
+                <RefreshCw className="w-4 h-4 animate-spin text-amber-400" />
+                <span>Buscando backups en Google Sheets...</span>
+              </div>
+            ) : backupsList.length === 0 ? (
+              <div className="py-6 text-center text-xs text-gray-400">
+                No hay backups disponibles todavía. Se crean automáticamente antes de cada actualización de NetSuite.
+              </div>
+            ) : (
+              <div className="space-y-3 text-xs">
+                <div className="space-y-1.5 max-h-40 overflow-y-auto custom-scrollbar">
+                  {backupsList.map((b) => (
+                    <label
+                      key={b.name}
+                      className={`flex items-center justify-between p-2.5 rounded-xl border cursor-pointer ${
+                        selectedBackupName === b.name
+                          ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                          : 'bg-[#0d1017] border-white/10 text-gray-300 hover:bg-white/5'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="radio"
+                          name="invBackup"
+                          checked={selectedBackupName === b.name}
+                          onChange={() => setSelectedBackupName(b.name)}
+                          className="accent-amber-400"
+                        />
+                        <div>
+                          <div className="font-mono font-bold text-white">{b.label}</div>
+                          <div className="text-[10px] text-gray-400">{b.rowCount.toLocaleString()} artículos</div>
+                        </div>
+                      </div>
+                    </label>
+                  ))}
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-gray-400 mb-1 flex items-center gap-1">
+                    <KeyRound className="w-3.5 h-3.5 text-amber-400" /> PIN Maestro para confirmar restauración
+                  </label>
+                  <input
+                    type="password"
+                    maxLength={6}
+                    value={restorePinInput}
+                    onChange={(e) => {
+                      setRestorePinInput(e.target.value);
+                      setRestorePinError(false);
+                    }}
+                    placeholder="••••••"
+                    className="w-full text-center text-lg tracking-[0.4em] py-2 rounded-xl bg-[#0d1017] border border-amber-500/40 text-white outline-none focus:border-amber-400 font-mono"
+                  />
+                  {restorePinError && (
+                    <p className="text-[11px] text-rose-400 font-bold mt-1 text-center">
+                      PIN incorrecto.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => setIsRestoreModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-white/10 text-xs font-bold text-gray-300 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              {backupsList.length > 0 && (
+                <button
+                  type="button"
+                  disabled={restoringBackup || !selectedBackupName}
+                  onClick={handleConfirmRestoreBackup}
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-black text-xs cursor-pointer disabled:opacity-40"
+                >
+                  {restoringBackup ? 'Restaurando...' : 'Restaurar Ahora'}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal de confirmación: ¿Sumar, Reemplazar o Ignorar ítems existentes? */}
       {showDuplicateConfirmModal && (
