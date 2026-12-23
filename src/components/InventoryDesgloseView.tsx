@@ -4,7 +4,6 @@ import {
   Search,
   RefreshCw,
   CheckCircle2,
-  Clock,
   ChevronLeft,
   ChevronRight,
   ChevronDown,
@@ -13,8 +12,6 @@ import {
   ExternalLink,
   X,
   AlertCircle,
-  ShieldCheck,
-  Edit2,
   AlertTriangle,
   Download,
   Send,
@@ -25,8 +22,6 @@ import {
   MapPin,
   History,
   Loader2,
-  Copy,
-  Check,
   MonitorCheck,
   Eraser,
 } from 'lucide-react';
@@ -90,49 +85,18 @@ import {
   DesgloseTrashModal,
   DesgloseSecurityModals,
 } from './inventory/DesgloseModals';
+import { DesgloseTableRow } from './inventory/DesgloseTableRow';
+import {
+  EditableColKey,
+  EDITABLE_COL_ORDER,
+  SYNC_LOCK_MAX_AGE_MS,
+  esCantidadActualizada,
+  limpiarEtiquetaActualizado,
+  tieneMarcaRevision,
+  esSoloEnNetSuite,
+} from './inventory/desgloseCommentHelpers';
 
 export type { Nave6ActivityEvent };
-
-type EditableColKey = 'ns' | 'almacen' | 'salida' | 'nave7' | 'ubicacion' | 'comentario';
-const EDITABLE_COL_ORDER: EditableColKey[] = [
-  'ns',
-  'almacen',
-  'salida',
-  'nave7',
-  'ubicacion',
-  'comentario',
-];
-
-const esCantidadActualizada = (comentario: string): boolean => {
-  const c = String(comentario || '');
-  return (
-    /\[CANTIDAD\s+(ACTUALIZAD|SUMAD)/i.test(c) ||
-    /\[NETSUITE\s+ACTUALIZAD/i.test(c) ||
-    /(?:cantid[a-z]{1,4}|qty)\s*(?:actualizad[oa]s?|sumad[oa]s?)/i.test(c) ||
-    /\bactualizad[oa]s?\b/i.test(c)
-  );
-};
-
-const limpiarEtiquetaActualizado = (comentario: string): string => {
-  return String(comentario || '')
-    .replace(/\[CANTIDAD\s+(ACTUALIZAD|SUMAD)[^\]]*\]/gi, '')
-    .replace(/\[NETSUITE\s+ACTUALIZAD[^\]]*\]/gi, '')
-    .replace(/(?:cantid[a-z]{1,4}|qty)\s*(?:actualizad[oa]s?|sumad[oa]s?)/gi, '')
-    .replace(/\bactualizad[oa]s?\b/gi, '')
-    .replace(/\s{2,}/g, ' ')
-    .replace(/^[\s\-•,|/]+|[\s\-•,|/]+$/g, '')
-    .trim();
-};
-
-const tieneMarcaRevision = (comentario: string): boolean => {
-  return /\[?revisi[óo]n/i.test(String(comentario || ''));
-};
-
-const esSoloEnNetSuite = (comentario: string): boolean => {
-  return /\[?solo\s+en\s+netsuite\]?/i.test(String(comentario || ''));
-};
-
-const SYNC_LOCK_MAX_AGE_MS = 5 * 60 * 1000;
 
 let cachedDesgloseItems: SheetRowItem[] = [];
 let cachedDesgloseVersion = '';
@@ -284,7 +248,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const [editingCommentRow, setEditingCommentRow] = useState<number | null>(null);
   const [editingCommentValue, setEditingCommentValue] = useState<string>('');
 
-  // === Edición rápida por fila en borrador (guarda todo junto al cambiar de ítem o llegar a la última columna) ===
+  // === Edición rápida por fila en borrador ===
   const [activeEditRowNum, setActiveEditRowNum] = useState<number | null>(null);
   const [rowDraft, setRowDraft] = useState<Partial<SheetRowItem>>({});
   const [savingRowNums, setSavingRowNums] = useState<number[]>([]);
@@ -508,7 +472,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
 
       try {
         if (supabase) {
-          // 1) Guardado permanente e ilimitado en nave6_kpi_activity
           const { error: kpiErr } = await supabase.from(NAVE6_KPI_TABLE).upsert(
             {
               id: nuevoEvento.id,
@@ -527,7 +490,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             console.warn('[KPI] Error guardando en nave6_kpi_activity:', kpiErr.message);
           }
 
-          // 2) Respaldo en boombah_announcements (global_nave6_season_activity)
           const { data } = await supabase
             .from('boombah_announcements')
             .select('message')
@@ -1128,87 +1090,93 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     };
   }, [loadDigitadoMeta]);
 
-  const persistDigitadoMeta = async (nextMap: Record<string, DigitadoMeta>) => {
-    setDigitadoMetaMap(nextMap);
-    try {
-      localStorage.setItem(DIGITADO_META_CACHE_KEY, JSON.stringify(nextMap));
-    } catch {}
-    try {
-      if (supabase) {
-        await supabase.from('boombah_announcements').upsert({
-          id: 'global_nave6_digitado_meta',
-          message: JSON.stringify(nextMap),
-          active: true,
-          priority: 'AVISO',
-          updated_by: activeUserLabel,
-          updated_at: new Date().toISOString(),
-        });
-      }
-    } catch {}
-  };
-
-  const handleToggleDigitado = async (row: SheetRowItem) => {
-    const nuevoEstado = !row.digitado;
-    const fechaHora = new Date().toLocaleString('es-DO', {
-      day: '2-digit',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-
-    setUpdatingDigitadoRow(row.rowNumber);
-    setNotification(null);
-    setAndCacheItems((prev) =>
-      prev.map((it) => (it.rowNumber === row.rowNumber ? { ...it, digitado: nuevoEstado } : it))
-    );
-
-    const nextMetaMap = { ...digitadoMetaMap };
-    const metaKey = `${row.rowNumber}_${row.codigo}`;
-    if (nuevoEstado) {
-      nextMetaMap[metaKey] = { usuario: activeUserLabel, fechaHora, timestamp: Date.now() };
-    } else {
-      delete nextMetaMap[metaKey];
-    }
-    persistDigitadoMeta(nextMetaMap);
-
-    try {
-      const res = await postSheetRowGAS('TOGGLE_DIGITADO', {
-        rowNumber: row.rowNumber,
-        codigo: row.codigo,
-        digitado: nuevoEstado,
-        usuario: activeUserLabel,
-      });
-
-      if (res && res.success) {
-        if (res.version) {
-          serverVersionRef.current = res.version;
-          cachedDesgloseVersion = res.version;
-        }
-        if (row.codigo) {
-          getOverridesMap().set(row.codigo.trim().toUpperCase(), {
-            item: { ...row, digitado: nuevoEstado },
-            expiresAt: Date.now() + 12000,
+  const persistDigitadoMeta = useCallback(
+    async (nextMap: Record<string, DigitadoMeta>) => {
+      setDigitadoMetaMap(nextMap);
+      try {
+        localStorage.setItem(DIGITADO_META_CACHE_KEY, JSON.stringify(nextMap));
+      } catch {}
+      try {
+        if (supabase) {
+          await supabase.from('boombah_announcements').upsert({
+            id: 'global_nave6_digitado_meta',
+            message: JSON.stringify(nextMap),
+            active: true,
+            priority: 'AVISO',
+            updated_by: activeUserLabel,
+            updated_at: new Date().toISOString(),
           });
         }
-        if (nuevoEstado) recordOperatorActivity('DIGITADO', row);
+      } catch {}
+    },
+    [activeUserLabel]
+  );
+
+  const handleToggleDigitado = useCallback(
+    async (row: SheetRowItem) => {
+      const nuevoEstado = !row.digitado;
+      const fechaHora = new Date().toLocaleString('es-DO', {
+        day: '2-digit',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+
+      setUpdatingDigitadoRow(row.rowNumber);
+      setNotification(null);
+      setAndCacheItems((prev) =>
+        prev.map((it) => (it.rowNumber === row.rowNumber ? { ...it, digitado: nuevoEstado } : it))
+      );
+
+      const nextMetaMap = { ...digitadoMetaMap };
+      const metaKey = `${row.rowNumber}_${row.codigo}`;
+      if (nuevoEstado) {
+        nextMetaMap[metaKey] = { usuario: activeUserLabel, fechaHora, timestamp: Date.now() };
       } else {
+        delete nextMetaMap[metaKey];
+      }
+      persistDigitadoMeta(nextMetaMap);
+
+      try {
+        const res = await postSheetRowGAS('TOGGLE_DIGITADO', {
+          rowNumber: row.rowNumber,
+          codigo: row.codigo,
+          digitado: nuevoEstado,
+          usuario: activeUserLabel,
+        });
+
+        if (res && res.success) {
+          if (res.version) {
+            serverVersionRef.current = res.version;
+            cachedDesgloseVersion = res.version;
+          }
+          if (row.codigo) {
+            getOverridesMap().set(row.codigo.trim().toUpperCase(), {
+              item: { ...row, digitado: nuevoEstado },
+              expiresAt: Date.now() + 12000,
+            });
+          }
+          if (nuevoEstado) recordOperatorActivity('DIGITADO', row);
+        } else {
+          setAndCacheItems((prev) =>
+            prev.map((it) => (it.rowNumber === row.rowNumber ? { ...it, digitado: !nuevoEstado } : it))
+          );
+          setNotification({
+            type: 'error',
+            text: res?.error || 'No se pudo actualizar Digitado (Col O) en Google Sheets.',
+          });
+        }
+      } catch (err: any) {
         setAndCacheItems((prev) =>
           prev.map((it) => (it.rowNumber === row.rowNumber ? { ...it, digitado: !nuevoEstado } : it))
         );
-        setNotification({
-          type: 'error',
-          text: res?.error || 'No se pudo actualizar Digitado (Col O) en Google Sheets.',
-        });
+        setNotification({ type: 'error', text: 'Error de conexión: ' + err.message });
+      } finally {
+        setUpdatingDigitadoRow(null);
       }
-    } catch (err: any) {
-      setAndCacheItems((prev) =>
-        prev.map((it) => (it.rowNumber === row.rowNumber ? { ...it, digitado: !nuevoEstado } : it))
-      );
-      setNotification({ type: 'error', text: 'Error de conexión: ' + err.message });
-    } finally {
-      setUpdatingDigitadoRow(null);
-    }
-  };
+    },
+    [activeUserLabel, digitadoMetaMap, persistDigitadoMeta, recordOperatorActivity, setAndCacheItems]
+  );
 
   const getStableUserTheme = (userKey: string): UserColorTheme => {
     let hash = 0;
@@ -1600,63 +1568,66 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     };
   }, [fetchSheetData, syncLotesToLocalAndBroadcast, syncVisibleRowsFromFastCache]);
 
-  const handleSendSlackAlert = async (row: SheetRowItem) => {
-    setSendingSlackRow(row.rowNumber);
-    setNotification(null);
-    try {
-      const res = await postSheetRowGAS('SEND_SLACK_ALERT', {
-        rowNumber: row.rowNumber,
-        codigo: row.codigo,
-        item: row.item,
-        ubicacion: row.ubicacion,
-        ns: row.ns,
-        almacen: row.almacen,
-        salida: row.salida,
-        nave7: row.nave7,
-        newsoft: row.newsoft,
-        dif: row.dif,
-        comentario: row.comentario,
-      });
-
-      if (res && res.success) {
-        if (res.version) {
-          serverVersionRef.current = res.version;
-          cachedDesgloseVersion = res.version;
-        }
-        const comentarioActualizado =
-          res.nuevoComentario ||
-          (tieneMarcaRevision(row.comentario)
-            ? row.comentario
-            : `[REVISIÓN SLACK] ${row.comentario}`.trim());
-        const patched: SheetRowItem = {
-          ...row,
-          validado: true,
-          candado: false,
-          enRevision: true,
-          soloEnNetSuite: esSoloEnNetSuite(comentarioActualizado),
-          comentario: comentarioActualizado,
-        };
-        if (row.codigo) {
-          getOverridesMap().set(row.codigo.trim().toUpperCase(), {
-            item: patched,
-            expiresAt: Date.now() + 12000,
-          });
-        }
-        setAndCacheItems((prev) => prev.map((it) => (it.rowNumber === row.rowNumber ? patched : it)));
-        recordOperatorActivity('SLACK', row);
-        setNotification({
-          type: 'success',
-          text: res.message || `Alerta del ítem ${row.codigo} enviada a Slack y movida a Revisión.`,
+  const handleSendSlackAlert = useCallback(
+    async (row: SheetRowItem) => {
+      setSendingSlackRow(row.rowNumber);
+      setNotification(null);
+      try {
+        const res = await postSheetRowGAS('SEND_SLACK_ALERT', {
+          rowNumber: row.rowNumber,
+          codigo: row.codigo,
+          item: row.item,
+          ubicacion: row.ubicacion,
+          ns: row.ns,
+          almacen: row.almacen,
+          salida: row.salida,
+          nave7: row.nave7,
+          newsoft: row.newsoft,
+          dif: row.dif,
+          comentario: row.comentario,
         });
-      } else {
-        setNotification({ type: 'error', text: res?.error || 'No se pudo enviar la alerta a Slack.' });
+
+        if (res && res.success) {
+          if (res.version) {
+            serverVersionRef.current = res.version;
+            cachedDesgloseVersion = res.version;
+          }
+          const comentarioActualizado =
+            res.nuevoComentario ||
+            (tieneMarcaRevision(row.comentario)
+              ? row.comentario
+              : `[REVISIÓN SLACK] ${row.comentario}`.trim());
+          const patched: SheetRowItem = {
+            ...row,
+            validado: true,
+            candado: false,
+            enRevision: true,
+            soloEnNetSuite: esSoloEnNetSuite(comentarioActualizado),
+            comentario: comentarioActualizado,
+          };
+          if (row.codigo) {
+            getOverridesMap().set(row.codigo.trim().toUpperCase(), {
+              item: patched,
+              expiresAt: Date.now() + 12000,
+            });
+          }
+          setAndCacheItems((prev) => prev.map((it) => (it.rowNumber === row.rowNumber ? patched : it)));
+          recordOperatorActivity('SLACK', row);
+          setNotification({
+            type: 'success',
+            text: res.message || `Alerta del ítem ${row.codigo} enviada a Slack y movida a Revisión.`,
+          });
+        } else {
+          setNotification({ type: 'error', text: res?.error || 'No se pudo enviar la alerta a Slack.' });
+        }
+      } catch (err: any) {
+        setNotification({ type: 'error', text: 'Error de conexión con Slack: ' + err.message });
+      } finally {
+        setSendingSlackRow(null);
       }
-    } catch (err: any) {
-      setNotification({ type: 'error', text: 'Error de conexión con Slack: ' + err.message });
-    } finally {
-      setSendingSlackRow(null);
-    }
-  };
+    },
+    [recordOperatorActivity, setAndCacheItems]
+  );
 
   const handleDownloadCerradosExcel = () => {
     const cerradosList = items.filter((it) => !it.soloEnNetSuite && it.validado && it.candado);
@@ -1769,7 +1740,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         cantidadActualizada: esCantidadActualizada(nextCom),
       };
 
-      // Actualización optimista inmediata + guardado en segundo plano sin overlay
       setAndCacheItems((prev) => prev.map((it) => (it.rowNumber === rn ? optimisticRow : it)));
       setSavingRowNums((prev) => (prev.includes(rn) ? prev : [...prev, rn]));
 
@@ -1812,7 +1782,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     [recordOperatorActivity, setAndCacheItems]
   );
 
-  // Asegura que si se hace clic en una nueva fila, se guarde el borrador de la fila anterior al instante
   const activateRowForEdit = useCallback(
     (rowNumber: number) => {
       if (activeEditRowRef.current !== null && activeEditRowRef.current !== rowNumber) {
@@ -1870,71 +1839,98 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     [openColForEdit, flushRowDraft]
   );
 
-  const stageNsDraft = (row: SheetRowItem) => {
-    setEditingNsRow(null);
-    const val = parseFloat(editingNsValue);
-    if (row.candado || isNaN(val)) return;
-    setRowDraft((prev) => {
-      const next = { ...prev, ns: val };
-      rowDraftRef.current = next;
-      return next;
-    });
-  };
+  const handleCancelEditCol = useCallback((col: EditableColKey) => {
+    if (col === 'ns') setEditingNsRow(null);
+    if (col === 'almacen') setEditingAlmacenRow(null);
+    if (col === 'salida') setEditingSalidaRow(null);
+    if (col === 'nave7') setEditingNave7Row(null);
+    if (col === 'ubicacion') setEditingUbicacionRow(null);
+    if (col === 'comentario') setEditingCommentRow(null);
+  }, []);
 
-  const stageAlmacenDraft = (row: SheetRowItem) => {
-    setEditingAlmacenRow(null);
-    const val = parseFloat(editingAlmacenValue);
-    if (row.candado || isNaN(val)) return;
-    setRowDraft((prev) => {
-      const next = { ...prev, almacen: val };
-      rowDraftRef.current = next;
-      return next;
-    });
-  };
+  const stageNsDraft = useCallback(
+    (row: SheetRowItem) => {
+      setEditingNsRow(null);
+      const val = parseFloat(editingNsValue);
+      if (row.candado || isNaN(val)) return;
+      setRowDraft((prev) => {
+        const next = { ...prev, ns: val };
+        rowDraftRef.current = next;
+        return next;
+      });
+    },
+    [editingNsValue]
+  );
 
-  const stageSalidaDraft = (row: SheetRowItem) => {
-    setEditingSalidaRow(null);
-    const val = parseFloat(editingSalidaValue);
-    if (row.candado || isNaN(val)) return;
-    setRowDraft((prev) => {
-      const next = { ...prev, salida: val };
-      rowDraftRef.current = next;
-      return next;
-    });
-  };
+  const stageAlmacenDraft = useCallback(
+    (row: SheetRowItem) => {
+      setEditingAlmacenRow(null);
+      const val = parseFloat(editingAlmacenValue);
+      if (row.candado || isNaN(val)) return;
+      setRowDraft((prev) => {
+        const next = { ...prev, almacen: val };
+        rowDraftRef.current = next;
+        return next;
+      });
+    },
+    [editingAlmacenValue]
+  );
 
-  const stageNave7Draft = (row: SheetRowItem) => {
-    setEditingNave7Row(null);
-    const val = parseFloat(editingNave7Value);
-    if (row.candado || isNaN(val)) return;
-    setRowDraft((prev) => {
-      const next = { ...prev, nave7: val };
-      rowDraftRef.current = next;
-      return next;
-    });
-  };
+  const stageSalidaDraft = useCallback(
+    (row: SheetRowItem) => {
+      setEditingSalidaRow(null);
+      const val = parseFloat(editingSalidaValue);
+      if (row.candado || isNaN(val)) return;
+      setRowDraft((prev) => {
+        const next = { ...prev, salida: val };
+        rowDraftRef.current = next;
+        return next;
+      });
+    },
+    [editingSalidaValue]
+  );
 
-  const stageUbicacionDraft = (row: SheetRowItem) => {
-    setEditingUbicacionRow(null);
-    const val = editingUbicacionValue.trim().toUpperCase();
-    if (row.candado || !val) return;
-    setRowDraft((prev) => {
-      const next = { ...prev, ubicacion: val };
-      rowDraftRef.current = next;
-      return next;
-    });
-  };
+  const stageNave7Draft = useCallback(
+    (row: SheetRowItem) => {
+      setEditingNave7Row(null);
+      const val = parseFloat(editingNave7Value);
+      if (row.candado || isNaN(val)) return;
+      setRowDraft((prev) => {
+        const next = { ...prev, nave7: val };
+        rowDraftRef.current = next;
+        return next;
+      });
+    },
+    [editingNave7Value]
+  );
 
-  const stageCommentDraft = (row: SheetRowItem, saveNow = false) => {
-    setEditingCommentRow(null);
-    const val = editingCommentValue.trim();
-    const nextDraft = { ...rowDraftRef.current, comentario: val };
-    rowDraftRef.current = nextDraft;
-    setRowDraft(nextDraft);
-    if (saveNow) {
-      flushRowDraft(row.rowNumber);
-    }
-  };
+  const stageUbicacionDraft = useCallback(
+    (row: SheetRowItem) => {
+      setEditingUbicacionRow(null);
+      const val = editingUbicacionValue.trim().toUpperCase();
+      if (row.candado || !val) return;
+      setRowDraft((prev) => {
+        const next = { ...prev, ubicacion: val };
+        rowDraftRef.current = next;
+        return next;
+      });
+    },
+    [editingUbicacionValue]
+  );
+
+  const stageCommentDraft = useCallback(
+    (row: SheetRowItem, saveNow = false) => {
+      setEditingCommentRow(null);
+      const val = editingCommentValue.trim();
+      const nextDraft = { ...rowDraftRef.current, comentario: val };
+      rowDraftRef.current = nextDraft;
+      setRowDraft(nextDraft);
+      if (saveNow) {
+        flushRowDraft(row.rowNumber);
+      }
+    },
+    [editingCommentValue, flushRowDraft]
+  );
 
   // === Acciones masivas globales (secuenciales 1 en 1 para evitar colisiones en GAS) ===
   const executeBulkAction = async (
@@ -2209,13 +2205,13 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     }
   };
 
-  const handleToggleSelectRow = (rowNumber: number) => {
+  const handleToggleSelectRow = useCallback((rowNumber: number) => {
     setSelectedRows((prev) =>
       prev.includes(rowNumber) ? prev.filter((n) => n !== rowNumber) : [...prev, rowNumber]
     );
-  };
+  }, []);
 
-  const handlePromptArchiveZero = (targets: SheetRowItem[]) => {
+  const handlePromptArchiveZero = useCallback((targets: SheetRowItem[]) => {
     const validTargets = targets.slice(0, MAX_ARCHIVE_BATCH);
     if (validTargets.length === 0) {
       setNotification({
@@ -2227,7 +2223,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     setArchiveZeroTargets(validTargets);
     setArchiveZeroPinInput('');
     setArchiveZeroPinError(false);
-  };
+  }, []);
 
   const handleConfirmArchiveZero = async () => {
     if (archiveZeroPinInput.trim() !== MASTER_PIN || !archiveZeroTargets) {
@@ -2356,102 +2352,101 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     }
   };
 
-  const toggleCandadoFila = async (
-    row: SheetRowItem,
-    nuevoEstadoCandado: boolean,
-    conPinAutorizado = false
-  ) => {
-    if (nuevoEstadoCandado && !tieneDiferenciaCero(row)) {
-      setNotification({
-        type: 'error',
-        text: `No se puede cerrar el ítem ${row.codigo}: La diferencia debe ser 0 para activar el candado.`,
-      });
-      return;
-    }
-    if (!nuevoEstadoCandado && row.candado && !conPinAutorizado) {
-      setUnlockTargetRow(row);
-      setUnlockPinInput('');
-      setUnlockPinError(false);
-      return;
-    }
-
-    setUpdatingRow(row.rowNumber);
-    setNotification(null);
-    const comentarioFinal = nuevoEstadoCandado
-      ? limpiarEtiquetaRevision(row.comentario)
-      : row.comentario;
-    const payload: Record<string, any> = {
-      rowNumber: row.rowNumber,
-      codigo: row.codigo,
-      colI: nuevoEstadoCandado,
-      forceUnlock: conPinAutorizado,
-    };
-    if (nuevoEstadoCandado) {
-      payload.colO = true;
-      payload.usuario = activeUserLabel;
-    }
-    if (nuevoEstadoCandado && comentarioFinal !== row.comentario) payload.colL = comentarioFinal;
-
-    try {
-      const res = await postSheetRowGAS('UPDATE_ITEM', payload);
-      if (res && res.success) {
-        if (res.version) {
-          serverVersionRef.current = res.version;
-          cachedDesgloseVersion = res.version;
-        }
-        const fechaHora = new Date().toLocaleString('es-DO', {
-          day: '2-digit',
-          month: 'short',
-          hour: '2-digit',
-          minute: '2-digit',
-        });
-        const patched: SheetRowItem = {
-          ...row,
-          candado: nuevoEstadoCandado,
-          digitado: nuevoEstadoCandado ? true : row.digitado,
-          comentario: comentarioFinal,
-          soloEnNetSuite: esSoloEnNetSuite(comentarioFinal),
-          enRevision: nuevoEstadoCandado ? false : row.enRevision,
-        };
-        if (row.codigo) {
-          getOverridesMap().set(row.codigo.trim().toUpperCase(), {
-            item: patched,
-            expiresAt: Date.now() + 12000,
-          });
-        }
-        setAndCacheItems((prev) => prev.map((it) => (it.rowNumber === row.rowNumber ? patched : it)));
-
-        if (nuevoEstadoCandado) {
-          const nextMetaMap = { ...digitadoMetaMap };
-          nextMetaMap[`${row.rowNumber}_${row.codigo}`] = {
-            usuario: activeUserLabel,
-            fechaHora,
-            timestamp: Date.now(),
-          };
-          persistDigitadoMeta(nextMetaMap);
-          recordOperatorActivity('CERRADO', row);
-        } else {
-          recordOperatorActivity('EDICION', row);
-        }
-
-        setNotification({
-          type: 'success',
-          text: nuevoEstadoCandado
-            ? `Ítem ${row.codigo} cerrado con candado y marcado como Digitado (Col O).`
-            : `Candado desbloqueado para el ítem ${row.codigo}.`,
-        });
-      } else {
+  const toggleCandadoFila = useCallback(
+    async (row: SheetRowItem, nuevoEstadoCandado: boolean, conPinAutorizado = false) => {
+      if (nuevoEstadoCandado && !tieneDiferenciaCero(row)) {
         setNotification({
           type: 'error',
-          text: res?.error || 'Error al actualizar el candado en Google Sheets.',
+          text: `No se puede cerrar el ítem ${row.codigo}: La diferencia debe ser 0 para activar el candado.`,
         });
+        return;
       }
-    } catch (err: any) {
-      setNotification({ type: 'error', text: 'Error de conexión: ' + err.message });
-    } finally {
-      setUpdatingRow(null);
-    }
-  };
+      if (!nuevoEstadoCandado && row.candado && !conPinAutorizado) {
+        setUnlockTargetRow(row);
+        setUnlockPinInput('');
+        setUnlockPinError(false);
+        return;
+      }
+
+      setUpdatingRow(row.rowNumber);
+      setNotification(null);
+      const comentarioFinal = nuevoEstadoCandado
+        ? limpiarEtiquetaRevision(row.comentario)
+        : row.comentario;
+      const payload: Record<string, any> = {
+        rowNumber: row.rowNumber,
+        codigo: row.codigo,
+        colI: nuevoEstadoCandado,
+        forceUnlock: conPinAutorizado,
+      };
+      if (nuevoEstadoCandado) {
+        payload.colO = true;
+        payload.usuario = activeUserLabel;
+      }
+      if (nuevoEstadoCandado && comentarioFinal !== row.comentario) payload.colL = comentarioFinal;
+
+      try {
+        const res = await postSheetRowGAS('UPDATE_ITEM', payload);
+        if (res && res.success) {
+          if (res.version) {
+            serverVersionRef.current = res.version;
+            cachedDesgloseVersion = res.version;
+          }
+          const fechaHora = new Date().toLocaleString('es-DO', {
+            day: '2-digit',
+            month: 'short',
+            hour: '2-digit',
+            minute: '2-digit',
+          });
+          const patched: SheetRowItem = {
+            ...row,
+            candado: nuevoEstadoCandado,
+            digitado: nuevoEstadoCandado ? true : row.digitado,
+            comentario: comentarioFinal,
+            soloEnNetSuite: esSoloEnNetSuite(comentarioFinal),
+            enRevision: nuevoEstadoCandado ? false : row.enRevision,
+          };
+          if (row.codigo) {
+            getOverridesMap().set(row.codigo.trim().toUpperCase(), {
+              item: patched,
+              expiresAt: Date.now() + 12000,
+            });
+          }
+          setAndCacheItems((prev) => prev.map((it) => (it.rowNumber === row.rowNumber ? patched : it)));
+
+          if (nuevoEstadoCandado) {
+            const nextMetaMap = { ...digitadoMetaMap };
+            nextMetaMap[`${row.rowNumber}_${row.codigo}`] = {
+              usuario: activeUserLabel,
+              fechaHora,
+              timestamp: Date.now(),
+            };
+            persistDigitadoMeta(nextMetaMap);
+            recordOperatorActivity('CERRADO', row);
+          } else {
+            recordOperatorActivity('EDICION', row);
+          }
+
+          setNotification({
+            type: 'success',
+            text: nuevoEstadoCandado
+              ? `Ítem ${row.codigo} cerrado con candado y marcado como Digitado (Col O).`
+              : `Candado desbloqueado para el ítem ${row.codigo}.`,
+          });
+        } else {
+          setNotification({
+            type: 'error',
+            text: res?.error || 'Error al actualizar el candado en Google Sheets.',
+          });
+        }
+      } catch (err: any) {
+        setNotification({ type: 'error', text: 'Error de conexión: ' + err.message });
+      } finally {
+        setUpdatingRow(null);
+      }
+    },
+    [activeUserLabel, digitadoMetaMap, persistDigitadoMeta, recordOperatorActivity, setAndCacheItems]
+  );
 
   const handleConfirmarDesbloqueo = () => {
     if (unlockPinInput.trim() === MASTER_PIN && unlockTargetRow) {
@@ -2484,7 +2479,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       totalSinSoloNs++;
       if ((Number(it.nave7) || 0) > 0) nave7++;
       if ((Number(it.ns) || 0) === 0 && (Number(it.newsoft) || 0) === 0) enCero++;
-      // Prioridad: Revisión siempre por encima de Cantidades Actualizadas
       if (it.cantidadActualizada && !it.enRevision) actualizadas++;
       if (it.validado && it.candado) cerrados++;
       else if (it.enRevision) revision++;
@@ -2640,30 +2634,26 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     return filteredItems.slice(start, start + pageSize);
   }, [filteredItems, currentPage, pageSize]);
 
-  // Helper para copiar texto al portapapeles y mostrar confirmación breve
-  const copyTextToClipboard = useCallback(
-    async (text: string, cellKey: string) => {
-      try {
-        if (navigator.clipboard && window.isSecureContext) {
-          await navigator.clipboard.writeText(text);
-        } else {
-          const ta = document.createElement('textarea');
-          ta.value = text;
-          ta.style.position = 'fixed';
-          ta.style.left = '-9999px';
-          document.body.appendChild(ta);
-          ta.focus();
-          ta.select();
-          document.execCommand('copy');
-          document.body.removeChild(ta);
-        }
-        setCopiedCellKey(cellKey);
-        if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
-        copiedTimerRef.current = setTimeout(() => setCopiedCellKey(null), 1100);
-      } catch {}
-    },
-    []
-  );
+  const copyTextToClipboard = useCallback(async (text: string, cellKey: string) => {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setCopiedCellKey(cellKey);
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = setTimeout(() => setCopiedCellKey(null), 1100);
+    } catch {}
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -3444,7 +3434,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         </div>
       )}
 
-      {/* Lotes en Proceso (componente modular) */}
+      {/* Lotes en Proceso */}
       <DesgloseLotesBar
         parsedLotesActivos={parsedLotesActivos}
         operadorNombre={operadorNombre}
@@ -3832,7 +3822,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           </div>
         </div>
 
-        {/* BARRA DE ACCIONES MASIVAS GLOBAL (visible en todas las pestañas cuando hay filas marcadas) */}
+        {/* BARRA DE ACCIONES MASIVAS GLOBAL */}
         {selectedRows.length > 0 && (
           <div className="mb-2.5 p-2.5 rounded-xl bg-[#0d1017] border border-[#00f2fe]/40 flex flex-wrap items-center justify-between gap-2 shadow-lg">
             <div className="flex items-center gap-2 text-xs">
@@ -3996,583 +3986,62 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                   </td>
                 </tr>
               ) : (
-                paginatedItems.map((row) => {
-                  const isRowDraftActive = activeEditRowNum === row.rowNumber;
-                  const isRowSavingBg = savingRowNums.includes(row.rowNumber);
-                  const effNs =
-                    isRowDraftActive && rowDraft.ns !== undefined ? rowDraft.ns : row.ns;
-                  const effAlmacen =
-                    isRowDraftActive && rowDraft.almacen !== undefined
-                      ? rowDraft.almacen
-                      : row.almacen;
-                  const effSalida =
-                    isRowDraftActive && rowDraft.salida !== undefined
-                      ? rowDraft.salida
-                      : row.salida;
-                  const effNave7 =
-                    isRowDraftActive && rowDraft.nave7 !== undefined ? rowDraft.nave7 : row.nave7;
-                  const effNewsoft = isRowDraftActive
-                    ? effAlmacen - effSalida + effNave7
-                    : row.newsoft;
-                  const effDif = isRowDraftActive ? effNewsoft - effNs : row.dif;
-                  const effUbicacion =
-                    isRowDraftActive && rowDraft.ubicacion !== undefined
-                      ? rowDraft.ubicacion
-                      : row.ubicacion;
-                  const effComentario =
-                    isRowDraftActive && rowDraft.comentario !== undefined
-                      ? rowDraft.comentario
-                      : row.comentario;
-
-                  const isDifCero = isRowDraftActive
-                    ? effNewsoft - effNs === 0
-                    : tieneDiferenciaCero(row);
-                  const isRowUpdating = updatingRow === row.rowNumber;
-                  const isDigitadoUpdating = updatingDigitadoRow === row.rowNumber;
-                  const isSendingSlack = sendingSlackRow === row.rowNumber;
-                  const matchedLote = getMatchLoteForRow(row);
-                  const digitadoMeta = digitadoMetaMap[`${row.rowNumber}_${row.codigo}`];
-                  const isRowSelected = selectedRows.includes(row.rowNumber);
-                  const isCodigoSelected =
-                    selectedCell?.rowNumber === row.rowNumber && selectedCell.col === 'codigo';
-                  const isItemSelected =
-                    selectedCell?.rowNumber === row.rowNumber && selectedCell.col === 'item';
-                  const isCodigoCopied = copiedCellKey === `${row.rowNumber}_codigo`;
-                  const isItemCopied = copiedCellKey === `${row.rowNumber}_item`;
-
-                  return (
-                    <tr
-                      key={row.rowNumber}
-                      ref={(el) => {
-                        rowRefs.current[row.rowNumber] = el;
-                      }}
-                      className={`transition-colors ${
-                        isRowDraftActive
-                          ? 'bg-emerald-500/10 ring-1 ring-inset ring-emerald-400/40'
-                          : isRowSelected
-                          ? 'bg-cyan-500/15'
-                          : highlightedRowNum === row.rowNumber
-                          ? matchedLote
-                            ? `${matchedLote.theme.badgeBg} ring-1 ${matchedLote.theme.badgeBorder}`
-                            : 'bg-[#00f2fe]/15 ring-1 ring-[#00f2fe]/50'
-                          : matchedLote
-                          ? `${matchedLote.theme.badgeBg} border-l-4 ${matchedLote.theme.badgeBorder} hover:brightness-110`
-                          : row.enRevision
-                          ? 'bg-orange-500/5 hover:bg-orange-500/10'
-                          : row.soloEnNetSuite
-                          ? 'bg-indigo-500/5 hover:bg-indigo-500/10'
-                          : 'hover:bg-white/5'
-                      }`}
-                    >
-                      <td className="py-2.5 px-3">
-                        <div className="flex flex-col items-start gap-1">
-                          {isRowSavingBg ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-black text-cyan-300 bg-cyan-500/15 px-2 py-0.5 rounded border border-cyan-400/40">
-                              <Loader2 className="w-3 h-3 animate-spin" /> Guardando...
-                            </span>
-                          ) : row.soloEnNetSuite ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-black text-indigo-300 bg-indigo-500/15 px-2 py-0.5 rounded border border-indigo-400/40">
-                              <PackagePlus className="w-3 h-3" /> Solo NetSuite
-                            </span>
-                          ) : row.validado && row.candado ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-black text-rose-400 bg-rose-500/10 px-2 py-0.5 rounded border border-rose-500/30">
-                              <ShieldCheck className="w-3 h-3" /> Cerrado
-                            </span>
-                          ) : row.enRevision ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-black text-orange-300 bg-orange-500/15 px-2 py-0.5 rounded border border-orange-500/40">
-                              <AlertTriangle className="w-3 h-3" /> Revisión
-                            </span>
-                          ) : row.validado ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-black text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">
-                              <CheckCircle2 className="w-3 h-3" /> OK
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-black text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/30">
-                              <Clock className="w-3 h-3" /> Pendiente
-                            </span>
-                          )}
-                          <div className="inline-flex items-center gap-1.5">
-                            <input
-                              type="checkbox"
-                              checked={isRowSelected}
-                              onChange={() => handleToggleSelectRow(row.rowNumber)}
-                              title="Seleccionar fila para acciones masivas"
-                              className="w-3.5 h-3.5 accent-[#00f2fe] rounded cursor-pointer shrink-0"
-                            />
-                            {row.cantidadActualizada && (
-                              <span className="inline-flex items-center gap-1 text-[9px] font-black text-cyan-300 bg-cyan-500/15 px-1.5 py-0.5 rounded border border-cyan-400/40">
-                                <RefreshCw className="w-2.5 h-2.5" />
-                                <span>Cant. Actualizada</span>
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </td>
-
-                      <td className="py-2.5 px-3 text-center">
-                        <div className="inline-flex flex-col items-center justify-center">
-                          <button
-                            type="button"
-                            disabled={isDigitadoUpdating}
-                            onClick={() => handleToggleDigitado(row)}
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all cursor-pointer ${
-                              isDigitadoUpdating
-                                ? 'bg-white/10 border-white/20 text-gray-400 cursor-wait'
-                                : row.digitado
-                                ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200 hover:bg-cyan-500/30'
-                                : 'bg-white/5 border-white/15 text-gray-400 hover:border-cyan-400/50 hover:text-cyan-200'
-                            }`}
-                          >
-                            {isDigitadoUpdating ? (
-                              <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#00f2fe]" />
-                            ) : (
-                              <input
-                                type="checkbox"
-                                checked={row.digitado}
-                                readOnly
-                                className="w-3.5 h-3.5 accent-[#00f2fe] pointer-events-none rounded"
-                              />
-                            )}
-                            <span>{row.digitado ? 'Digitado' : 'Marcar'}</span>
-                          </button>
-                          {row.digitado && digitadoMeta && (
-                            <span className="text-[9px] font-mono text-cyan-300/80 mt-0.5 max-w-[125px] truncate">
-                              {getInitials(digitadoMeta.usuario)} • {digitadoMeta.fechaHora}
-                            </span>
-                          )}
-                        </div>
-                      </td>
-
-                      <td className="py-2.5 px-3 text-center">
-                        {row.validado ? (
-                          <button
-                            type="button"
-                            disabled={isRowUpdating || (!row.candado && !isDifCero)}
-                            onClick={() => toggleCandadoFila(row, !row.candado)}
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all ${
-                              isRowUpdating
-                                ? 'bg-white/10 border-white/20 text-gray-400 cursor-wait'
-                                : row.candado
-                                ? 'bg-rose-500/20 border-rose-500/40 text-rose-300 hover:bg-rose-500/30 cursor-pointer'
-                                : isDifCero
-                                ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500 hover:text-black cursor-pointer'
-                                : 'bg-white/5 border-white/10 text-gray-600 cursor-not-allowed opacity-50'
-                            }`}
-                          >
-                            {isRowUpdating ? (
-                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                            ) : row.candado ? (
-                              <>
-                                <Lock className="w-3.5 h-3.5" />
-                                <span>Cerrado</span>
-                              </>
-                            ) : (
-                              <>
-                                <input
-                                  type="checkbox"
-                                  checked={false}
-                                  readOnly
-                                  disabled={!isDifCero}
-                                  className="w-3.5 h-3.5 accent-amber-400 pointer-events-none"
-                                />
-                                <span>Cerrar</span>
-                              </>
-                            )}
-                          </button>
-                        ) : (
-                          <span className="text-[10px] text-gray-600 font-mono">—</span>
-                        )}
-                      </td>
-
-                      {/* Celda navegable y copiable: Código Componente */}
-                      <td
-                        onClick={() =>
-                          setSelectedCell({ rowNumber: row.rowNumber, col: 'codigo' })
-                        }
-                        onDoubleClick={() =>
-                          copyTextToClipboard(row.codigo, `${row.rowNumber}_codigo`)
-                        }
-                        title="Clic para seleccionar (Flechas/Enter para mover, Ctrl+C para copiar, Tab para editar Qty)"
-                        className={`py-2.5 px-3 font-mono font-bold cursor-pointer select-text transition-all rounded-md ${
-                          isCodigoSelected
-                            ? 'bg-[#00f2fe]/15 text-[#00f2fe] ring-2 ring-[#00f2fe]/80'
-                            : 'text-gray-300 hover:bg-white/5'
-                        }`}
-                      >
-                        <div className="inline-flex items-center gap-1.5">
-                          <span>{row.codigo || '—'}</span>
-                          {isCodigoCopied ? (
-                            <span className="inline-flex items-center gap-0.5 text-[9px] font-sans font-black px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300">
-                              <Check className="w-2.5 h-2.5" /> OK
-                            </span>
-                          ) : (
-                            isCodigoSelected && (
-                              <Copy className="w-3 h-3 text-[#00f2fe]/70 shrink-0" />
-                            )
-                          )}
-                        </div>
-                      </td>
-
-                      {/* Celda navegable y copiable: Item NT/NS Descripción */}
-                      <td
-                        onClick={() =>
-                          setSelectedCell({ rowNumber: row.rowNumber, col: 'item' })
-                        }
-                        onDoubleClick={() =>
-                          copyTextToClipboard(row.item, `${row.rowNumber}_item`)
-                        }
-                        title="Clic para seleccionar (Flechas/Enter para mover, Ctrl+C para copiar, Tab para editar Qty)"
-                        className={`py-2.5 px-3 font-bold cursor-pointer select-text transition-all rounded-md ${
-                          isItemSelected
-                            ? 'bg-[#00f2fe]/15 text-[#00f2fe] ring-2 ring-[#00f2fe]/80'
-                            : 'text-white hover:bg-white/5'
-                        }`}
-                      >
-                        <div className="inline-flex items-center gap-1.5">
-                          <span>{row.item}</span>
-                          {isItemCopied ? (
-                            <span className="inline-flex items-center gap-0.5 text-[9px] font-sans font-black px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300 shrink-0">
-                              <Check className="w-2.5 h-2.5" /> OK
-                            </span>
-                          ) : (
-                            isItemSelected && (
-                              <Copy className="w-3 h-3 text-[#00f2fe]/70 shrink-0" />
-                            )
-                          )}
-                        </div>
-                      </td>
-
-                      <td className="py-2.5 px-3 text-right font-mono">
-                        {editingNsRow === row.rowNumber ? (
-                          <input
-                            type="number"
-                            autoFocus
-                            value={editingNsValue}
-                            onChange={(e) => setEditingNsValue(e.target.value)}
-                            onBlur={() => stageNsDraft(row)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Tab') {
-                                e.preventDefault();
-                                stageNsDraft(row);
-                                moveEditableCol(row, 'ns', e.shiftKey ? -1 : 1);
-                              } else if (e.key === 'Enter') {
-                                e.preventDefault();
-                                stageNsDraft(row);
-                                moveEditableCol(row, 'ns', 1);
-                              } else if (e.key === 'Escape') {
-                                setEditingNsRow(null);
-                              }
-                            }}
-                            className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-indigo-400 rounded-lg outline-none [appearance:textfield]"
-                          />
-                        ) : (
-                          <div
-                            onClick={() => {
-                              if (!row.candado && !isRowUpdating) {
-                                openColForEdit(row, 'ns');
-                              }
-                            }}
-                            className={`inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg ${
-                              row.candado
-                                ? 'text-gray-400'
-                                : 'text-gray-200 hover:bg-indigo-500/15 hover:text-indigo-300 cursor-pointer group'
-                            }`}
-                          >
-                            <span>{effNs.toLocaleString()}</span>
-                            {!row.candado && (
-                              <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100 text-indigo-400" />
-                            )}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="py-2.5 px-3 text-right font-mono font-bold">
-                        {editingAlmacenRow === row.rowNumber ? (
-                          <input
-                            type="number"
-                            autoFocus
-                            value={editingAlmacenValue}
-                            onChange={(e) => setEditingAlmacenValue(e.target.value)}
-                            onBlur={() => stageAlmacenDraft(row)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Tab') {
-                                e.preventDefault();
-                                stageAlmacenDraft(row);
-                                moveEditableCol(row, 'almacen', e.shiftKey ? -1 : 1);
-                              } else if (e.key === 'Enter') {
-                                e.preventDefault();
-                                stageAlmacenDraft(row);
-                                moveEditableCol(row, 'almacen', 1);
-                              } else if (e.key === 'Escape') {
-                                setEditingAlmacenRow(null);
-                              }
-                            }}
-                            className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-emerald-400 rounded-lg outline-none [appearance:textfield]"
-                          />
-                        ) : (
-                          <div
-                            onClick={() => {
-                              if (!row.candado && !isRowUpdating) {
-                                openColForEdit(row, 'almacen');
-                              }
-                            }}
-                            className={`inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg ${
-                              row.candado
-                                ? 'text-emerald-400/60'
-                                : 'text-emerald-300 hover:bg-emerald-500/15 cursor-pointer group'
-                            }`}
-                          >
-                            <span>{effAlmacen.toLocaleString()}</span>
-                            {!row.candado && (
-                              <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100 text-emerald-400" />
-                            )}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="py-2.5 px-3 text-right font-mono">
-                        {editingSalidaRow === row.rowNumber ? (
-                          <input
-                            type="number"
-                            autoFocus
-                            value={editingSalidaValue}
-                            onChange={(e) => setEditingSalidaValue(e.target.value)}
-                            onBlur={() => stageSalidaDraft(row)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Tab') {
-                                e.preventDefault();
-                                stageSalidaDraft(row);
-                                moveEditableCol(row, 'salida', e.shiftKey ? -1 : 1);
-                              } else if (e.key === 'Enter') {
-                                e.preventDefault();
-                                stageSalidaDraft(row);
-                                moveEditableCol(row, 'salida', 1);
-                              } else if (e.key === 'Escape') {
-                                setEditingSalidaRow(null);
-                              }
-                            }}
-                            className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-rose-400 rounded-lg outline-none [appearance:textfield]"
-                          />
-                        ) : (
-                          <div
-                            onClick={() => {
-                              if (!row.candado && !isRowUpdating) {
-                                openColForEdit(row, 'salida');
-                              }
-                            }}
-                            className={`inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg ${
-                              row.candado
-                                ? 'text-gray-400'
-                                : effSalida > 0
-                                ? 'text-rose-300 hover:bg-rose-500/15 cursor-pointer group font-bold'
-                                : 'text-gray-400 hover:bg-rose-500/15 hover:text-rose-300 cursor-pointer group'
-                            }`}
-                          >
-                            <span>{effSalida.toLocaleString()}</span>
-                            {!row.candado && (
-                              <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100 text-rose-400" />
-                            )}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="py-2.5 px-3 text-right font-mono">
-                        {editingNave7Row === row.rowNumber ? (
-                          <input
-                            type="number"
-                            autoFocus
-                            value={editingNave7Value}
-                            onChange={(e) => setEditingNave7Value(e.target.value)}
-                            onBlur={() => stageNave7Draft(row)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Tab') {
-                                e.preventDefault();
-                                stageNave7Draft(row);
-                                moveEditableCol(row, 'nave7', e.shiftKey ? -1 : 1);
-                              } else if (e.key === 'Enter') {
-                                e.preventDefault();
-                                stageNave7Draft(row);
-                                moveEditableCol(row, 'nave7', 1);
-                              } else if (e.key === 'Escape') {
-                                setEditingNave7Row(null);
-                              }
-                            }}
-                            className="w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] border border-purple-400 rounded-lg outline-none [appearance:textfield]"
-                          />
-                        ) : (
-                          <div
-                            onClick={() => {
-                              if (!row.candado && !isRowUpdating) {
-                                openColForEdit(row, 'nave7');
-                              }
-                            }}
-                            className={`inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-lg ${
-                              row.candado
-                                ? 'text-gray-400'
-                                : effNave7 > 0
-                                ? 'text-purple-300 hover:bg-purple-500/15 cursor-pointer group font-bold'
-                                : 'text-gray-400 hover:bg-purple-500/15 hover:text-purple-300 cursor-pointer group'
-                            }`}
-                          >
-                            <span>{effNave7.toLocaleString()}</span>
-                            {!row.candado && (
-                              <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100 text-purple-400" />
-                            )}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="py-2.5 px-3 text-right font-mono font-bold">
-                        {matchedLote ? (
-                          <span
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg border font-black ${matchedLote.theme.badgeBg} ${matchedLote.theme.badgeBorder} ${matchedLote.theme.badgeText}`}
-                          >
-                            <span>{effNewsoft.toLocaleString()}</span>
-                            <span className="text-[10px] opacity-90">({matchedLote.initials})</span>
-                          </span>
-                        ) : (
-                          <span className="text-[#00f2fe]">{effNewsoft.toLocaleString()}</span>
-                        )}
-                      </td>
-
-                      <td className="py-2.5 px-3 text-right font-mono">
-                        {typeof effDif === 'number' && effDif > 0 ? (
-                          <span className="text-amber-400 font-bold">+{effDif}</span>
-                        ) : typeof effDif === 'number' && effDif < 0 ? (
-                          <span className="text-rose-400 font-bold">{effDif}</span>
-                        ) : typeof effDif === 'string' &&
-                          (effDif.includes('Restar') ||
-                            effDif.includes('Agregar') ||
-                            effDif.includes('No')) ? (
-                          <span className="text-rose-400 font-bold text-[10px] bg-rose-500/10 px-1.5 py-0.5 rounded border border-rose-500/20">
-                            {effDif}
-                          </span>
-                        ) : (
-                          <span className="text-emerald-400 font-bold">0</span>
-                        )}
-                      </td>
-
-                      <td className="py-2.5 px-3 font-mono font-bold">
-                        {editingUbicacionRow === row.rowNumber ? (
-                          <input
-                            type="text"
-                            autoFocus
-                            value={editingUbicacionValue}
-                            onChange={(e) => setEditingUbicacionValue(e.target.value.toUpperCase())}
-                            onBlur={() => stageUbicacionDraft(row)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Tab') {
-                                e.preventDefault();
-                                stageUbicacionDraft(row);
-                                moveEditableCol(row, 'ubicacion', e.shiftKey ? -1 : 1);
-                              } else if (e.key === 'Enter') {
-                                e.preventDefault();
-                                stageUbicacionDraft(row);
-                                moveEditableCol(row, 'ubicacion', 1);
-                              } else if (e.key === 'Escape') {
-                                setEditingUbicacionRow(null);
-                              }
-                            }}
-                            className="w-24 px-2 py-1 font-bold text-white uppercase bg-[#0d1017] border border-amber-400 rounded-lg outline-none"
-                          />
-                        ) : (
-                          <div
-                            onClick={() => {
-                              if (!row.candado && !isRowUpdating) {
-                                openColForEdit(row, 'ubicacion');
-                              }
-                            }}
-                            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg ${
-                              row.candado
-                                ? 'text-gray-400'
-                                : 'text-gray-300 hover:bg-amber-500/15 hover:text-amber-300 cursor-pointer group'
-                            }`}
-                          >
-                            <span>{effUbicacion}</span>
-                            {!row.candado && (
-                              <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100 text-amber-400" />
-                            )}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="py-2.5 px-3 text-gray-300 text-[11px] min-w-[200px] max-w-[280px]">
-                        {editingCommentRow === row.rowNumber ? (
-                          <input
-                            type="text"
-                            autoFocus
-                            value={editingCommentValue}
-                            onChange={(e) => setEditingCommentValue(e.target.value)}
-                            onBlur={() => stageCommentDraft(row, false)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Tab') {
-                                e.preventDefault();
-                                stageCommentDraft(row, !e.shiftKey);
-                                if (e.shiftKey) moveEditableCol(row, 'comentario', -1);
-                              } else if (e.key === 'Enter') {
-                                e.preventDefault();
-                                stageCommentDraft(row, true);
-                              } else if (e.key === 'Escape') {
-                                setEditingCommentRow(null);
-                              }
-                            }}
-                            className="w-full px-2 py-1 text-xs text-white bg-[#0d1017] border border-amber-400 rounded-lg outline-none"
-                          />
-                        ) : (
-                          <div
-                            onClick={() => {
-                              if (!isRowUpdating) {
-                                openColForEdit(row, 'comentario');
-                              }
-                            }}
-                            title="Clic para editar comentario (Enter o Tab guarda toda la fila)"
-                            className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg cursor-pointer group ${
-                              row.enRevision
-                                ? 'text-orange-300 hover:bg-orange-500/15 font-semibold'
-                                : row.soloEnNetSuite
-                                ? 'text-indigo-200 hover:bg-indigo-500/15 font-semibold'
-                                : 'hover:bg-amber-500/15 hover:text-amber-200'
-                            }`}
-                          >
-                            <span className="truncate">
-                              {effComentario || <span className="text-gray-600">—</span>}
-                            </span>
-                            <Edit2 className="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-100 text-amber-400" />
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="py-2.5 px-3 text-center">
-                        <div className="inline-flex items-center justify-center gap-1.5">
-                          {!isDifCero && (
-                            <button
-                              type="button"
-                              disabled={isSendingSlack}
-                              onClick={() => handleSendSlackAlert(row)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#4A154B]/60 hover:bg-[#611f69] text-purple-200 hover:text-white border border-purple-400/30 text-[11px] font-bold transition-all cursor-pointer disabled:opacity-50"
-                            >
-                              {isSendingSlack ? (
-                                <RefreshCw className="w-3 h-3 animate-spin" />
-                              ) : (
-                                <Send className="w-3 h-3" />
-                              )}
-                              <span>Alertar</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={archivingZeroRows}
-                            onClick={() => handlePromptArchiveZero([row])}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-700/60 hover:bg-rose-600 text-slate-200 hover:text-white border border-slate-500/40 hover:border-rose-400 text-[11px] font-bold transition-all cursor-pointer disabled:opacity-50"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                            <span>Papelera</span>
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
+                paginatedItems.map((row) => (
+                  <DesgloseTableRow
+                    key={row.rowNumber}
+                    row={row}
+                    rowRef={(el) => {
+                      rowRefs.current[row.rowNumber] = el;
+                    }}
+                    isRowDraftActive={activeEditRowNum === row.rowNumber}
+                    isRowSavingBg={savingRowNums.includes(row.rowNumber)}
+                    rowDraft={activeEditRowNum === row.rowNumber ? rowDraft : {}}
+                    isRowUpdating={updatingRow === row.rowNumber}
+                    isDigitadoUpdating={updatingDigitadoRow === row.rowNumber}
+                    isSendingSlack={sendingSlackRow === row.rowNumber}
+                    archivingZeroRows={archivingZeroRows}
+                    matchedLote={getMatchLoteForRow(row)}
+                    digitadoMeta={digitadoMetaMap[`${row.rowNumber}_${row.codigo}`]}
+                    isRowSelected={selectedRows.includes(row.rowNumber)}
+                    highlightedRowNum={highlightedRowNum}
+                    selectedCell={selectedCell}
+                    copiedCellKey={copiedCellKey}
+                    editingNsRow={editingNsRow}
+                    editingNsValue={editingNsValue}
+                    editingAlmacenRow={editingAlmacenRow}
+                    editingAlmacenValue={editingAlmacenValue}
+                    editingSalidaRow={editingSalidaRow}
+                    editingSalidaValue={editingSalidaValue}
+                    editingNave7Row={editingNave7Row}
+                    editingNave7Value={editingNave7Value}
+                    editingUbicacionRow={editingUbicacionRow}
+                    editingUbicacionValue={editingUbicacionValue}
+                    editingCommentRow={editingCommentRow}
+                    editingCommentValue={editingCommentValue}
+                    onToggleSelectRow={handleToggleSelectRow}
+                    onToggleDigitado={handleToggleDigitado}
+                    onToggleCandado={toggleCandadoFila}
+                    onSelectCell={setSelectedCell}
+                    onCopyText={copyTextToClipboard}
+                    onOpenColForEdit={openColForEdit}
+                    onMoveEditableCol={moveEditableCol}
+                    onEditingNsChange={setEditingNsValue}
+                    onEditingAlmacenChange={setEditingAlmacenValue}
+                    onEditingSalidaChange={setEditingSalidaValue}
+                    onEditingNave7Change={setEditingNave7Value}
+                    onEditingUbicacionChange={setEditingUbicacionValue}
+                    onEditingCommentChange={setEditingCommentValue}
+                    onStageNs={stageNsDraft}
+                    onStageAlmacen={stageAlmacenDraft}
+                    onStageSalida={stageSalidaDraft}
+                    onStageNave7={stageNave7Draft}
+                    onStageUbicacion={stageUbicacionDraft}
+                    onStageComment={stageCommentDraft}
+                    onCancelEditCol={handleCancelEditCol}
+                    onSendSlackAlert={handleSendSlackAlert}
+                    onPromptArchiveZero={handlePromptArchiveZero}
+                  />
+                ))
               )}
             </tbody>
           </table>
