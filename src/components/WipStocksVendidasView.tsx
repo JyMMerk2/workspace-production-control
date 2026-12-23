@@ -818,7 +818,7 @@ export const WipStocksVendidasView: React.FC = () => {
             </div>
           </div>
 
-          <div className="overflow-x-auto max-h-96 custom-scrollbar">
+          <div className="overflow-x-auto custom-scrollbar">
             <table className="w-full text-xs text-left border-collapse">
               <thead>
                 <tr className="bg-slate-100 dark:bg-[#0b0e14] text-slate-700 dark:text-gray-400 font-bold border-b border-slate-200 dark:border-white/10 uppercase text-[11px] sticky top-0">
@@ -892,7 +892,7 @@ export const WipStocksVendidasView: React.FC = () => {
             </div>
           </div>
 
-          <div className="overflow-x-auto max-h-[500px] custom-scrollbar">
+          <div className="overflow-x-auto custom-scrollbar">
             <table className="w-full text-xs text-left border-collapse">
               <thead>
                 <tr className="bg-slate-100 dark:bg-[#0b0e14] text-slate-700 dark:text-gray-400 font-bold border-b border-slate-200 dark:border-white/10 uppercase text-[11px] sticky top-0 z-10">
