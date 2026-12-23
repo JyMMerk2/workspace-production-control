@@ -678,9 +678,9 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
   };
 
   return createPortal(
-    <div className="fixed inset-0 w-screen h-dvh z-[9999] bg-white text-slate-900 flex flex-col overflow-hidden cuadre-led-frame">
+    <div className="fixed inset-0 w-screen min-h-screen z-[9999] bg-white text-slate-900 flex flex-col overflow-x-hidden overflow-y-auto cuadre-led-frame">
       {/* Barra Superior Fija */}
-      <div className="bg-slate-950 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 border-b-2 border-emerald-500 shrink-0">
+      <div className="bg-slate-950 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 border-b-2 border-emerald-500 shrink-0 sticky top-0 z-30">
         <div className="flex items-center gap-3">
           <div className="p-2 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-300">
             <Keyboard className="w-5 h-5" />
@@ -754,7 +754,7 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                     <span>Subir CSV a Pestaña Maestra</span>
                     {loadingMasterSheets && <RefreshCw className="w-3 h-3 animate-spin" />}
                   </div>
-                  <div className="max-h-60 overflow-y-auto space-y-0.5">
+                  <div className="space-y-0.5">
                     {masterSheetsList.map((sh) => (
                       <button
                         key={sh.name}
@@ -807,7 +807,7 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                   <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 animate-pulse" />
                   <span>¡Revisar y Corregir PO en {selectedDay}!</span>
                 </div>
-                <div className="space-y-1 max-h-20 overflow-y-auto">
+                <div className="space-y-1">
                   {activeDayAlerts.map((alert) => {
                     const loc = alert.occurrences
                       .map((o) => `${o.day} [${o.line} #${o.rowNumber}: ${o.reportado} pcs]`)
@@ -832,7 +832,7 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                   <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
                   <span>¡Diferencia de Módulo en {selectedDay}!</span>
                 </div>
-                <div className="space-y-1 max-h-20 overflow-y-auto">
+                <div className="space-y-1">
                   {moduleMismatchAlerts.map((m, idx) => (
                     <div
                       key={`${m.po}_${m.reportedIn}_${m.rowNumber}_${idx}`}
@@ -1024,9 +1024,9 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
       </div>
 
       {/* Área Central con Columna Izquierda FIJA (Partes, Capturado y Falta por Capturar) + Tabla + Columna Derecha (Notas) */}
-      <div className="flex-1 min-h-0 flex overflow-hidden bg-slate-50">
+      <div className="flex-1 flex items-start bg-slate-50">
         {/* COLUMNA IZQUIERDA FIJA SIEMPRE VISIBLE */}
-        <aside className="w-72 shrink-0 border-r border-slate-300 bg-slate-900 text-white flex flex-col overflow-hidden">
+        <aside className="w-72 shrink-0 border-r border-slate-300 bg-slate-900 text-white flex flex-col">
           <div className="p-2.5 bg-slate-950 border-b border-slate-800 space-y-2 shrink-0">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-black uppercase text-cyan-300 flex items-center gap-1.5">
@@ -1064,7 +1064,7 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 text-xs">
+          <div className="p-2.5 space-y-2.5 text-xs">
             {poLookupQuery.trim().length < 1 ? (
               <div className="p-4 rounded-xl bg-slate-800/50 border border-slate-800 text-center space-y-1.5 text-slate-400">
                 <Package className="w-6 h-6 mx-auto text-slate-500" />
@@ -1153,7 +1153,7 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
         </aside>
 
         {/* TABLA CENTRAL DE DIGITACIÓN */}
-        <div className="flex-1 min-w-0 overflow-auto bg-white">
+        <div className="flex-1 min-w-0 overflow-x-auto bg-white">
           {loadingDay ? (
             <div className="py-24 text-center text-sm font-bold text-slate-500 flex items-center justify-center gap-2">
               <RefreshCw className="w-5 h-5 animate-spin text-emerald-600" />
@@ -1738,7 +1738,7 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
         </div>
 
         {/* COLUMNA DERECHA: Widget Compacto de Múltiples Notas Globales (visible en todos los días) */}
-        <aside className="w-64 shrink-0 border-l border-slate-300 bg-slate-100 p-2.5 flex flex-col justify-start overflow-y-auto">
+        <aside className="w-64 shrink-0 border-l border-slate-300 bg-slate-100 p-2.5 flex flex-col justify-start">
           <div className="rounded-2xl bg-amber-50 border-2 border-amber-300 shadow-sm p-3 space-y-2.5">
             <div className="flex items-center justify-between border-b border-amber-200 pb-1.5">
               <span className="text-[11px] font-black uppercase text-amber-950 flex items-center gap-1.5">
@@ -1778,7 +1778,7 @@ export const CuadreFModoDigitacionView: React.FC<CuadreFModoDigitacionViewProps>
                 Sin notas activas. Visible desde cualquier día.
               </p>
             ) : (
-              <div className="space-y-1.5 max-h-64 overflow-y-auto pr-0.5">
+              <div className="space-y-1.5 pr-0.5">
                 {notes.map((note) => (
                   <div
                     key={note.id}
