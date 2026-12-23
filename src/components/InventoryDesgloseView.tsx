@@ -1846,11 +1846,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       setEditingNsRow(null);
       const val = parseFloat(editingNsValue);
       if (row.candado || isNaN(val)) return;
-      setRowDraft((prev) => {
-        const next = { ...prev, ns: val };
-        rowDraftRef.current = next;
-        return next;
-      });
+      const nextDraft = { ...rowDraftRef.current, ns: val };
+      rowDraftRef.current = nextDraft;
+      setRowDraft(nextDraft);
     },
     [editingNsValue]
   );
@@ -1860,11 +1858,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       setEditingAlmacenRow(null);
       const val = parseFloat(editingAlmacenValue);
       if (row.candado || isNaN(val)) return;
-      setRowDraft((prev) => {
-        const next = { ...prev, almacen: val };
-        rowDraftRef.current = next;
-        return next;
-      });
+      const nextDraft = { ...rowDraftRef.current, almacen: val };
+      rowDraftRef.current = nextDraft;
+      setRowDraft(nextDraft);
     },
     [editingAlmacenValue]
   );
@@ -1874,11 +1870,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       setEditingSalidaRow(null);
       const val = parseFloat(editingSalidaValue);
       if (row.candado || isNaN(val)) return;
-      setRowDraft((prev) => {
-        const next = { ...prev, salida: val };
-        rowDraftRef.current = next;
-        return next;
-      });
+      const nextDraft = { ...rowDraftRef.current, salida: val };
+      rowDraftRef.current = nextDraft;
+      setRowDraft(nextDraft);
     },
     [editingSalidaValue]
   );
@@ -1888,11 +1882,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       setEditingNave7Row(null);
       const val = parseFloat(editingNave7Value);
       if (row.candado || isNaN(val)) return;
-      setRowDraft((prev) => {
-        const next = { ...prev, nave7: val };
-        rowDraftRef.current = next;
-        return next;
-      });
+      const nextDraft = { ...rowDraftRef.current, nave7: val };
+      rowDraftRef.current = nextDraft;
+      setRowDraft(nextDraft);
     },
     [editingNave7Value]
   );
@@ -1902,11 +1894,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       setEditingUbicacionRow(null);
       const val = editingUbicacionValue.trim().toUpperCase();
       if (row.candado || !val) return;
-      setRowDraft((prev) => {
-        const next = { ...prev, ubicacion: val };
-        rowDraftRef.current = next;
-        return next;
-      });
+      const nextDraft = { ...rowDraftRef.current, ubicacion: val };
+      rowDraftRef.current = nextDraft;
+      setRowDraft(nextDraft);
     },
     [editingUbicacionValue]
   );
