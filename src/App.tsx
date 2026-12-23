@@ -1644,7 +1644,7 @@ export default function App() {
         </button>
       )}
 
-      <div className="flex flex-1 w-full overflow-hidden">
+      <div className="flex flex-1 w-full">
         <Sidebar
           activeTab={activeTab}
           activeSubTabGid={activeSubTabGid}
@@ -1659,13 +1659,13 @@ export default function App() {
 
         {/* Contenedor responsive: se desplaza a la derecha cuando el menú lateral está abierto */}
         <div
-          className={`flex flex-1 min-w-0 overflow-hidden transition-all duration-300 ease-in-out ${
+          className={`flex flex-1 min-w-0 transition-all duration-300 ease-in-out ${
             sidebarOpen ? 'lg:ml-64' : 'lg:ml-0'
           }`}
         >
           {/* Columna fija izquierda de Inventario: Consulta Rápida de Ítems (w-64, sin tapar nada) */}
           {isInventoryModule && showInvLookupDrawer && (
-            <aside className="relative w-64 shrink-0 pt-16 bg-[#0d1017] border-r border-cyan-500/30 flex flex-col max-h-screen overflow-hidden">
+            <aside className="relative w-64 shrink-0 pt-16 bg-[#0d1017] border-r border-cyan-500/30 flex flex-col">
               {invSavingKey !== null && (
                 <div className="absolute inset-0 z-50 bg-[#0b0e14]/75 backdrop-blur-sm flex flex-col items-center justify-center gap-2 p-4 text-center">
                   <Loader2 className="w-7 h-7 text-[#00f2fe] animate-spin" />
@@ -1739,7 +1739,7 @@ export default function App() {
                   </button>
                 </div>
               )}
-              <div className="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-2">
+              <div className="flex-1 p-2 space-y-2">
                 {invLookupLoading ? (
                   <div className="text-center py-6 text-[11px] text-[#00f2fe] font-bold">
                     Consultando...
@@ -1944,9 +1944,9 @@ export default function App() {
             </aside>
           )}
 
-          <main className="flex-1 min-w-0 flex flex-col overflow-y-auto custom-scrollbar pt-16">
-            {!isInventoryModule && <MemoizedProductionToolbar />}
-            {!isInventoryModule && <MemoizedFeaturesTicker onOpenHistory={handleOpenUpdatesHistory} />}
+          <main className="flex-1 min-w-0 flex flex-col pt-16">
+            <MemoizedProductionToolbar />
+            <MemoizedFeaturesTicker onOpenHistory={handleOpenUpdatesHistory} />
 
             {/* Barra superior fija compacta de Inventario */}
             {isInventoryModule && (
@@ -2093,7 +2093,7 @@ export default function App() {
 
           {/* Columna fija derecha de Inventario: Notas Compartidas Permanentes (w-64, sin tapar nada) */}
           {isInventoryModule && showInvNotesDrawer && (
-            <aside className="relative w-64 shrink-0 pt-16 bg-[#0d1017] border-l border-amber-500/30 flex flex-col max-h-screen overflow-hidden">
+            <aside className="relative w-64 shrink-0 pt-16 bg-[#0d1017] border-l border-amber-500/30 flex flex-col">
               {invNoteSaving && (
                 <div className="absolute inset-0 z-50 bg-[#0b0e14]/75 backdrop-blur-sm flex flex-col items-center justify-center gap-2 p-4 text-center">
                   <Loader2 className="w-7 h-7 text-amber-400 animate-spin" />
@@ -2232,7 +2232,7 @@ export default function App() {
                 </button>
               </div>
 
-              <div className="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-2">
+              <div className="flex-1 p-2 space-y-2">
                 {visibleInvNotes.length === 0 ? (
                   <div className="text-center py-6 text-[11px] text-gray-500">
                     No hay notas visibles.
