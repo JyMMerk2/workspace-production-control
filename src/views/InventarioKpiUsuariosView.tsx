@@ -2783,7 +2783,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
             </div>
           </div>
 
-          <div className="overflow-x-auto max-h-[58vh] custom-scrollbar border border-white/5 rounded-xl">
+          <div className="overflow-x-auto custom-scrollbar border border-white/5 rounded-xl">
             <table className="w-full text-left text-xs border-collapse">
               <thead className="sticky top-0 bg-[#0d1017] z-10">
                 <tr className="border-b border-white/10 text-gray-400 font-bold uppercase text-[10px]">
