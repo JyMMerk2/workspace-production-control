@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Sparkles, X, History, ChevronLeft, ChevronRight } from 'lucide-react';
+import { supabase } from '../data/supabaseClient';
 
 export interface FeatureItem {
   tag: string;
@@ -16,6 +17,8 @@ const GITHUB_COMMITS_URL =
   'https://api.github.com/repos/JyMMerk2/workspace-production-control/commits?per_page=8';
 
 const TICKER_CACHE_KEY = 'boombah_github_ticker_v4';
+const UI_VISIBILITY_DOC_ID = 'global_boombah_ui_visibility';
+const UI_VISIBILITY_CACHE_KEY = 'boombah_ui_visibility_v1';
 
 const FALLBACK_NOVEDADES: FeatureItem[] = [
   {
@@ -97,6 +100,17 @@ function classifyCommit(message: string, dateIso?: string): FeatureItem {
 
 export const FeaturesTicker: React.FC<FeaturesTickerProps> = ({ onOpenHistory }) => {
   const [visible, setVisible] = useState(true);
+  const [globalEnabled, setGlobalEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(UI_VISIBILITY_CACHE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (typeof parsed.showNovedades === 'boolean') return parsed.showNovedades;
+      }
+    } catch {}
+    return true;
+  });
+
   const isPausedRef = useRef<boolean>(false);
   const offsetPxRef = useRef<number>(0);
   const halfWidthRef = useRef<number>(0);
@@ -116,6 +130,67 @@ export const FeaturesTicker: React.FC<FeaturesTickerProps> = ({ onOpenHistory })
     return FALLBACK_NOVEDADES;
   });
 
+  // Escuchar interruptor global de Novedades desde ConfigView (en vivo por Supabase + evento local)
+  useEffect(() => {
+    const loadGlobalVisibility = async () => {
+      try {
+        const { data } = await supabase
+          .from('boombah_announcements')
+          .select('message')
+          .eq('id', UI_VISIBILITY_DOC_ID)
+          .maybeSingle();
+
+        if (data?.message) {
+          const parsed = JSON.parse(data.message);
+          if (typeof parsed.showNovedades === 'boolean') {
+            setGlobalEnabled(parsed.showNovedades);
+          }
+          localStorage.setItem(UI_VISIBILITY_CACHE_KEY, JSON.stringify(parsed));
+        }
+      } catch {}
+    };
+
+    loadGlobalVisibility();
+
+    const onLocalVisibilityEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail && typeof detail.showNovedades === 'boolean') {
+        setGlobalEnabled(detail.showNovedades);
+      }
+    };
+    window.addEventListener('boombah_ui_visibility_updated', onLocalVisibilityEvent);
+
+    const channel = supabase
+      .channel('boombah-novedades-visibility-channel')
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'boombah_announcements',
+          filter: `id=eq.${UI_VISIBILITY_DOC_ID}`,
+        },
+        (payload) => {
+          const row = payload.new as any;
+          if (row?.message) {
+            try {
+              const parsed = JSON.parse(row.message);
+              if (typeof parsed.showNovedades === 'boolean') {
+                setGlobalEnabled(parsed.showNovedades);
+              }
+              localStorage.setItem(UI_VISIBILITY_CACHE_KEY, JSON.stringify(parsed));
+            } catch {}
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      window.removeEventListener('boombah_ui_visibility_updated', onLocalVisibilityEvent);
+      supabase.removeChannel(channel);
+    };
+  }, []);
+
   // Medir el ancho de la mitad del carrusel solo cuando cambian los items o el tamaño de ventana
   const measureHalfWidth = useCallback(() => {
     if (trackRef.current) {
@@ -127,7 +202,7 @@ export const FeaturesTicker: React.FC<FeaturesTickerProps> = ({ onOpenHistory })
     measureHalfWidth();
     window.addEventListener('resize', measureHalfWidth);
     return () => window.removeEventListener('resize', measureHalfWidth);
-  }, [items, measureHalfWidth]);
+  }, [items, measureHalfWidth, globalEnabled, visible]);
 
   useEffect(() => {
     let isMounted = true;
@@ -206,7 +281,7 @@ export const FeaturesTicker: React.FC<FeaturesTickerProps> = ({ onOpenHistory })
 
     animationFrameId = requestAnimationFrame(step);
     return () => cancelAnimationFrame(animationFrameId);
-  }, [items]);
+  }, [items, globalEnabled, visible]);
 
   // Limpiar temporizador de reanudación al desmontar
   useEffect(() => {
@@ -248,7 +323,7 @@ export const FeaturesTicker: React.FC<FeaturesTickerProps> = ({ onOpenHistory })
     }, 3000);
   };
 
-  if (!visible) return null;
+  if (!visible || !globalEnabled) return null;
 
   return (
     <div
