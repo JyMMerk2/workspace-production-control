@@ -10,6 +10,96 @@ function escapeXML(val: string | number): string {
     .replace(/'/g, '&apos;');
 }
 
+function escapeCsvCell(val: string | number | null | undefined): string {
+  const str = String(val ?? '');
+  if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+export function exportTabToCsv(
+  rowsToExport: SheetRowItem[],
+  filePrefix: string,
+  getEstadoLabel?: (row: SheetRowItem) => string
+): void {
+  if (rowsToExport.length === 0) return;
+
+  const headers = [
+    'Fila Sheet',
+    'Estado',
+    'Digitado Newsoft (Col O)',
+    'Código Componente',
+    'Item NT/NS Descripción',
+    'Cantidad NetSuite',
+    'Cantidad Inventario (Col E)',
+    'Salida (Col G)',
+    'Nave 7 (Col N)',
+    'Total Balance Disponible Newsoft',
+    'Diferencia',
+    'Ubicación',
+    'Comentarios',
+  ];
+
+  const csvLines = [
+    headers.map(escapeCsvCell).join(','),
+    ...rowsToExport.map((row) => {
+      const estadoTexto = getEstadoLabel
+        ? getEstadoLabel(row)
+        : row.validado && row.candado
+        ? 'Cerrado'
+        : row.enRevision
+        ? 'Revisión'
+        : row.cantidadActualizada
+        ? 'Cant. Actualizada'
+        : row.validado
+        ? 'Validado OK'
+        : 'Pendiente';
+
+      return [
+        row.rowNumber,
+        estadoTexto,
+        row.digitado ? 'SÍ' : 'NO',
+        row.codigo,
+        row.item,
+        Number(row.ns) || 0,
+        Number(row.almacen) || 0,
+        Number(row.salida) || 0,
+        Number(row.nave7) || 0,
+        Number(row.newsoft) || 0,
+        row.dif,
+        row.ubicacion,
+        row.comentario,
+      ]
+        .map(escapeCsvCell)
+        .join(',');
+    }),
+  ];
+
+  // BOM (\uFEFF) para que Excel abra acentos y la letra ñ correctamente
+  const blob = new Blob(['\uFEFF' + csvLines.join('\r\n')], {
+    type: 'text/csv;charset=utf-8;',
+  });
+
+  const now = new Date();
+  const fechaStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+    2,
+    '0'
+  )}-${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(
+    2,
+    '0'
+  )}${String(now.getMinutes()).padStart(2, '0')}`;
+
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.setAttribute('download', `${filePrefix}_${fechaStr}.csv`);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
 export function exportToExcelXML(
   rowsToExport: SheetRowItem[],
   sheetName: string,
