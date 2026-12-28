@@ -11,6 +11,7 @@ import {
   Edit2,
   Check,
   Repeat,
+  Sparkles,
 } from 'lucide-react';
 import { LoteActivo, SheetRowItem, UserColorTheme } from './desgloseTypes';
 
@@ -21,6 +22,11 @@ export interface ParsedLoteActivo extends LoteActivo {
   targetLocation: string | null;
   matchedRows: SheetRowItem[];
   matchCount: number;
+}
+
+export interface SuggestedLote {
+  label: string;
+  count: number;
 }
 
 interface DesgloseLotesBarProps {
@@ -43,6 +49,7 @@ interface DesgloseLotesBarProps {
   lotesBarPosition: 'top' | 'bottom';
   onToggleLotesBarPosition: () => void;
   showControlsBar?: boolean;
+  suggestedLotes?: SuggestedLote[];
 }
 
 export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
@@ -61,6 +68,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
   lotesBarPosition,
   onToggleLotesBarPosition,
   showControlsBar = true,
+  suggestedLotes = [],
 }) => {
   const [editingLoteId, setEditingLoteId] = useState<string | null>(null);
   const [editingLoteValue, setEditingLoteValue] = useState<string>('');
@@ -101,6 +109,15 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
   const handleTopReplace = async () => {
     if (!latestUserLote || !loteInput.trim()) return;
     await onReplaceLote(latestUserLote.id, loteInput.trim());
+  };
+
+  const handlePickSuggestion = async (label: string) => {
+    if (claimingLote) return;
+    if (latestUserLote && operadorNombre.trim()) {
+      await onReplaceLote(latestUserLote.id, label);
+    } else {
+      onLoteInputChange(label);
+    }
   };
 
   return (
@@ -185,6 +202,34 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
               </button>
             </div>
           </div>
+
+          {suggestedLotes.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/5">
+              <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase text-amber-300 mr-1">
+                <Sparkles className="w-3 h-3" />
+                <span>Sugeridos (más ítems):</span>
+              </span>
+              {suggestedLotes.map((sug) => (
+                <button
+                  key={sug.label}
+                  type="button"
+                  disabled={claimingLote}
+                  onClick={() => handlePickSuggestion(sug.label)}
+                  title={
+                    latestUserLote && operadorNombre.trim()
+                      ? `Cambiar tu lote actual a "${sug.label}" (${sug.count} ítems)`
+                      : `Seleccionar lote "${sug.label}" (${sug.count} ítems)`
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0d1017] hover:bg-amber-500/20 border border-white/10 hover:border-amber-400/50 text-[11px] font-mono font-bold text-gray-200 hover:text-amber-200 transition-all cursor-pointer disabled:opacity-40"
+                >
+                  <span>{sug.label}</span>
+                  <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                    {sug.count}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
 
           {parsedLotesActivos.length === 0 && (
             <div className="text-[11px] text-gray-500 pt-1 border-t border-white/5">
