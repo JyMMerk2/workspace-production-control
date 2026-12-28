@@ -58,6 +58,7 @@ export interface NewsoftCsvFailedItem {
 }
 
 export type NewsoftCsvScopeChoice =
+  | { type: 'ACTIVE_LOTES'; loteIds: string[]; loteLabels: string[] }
   | { type: 'ACTIVE_LOTE'; loteId: string; loteLabel: string }
   | { type: 'LOCATION'; ubicacion: string }
   | { type: 'CURRENT_PAGE' };
@@ -261,7 +262,7 @@ export const NewsoftCsvBatchModals: React.FC<NewsoftCsvBatchModalsProps> = ({
   reopeningBatchId,
 }) => {
   const [selectedMode, setSelectedMode] = useState<'LOTE' | 'LOCATION' | 'PAGE'>('PAGE');
-  const [selectedLoteId, setSelectedLoteId] = useState<string>('');
+  const [selectedLoteIds, setSelectedLoteIds] = useState<string[]>([]);
   const [selectedLocation, setSelectedLocation] = useState<string>('');
   const [stepConfirmed, setStepConfirmed] = useState<boolean>(false);
 
@@ -270,24 +271,57 @@ export const NewsoftCsvBatchModals: React.FC<NewsoftCsvBatchModalsProps> = ({
   const [reopenPin, setReopenPin] = useState<string>('');
   const [reopenPinError, setReopenPinError] = useState<boolean>(false);
 
-  const activeLoteObj =
-    userActiveLotes.find((l) => l.id === selectedLoteId) || userActiveLotes[0] || null;
+  const selectedLotesObjs =
+    selectedLoteIds.length > 0
+      ? userActiveLotes.filter((l) => selectedLoteIds.includes(l.id))
+      : userActiveLotes.length > 0
+      ? [userActiveLotes[0]]
+      : [];
+
+  const totalSelectedLotesCount = selectedLotesObjs.reduce(
+    (acc, l) => acc + l.eligibleCount,
+    0
+  );
+
+  const toggleLoteSelection = (id: string) => {
+    setSelectedMode('LOTE');
+    setStepConfirmed(false);
+    setSelectedLoteIds((prev) => {
+      const base = prev.length > 0 ? prev : userActiveLotes[0] ? [userActiveLotes[0].id] : [];
+      return base.includes(id) ? base.filter((x) => x !== id) : [...base, id];
+    });
+  };
+
   const activeLocObj =
     availableLocations.find((u) => u.ubicacion === selectedLocation) ||
     availableLocations[0] ||
     null;
 
   const canProceedChoice =
-    (selectedMode === 'LOTE' && activeLoteObj && activeLoteObj.eligibleCount > 0) ||
+    (selectedMode === 'LOTE' && selectedLotesObjs.length > 0 && totalSelectedLotesCount > 0) ||
     (selectedMode === 'LOCATION' && activeLocObj && activeLocObj.eligibleCount > 0) ||
     (selectedMode === 'PAGE' && currentPageEligibleCount > 0);
 
   const summaryChoiceText =
-    selectedMode === 'LOTE' && activeLoteObj
-      ? `Tu Lote "${activeLoteObj.lote}" (${Math.min(activeLoteObj.eligibleCount, maxBatchSize)} ítems)`
+    selectedMode === 'LOTE' && selectedLotesObjs.length > 0
+      ? selectedLotesObjs.length === 1
+        ? `Tu Lote "${selectedLotesObjs[0].lote}" (${Math.min(
+            totalSelectedLotesCount,
+            maxBatchSize
+          )} ítems)`
+        : `Tus Lotes "${selectedLotesObjs.map((l) => l.lote).join(', ')}" (${Math.min(
+            totalSelectedLotesCount,
+            maxBatchSize
+          )} ítems)`
       : selectedMode === 'LOCATION' && activeLocObj
-      ? `Ubicación "${activeLocObj.ubicacion}" (${Math.min(activeLocObj.eligibleCount, maxBatchSize)} ítems)`
-      : `Hoja / Página ${currentPage} de ${totalPages} (${Math.min(currentPageEligibleCount, maxBatchSize)} ítems)`;
+      ? `Ubicación "${activeLocObj.ubicacion}" (${Math.min(
+          activeLocObj.eligibleCount,
+          maxBatchSize
+        )} ítems)`
+      : `Hoja / Página ${currentPage} de ${totalPages} (${Math.min(
+          currentPageEligibleCount,
+          maxBatchSize
+        )} ítems)`;
 
   const handleOpenPreviewFromBatch = (batch: NewsoftCsvClosedBatchLog) => {
     const mappedRows: NewsoftCsvCandidateItem[] = batch.items.map((it) => ({
@@ -314,12 +348,20 @@ export const NewsoftCsvBatchModals: React.FC<NewsoftCsvBatchModalsProps> = ({
   const handleTriggerConfirmed = () => {
     if (!canProceedChoice) return;
     setStepConfirmed(false);
-    if (selectedMode === 'LOTE' && activeLoteObj) {
-      onConfirmExecute({
-        type: 'ACTIVE_LOTE',
-        loteId: activeLoteObj.id,
-        loteLabel: activeLoteObj.lote,
-      });
+    if (selectedMode === 'LOTE' && selectedLotesObjs.length > 0) {
+      if (selectedLotesObjs.length === 1) {
+        onConfirmExecute({
+          type: 'ACTIVE_LOTE',
+          loteId: selectedLotesObjs[0].id,
+          loteLabel: selectedLotesObjs[0].lote,
+        });
+      } else {
+        onConfirmExecute({
+          type: 'ACTIVE_LOTES',
+          loteIds: selectedLotesObjs.map((l) => l.id),
+          loteLabels: selectedLotesObjs.map((l) => l.lote),
+        });
+      }
     } else if (selectedMode === 'LOCATION' && activeLocObj) {
       onConfirmExecute({
         type: 'LOCATION',
@@ -337,7 +379,7 @@ export const NewsoftCsvBatchModals: React.FC<NewsoftCsvBatchModalsProps> = ({
 
   return (
     <>
-      {/* 1. MODAL DE CONFIRMACIÓN OBLIGATORIA (LOTE / UBICACIÓN / PÁGINA X DE Y) */}
+      {/* 1. MODAL DE CONFIRMACIÓN OBLIGATORIA (LOTE(S) / UBICACIÓN / PÁGINA X DE Y) */}
       {isSelectModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm">
           <div className="bg-[#12161f] border border-emerald-400/50 rounded-2xl p-5 max-w-lg w-full space-y-4 shadow-[0_0_35px_rgba(16,185,129,0.25)]">
@@ -360,14 +402,14 @@ export const NewsoftCsvBatchModals: React.FC<NewsoftCsvBatchModalsProps> = ({
 
             <p className="text-xs text-gray-300 leading-relaxed">
               Para evitar cruces entre operadores, elige explícitamente si vas a cerrar y descargar{' '}
-              <strong className="text-white">tu Lote activo</strong>, una{' '}
+              <strong className="text-white">uno o varios Lotes activos</strong>, una{' '}
               <strong className="text-white">Ubicación</strong> o la{' '}
               <strong className="text-white">Hoja / Página</strong> que estás viendo (máx.{' '}
               <strong>{maxBatchSize}</strong> con <strong>Diferencia = 0</strong>):
             </p>
 
             <div className="space-y-2.5 text-xs">
-              {/* Opción A: Lote Activo */}
+              {/* Opción A: Uno o varios Lotes Activos */}
               <div
                 onClick={() => {
                   if (userActiveLotes.length > 0) {
@@ -393,29 +435,71 @@ export const NewsoftCsvBatchModals: React.FC<NewsoftCsvBatchModalsProps> = ({
                       className="accent-cyan-400"
                     />
                     <Layers className="w-4 h-4 text-cyan-400" />
-                    <span>1. Mi Lote Activo (En Proceso)</span>
+                    <span>1. Mis Lotes Activos (En Proceso)</span>
                   </div>
                   <span className="px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 font-mono font-black">
-                    {activeLoteObj ? Math.min(activeLoteObj.eligibleCount, maxBatchSize) : 0}
+                    {Math.min(totalSelectedLotesCount, maxBatchSize)}
                   </span>
                 </div>
                 {userActiveLotes.length > 0 ? (
-                  <div className="mt-2 pl-6">
-                    <select
-                      value={activeLoteObj?.id || ''}
-                      onChange={(e) => {
-                        setSelectedLoteId(e.target.value);
-                        setSelectedMode('LOTE');
-                        setStepConfirmed(false);
-                      }}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[#12161f] border border-white/15 text-xs text-white font-bold outline-none"
-                    >
-                      {userActiveLotes.map((l) => (
-                        <option key={l.id} value={l.id}>
-                          {l.lote} ({l.eligibleCount} elegibles)
-                        </option>
-                      ))}
-                    </select>
+                  <div
+                    className="mt-2 pl-6 space-y-1.5"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="flex items-center justify-between text-[10px] text-gray-400">
+                      <span>Marca uno o varios lotes para juntarlos en un solo CSV:</span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedMode('LOTE');
+                            setStepConfirmed(false);
+                            setSelectedLoteIds(userActiveLotes.map((l) => l.id));
+                          }}
+                          className="text-cyan-300 hover:underline font-bold cursor-pointer"
+                        >
+                          Sel. todos
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStepConfirmed(false);
+                            setSelectedLoteIds([]);
+                          }}
+                          className="text-gray-400 hover:text-white font-bold cursor-pointer"
+                        >
+                          Limpiar
+                        </button>
+                      </div>
+                    </div>
+                    <div className="max-h-36 overflow-y-auto custom-scrollbar space-y-1 pr-1">
+                      {userActiveLotes.map((l) => {
+                        const isChecked = selectedLotesObjs.some((obj) => obj.id === l.id);
+                        return (
+                          <label
+                            key={l.id}
+                            className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                              isChecked
+                                ? 'bg-cyan-500/20 border-cyan-400/60 text-white'
+                                : 'bg-[#12161f] border-white/10 text-gray-300 hover:border-white/25'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 font-bold">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => toggleLoteSelection(l.id)}
+                                className="w-3.5 h-3.5 accent-cyan-400 cursor-pointer"
+                              />
+                              <span className="font-mono">{l.lote}</span>
+                            </div>
+                            <span className="text-[11px] font-mono text-emerald-300 font-bold">
+                              {l.eligibleCount} elegibles
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
                   </div>
                 ) : (
                   <p className="text-[11px] text-gray-500 pl-6 mt-1">
