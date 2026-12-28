@@ -58,6 +58,7 @@ interface DesgloseFilterHeaderProps {
   onClearRevisionUbicaciones: () => void;
   onToggleRevisionUbicacion: (ubi: string) => void;
   onOpenPrintModal: () => void;
+  onDownloadTabCsv?: () => void;
   onOpenNewsoftCsvModal: () => void;
   onOpenNewsoftHistoryModal: () => void;
   onDismissPrintPrompt: () => void;
@@ -93,6 +94,7 @@ export const DesgloseFilterHeader: React.FC<DesgloseFilterHeaderProps> = ({
   onClearRevisionUbicaciones,
   onToggleRevisionUbicacion,
   onOpenPrintModal,
+  onDownloadTabCsv,
   onOpenNewsoftCsvModal,
   onOpenNewsoftHistoryModal,
   onDismissPrintPrompt,
@@ -377,6 +379,19 @@ export const DesgloseFilterHeader: React.FC<DesgloseFilterHeaderProps> = ({
                     Imprimir {activeTabLabel} ({filteredCount.toLocaleString()})
                   </span>
                 </button>
+
+                {onDownloadTabCsv && (
+                  <button
+                    type="button"
+                    onClick={onDownloadTabCsv}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-black border border-emerald-400/45 text-[11px] font-black transition-all cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>
+                      Descargar {activeTabLabel} ({filteredCount.toLocaleString()})
+                    </span>
+                  </button>
+                )}
 
                 {filterStatus === 'OK' && (
                   <>
