@@ -1046,7 +1046,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
     return map;
   }, [clockNow]);
 
-  // Clasifica operadores con sesión/lote abierto en En Vivo (<= 10 min) o En Pausa (> 10 min)
+  // Clasifica operadores con sesión/lote abierto o presencia global en En Vivo (<= 10 min) o En Pausa (> 10 min)
   const { activeLiveOperators, pausedOperators } = useMemo(() => {
     const now = clockNow;
     const map = new Map<
@@ -1062,6 +1062,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       }
     >();
 
+    // 1. Lotes reclamados en Desglose Operativo
     for (const l of lotesActivos) {
       if (!l?.usuario) continue;
       const op = normalizeOperatorName(l.usuario);
@@ -1086,6 +1087,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       }
     }
 
+    // 2. Sesiones activas en Pase de Inventario
     for (const s of paseSessions) {
       if (!s?.usuario) continue;
       const pTs = Number(s.timestamp) || 0;
@@ -1112,6 +1114,39 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       if (s.hora) entry.horaInicio = s.hora;
     }
 
+    // 3. Presencia global en la app (para ver a todos los que están conectados aunque aún no tengan lote ni acción en 10 min)
+    try {
+      const rawPresence = localStorage.getItem(PROD_PRESENCE_LOCAL_CACHE);
+      if (rawPresence) {
+        const parsedPresence = JSON.parse(rawPresence) as Record<string, ExtendedProductionPresence>;
+        Object.values(parsedPresence).forEach((p) => {
+          if (!p?.user) return;
+          const pTs = Number(p.updatedAt) || 0;
+          if (now - pTs > PASE_SESSION_RETENTION_MS) return;
+          const op = normalizeOperatorName(p.user);
+          if (hiddenOperatorsSet.has(op)) return;
+          if (!map.has(op)) {
+            map.set(op, {
+              usuario: op,
+              fullName: getOperatorFullName(op),
+              lotes: [],
+              paseDetalle: 'En línea (App)',
+              paseTimestamp: pTs,
+              horaInicio: formatTimeShort(pTs),
+              sessionTimestamp: pTs,
+            });
+          } else {
+            const entry = map.get(op)!;
+            entry.paseTimestamp = Math.max(entry.paseTimestamp, pTs);
+            if (!entry.paseDetalle && entry.lotes.length === 0) {
+              entry.paseDetalle = 'En línea (App)';
+            }
+          }
+        });
+      }
+    } catch {}
+
+    // 4. Acciones recientes en nave6_kpi_activity / global_nave6_season_activity
     for (const ev of events) {
       if (!ev?.usuario) continue;
       if (now - (ev.timestamp || 0) <= INACTIVITY_THRESHOLD_MS) {
