@@ -15,7 +15,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { DigitadoMeta, SheetRowItem } from './desgloseTypes';
-import { getInitials, tieneDiferenciaCero } from './desgloseHelpers';
+import { getInitials } from './desgloseHelpers';
 import { ParsedLoteActivo } from './DesgloseLotesBar';
 import { EditableColKey } from './desgloseCommentHelpers';
 
@@ -142,7 +142,7 @@ export const DesgloseTableRow: React.FC<DesgloseTableRowProps> = React.memo(
     const effComentario =
       isRowDraftActive && rowDraft.comentario !== undefined ? rowDraft.comentario : row.comentario;
 
-    const isDifCero = isRowDraftActive ? effNewsoft - effNs === 0 : tieneDiferenciaCero(row);
+    const isDifCero = effNewsoft - effNs === 0;
     const isCodigoSelected =
       selectedCell?.rowNumber === row.rowNumber && selectedCell.col === 'codigo';
     const isItemSelected =
