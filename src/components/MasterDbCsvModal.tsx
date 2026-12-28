@@ -21,6 +21,7 @@ import {
   FileSpreadsheet,
   Download,
 } from 'lucide-react';
+import XLSX from 'xlsx-js-style';
 import { CUADRE_F_APPS_SCRIPT_URL } from './cuadreF/cuadreFTypes';
 import { CUADRE_M_APPS_SCRIPT_URL } from './cuadreM/cuadreMTypes';
 import { logInventoryBulkUploadActivity } from '../utils/productionActivityTracker';
@@ -159,15 +160,6 @@ function isPoNsOrCapturaSheet(sheetName: string): boolean {
   );
 }
 
-function escapeXml(val: unknown): string {
-  return String(val ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
 function downloadValidationExcel(result: NetSuiteValidationResult, sourceFileName: string) {
   const headers = [
     'Código Componente',
@@ -181,131 +173,113 @@ function downloadValidationExcel(result: NetSuiteValidationResult, sourceFileNam
     'ESTADO',
   ];
 
-  const buildWorksheetXml = (
-    name: string,
-    rows: NetSuiteValidationRow[],
-    estadoStyleId: string
-  ) => {
-    const headerRow = `<Row>${headers
-      .map((h) => `<Cell ss:StyleID="hdr"><Data ss:Type="String">${escapeXml(h)}</Data></Cell>`)
-      .join('')}</Row>`;
-
-    const bodyRows = rows
-      .map((r) => {
-        return `<Row>
-          <Cell><Data ss:Type="String">${escapeXml(r.codigoComponente)}</Data></Cell>
-          <Cell><Data ss:Type="String">${escapeXml(r.itemNetSuite)}</Data></Cell>
-          <Cell><Data ss:Type="String">${escapeXml(r.descripcion)}</Data></Cell>
-          <Cell><Data ss:Type="Number">${Number(r.qtyNetSuite) || 0}</Data></Cell>
-          <Cell><Data ss:Type="Number">${Number(r.qtyProgreso) || 0}</Data></Cell>
-          <Cell><Data ss:Type="Number">${Number(r.diferencia) || 0}</Data></Cell>
-          <Cell><Data ss:Type="String">${escapeXml(r.ubicacion || '-')}</Data></Cell>
-          <Cell><Data ss:Type="String">${escapeXml(r.reglaMatch || '')}</Data></Cell>
-          <Cell ss:StyleID="${estadoStyleId}"><Data ss:Type="String">${escapeXml(r.estado)}</Data></Cell>
-        </Row>`;
-      })
-      .join('');
-
-    return `<Worksheet ss:Name="${escapeXml(name)}"><Table>${headerRow}${bodyRows}</Table></Worksheet>`;
+  const headerStyle = {
+    font: { bold: true, color: { rgb: 'FFFFFF' }, sz: 10 },
+    fill: { fgColor: { rgb: '1F2937' } },
+    alignment: { vertical: 'center', horizontal: 'left' },
   };
 
-  const resumenXml = `<Worksheet ss:Name="RESUMEN"><Table>
-    <Row>
-      <Cell ss:StyleID="hdr"><Data ss:Type="String">Categoría</Data></Cell>
-      <Cell ss:StyleID="hdr"><Data ss:Type="String">Cantidad de Ítems</Data></Cell>
-      <Cell ss:StyleID="hdr"><Data ss:Type="String">Color Columna ESTADO</Data></Cell>
-    </Row>
-    <Row>
-      <Cell><Data ss:Type="String">Total en Reporte NetSuite</Data></Cell>
-      <Cell><Data ss:Type="Number">${result.totalEnNetSuite}</Data></Cell>
-      <Cell><Data ss:Type="String">—</Data></Cell>
-    </Row>
-    <Row>
-      <Cell><Data ss:Type="String">Total en PROGRESO</Data></Cell>
-      <Cell><Data ss:Type="Number">${result.totalEnProgreso}</Data></Cell>
-      <Cell><Data ss:Type="String">—</Data></Cell>
-    </Row>
-    <Row>
-      <Cell><Data ss:Type="String">SOLO_EN_NETSUITE</Data></Cell>
-      <Cell><Data ss:Type="Number">${result.counts.soloEnNetSuite}</Data></Cell>
-      <Cell ss:StyleID="stRed"><Data ss:Type="String">Rojo / Rosado</Data></Cell>
-    </Row>
-    <Row>
-      <Cell><Data ss:Type="String">SOLO_EN_PROGRESO</Data></Cell>
-      <Cell><Data ss:Type="Number">${result.counts.soloEnProgreso}</Data></Cell>
-      <Cell ss:StyleID="stOrange"><Data ss:Type="String">Naranja / Ámbar</Data></Cell>
-    </Row>
-    <Row>
-      <Cell><Data ss:Type="String">COINCIDEN_CON_DIF</Data></Cell>
-      <Cell><Data ss:Type="Number">${result.counts.coincidenConDif}</Data></Cell>
-      <Cell ss:StyleID="stYellow"><Data ss:Type="String">Amarillo</Data></Cell>
-    </Row>
-    <Row>
-      <Cell><Data ss:Type="String">COINCIDEN_OK</Data></Cell>
-      <Cell><Data ss:Type="Number">${result.counts.coincidenOk}</Data></Cell>
-      <Cell ss:StyleID="stGreen"><Data ss:Type="String">Verde</Data></Cell>
-    </Row>
-    <Row>
-      <Cell><Data ss:Type="String">EN_CERO</Data></Cell>
-      <Cell><Data ss:Type="Number">${result.counts.enCero}</Data></Cell>
-      <Cell ss:StyleID="stGray"><Data ss:Type="String">Gris</Data></Cell>
-    </Row>
-  </Table></Worksheet>`;
+  const statusStyles: Record<string, any> = {
+    stRed: {
+      font: { bold: true, color: { rgb: '7F1D1D' } },
+      fill: { fgColor: { rgb: 'FECACA' } },
+    },
+    stOrange: {
+      font: { bold: true, color: { rgb: '7C2D12' } },
+      fill: { fgColor: { rgb: 'FED7AA' } },
+    },
+    stYellow: {
+      font: { bold: true, color: { rgb: '713F12' } },
+      fill: { fgColor: { rgb: 'FEF08A' } },
+    },
+    stGreen: {
+      font: { bold: true, color: { rgb: '14532D' } },
+      fill: { fgColor: { rgb: 'BBF7D0' } },
+    },
+    stGray: {
+      font: { bold: true, color: { rgb: '334155' } },
+      fill: { fgColor: { rgb: 'E2E8F0' } },
+    },
+  };
 
-  const workbookXml = `<?xml version="1.0"?>
-<?mso-application progid="Excel.Sheet"?>
-<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
- xmlns:o="urn:schemas-microsoft-com:office:office"
- xmlns:x="urn:schemas-microsoft-com:office:excel"
- xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
- <Styles>
-  <Style ss:ID="Default" ss:Name="Normal">
-   <Font ss:FontName="Calibri" ss:Size="10"/>
-  </Style>
-  <Style ss:ID="hdr">
-   <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#FFFFFF"/>
-   <Interior ss:Color="#1F2937" ss:Pattern="Solid"/>
-  </Style>
-  <Style ss:ID="stRed">
-   <Font ss:Bold="1" ss:Color="#7F1D1D"/>
-   <Interior ss:Color="#FECACA" ss:Pattern="Solid"/>
-  </Style>
-  <Style ss:ID="stOrange">
-   <Font ss:Bold="1" ss:Color="#7C2D12"/>
-   <Interior ss:Color="#FED7AA" ss:Pattern="Solid"/>
-  </Style>
-  <Style ss:ID="stYellow">
-   <Font ss:Bold="1" ss:Color="#713F12"/>
-   <Interior ss:Color="#FEF08A" ss:Pattern="Solid"/>
-  </Style>
-  <Style ss:ID="stGreen">
-   <Font ss:Bold="1" ss:Color="#14532D"/>
-   <Interior ss:Color="#BBF7D0" ss:Pattern="Solid"/>
-  </Style>
-  <Style ss:ID="stGray">
-   <Font ss:Bold="1" ss:Color="#334155"/>
-   <Interior ss:Color="#E2E8F0" ss:Pattern="Solid"/>
-  </Style>
- </Styles>
- ${resumenXml}
- ${buildWorksheetXml('SOLO_EN_NETSUITE', result.soloEnNetSuite, 'stRed')}
- ${buildWorksheetXml('SOLO_EN_PROGRESO', result.soloEnProgreso, 'stOrange')}
- ${buildWorksheetXml('COINCIDEN_CON_DIF', result.coincidenConDif, 'stYellow')}
- ${buildWorksheetXml('COINCIDEN_OK', result.coincidenOk, 'stGreen')}
- ${buildWorksheetXml('EN_CERO', result.enCero, 'stGray')}
-</Workbook>`;
+  const wb = XLSX.utils.book_new();
+
+  // 1. Pestaña RESUMEN
+  const resumenData = [
+    ['Categoría', 'Cantidad de Ítems', 'Color Columna ESTADO'],
+    ['Total en Reporte NetSuite', result.totalEnNetSuite, '—'],
+    ['Total en PROGRESO', result.totalEnProgreso, '—'],
+    ['SOLO_EN_NETSUITE', result.counts.soloEnNetSuite, 'Rojo / Rosado'],
+    ['SOLO_EN_PROGRESO', result.counts.soloEnProgreso, 'Naranja / Ámbar'],
+    ['COINCIDEN_CON_DIF', result.counts.coincidenConDif, 'Amarillo'],
+    ['COINCIDEN_OK', result.counts.coincidenOk, 'Verde'],
+    ['EN_CERO', result.counts.enCero, 'Gris'],
+  ];
+  const wsResumen = XLSX.utils.aoa_to_sheet(resumenData);
+
+  for (let c = 0; c < 3; c++) {
+    const cellRef = XLSX.utils.encode_cell({ r: 0, c });
+    if (wsResumen[cellRef]) wsResumen[cellRef].s = headerStyle;
+  }
+
+  const resumenColors: Record<number, string> = {
+    3: 'stRed',
+    4: 'stOrange',
+    5: 'stYellow',
+    6: 'stGreen',
+    7: 'stGray',
+  };
+  Object.entries(resumenColors).forEach(([rowIdx, styleKey]) => {
+    const cellRef = XLSX.utils.encode_cell({ r: Number(rowIdx), c: 2 });
+    if (wsResumen[cellRef]) wsResumen[cellRef].s = statusStyles[styleKey];
+  });
+
+  XLSX.utils.book_append_sheet(wb, wsResumen, 'RESUMEN');
+
+  // Helper para crear cada pestaña de detalle (color únicamente en la columna ESTADO)
+  const addDetailSheet = (
+    sheetName: string,
+    rows: NetSuiteValidationRow[],
+    statusStyleKey: string
+  ) => {
+    const data = [
+      headers,
+      ...rows.map((r) => [
+        r.codigoComponente || '',
+        r.itemNetSuite || '',
+        r.descripcion || '',
+        Number(r.qtyNetSuite) || 0,
+        Number(r.qtyProgreso) || 0,
+        Number(r.diferencia) || 0,
+        r.ubicacion || '-',
+        r.reglaMatch || '',
+        r.estado || '',
+      ]),
+    ];
+    const ws = XLSX.utils.aoa_to_sheet(data);
+
+    for (let c = 0; c < headers.length; c++) {
+      const hdrRef = XLSX.utils.encode_cell({ r: 0, c });
+      if (ws[hdrRef]) ws[hdrRef].s = headerStyle;
+    }
+
+    for (let r = 1; r <= rows.length; r++) {
+      const stRef = XLSX.utils.encode_cell({ r, c: 8 });
+      if (ws[stRef]) ws[stRef].s = statusStyles[statusStyleKey];
+    }
+
+    XLSX.utils.book_append_sheet(wb, ws, sheetName);
+  };
+
+  addDetailSheet('SOLO_EN_NETSUITE', result.soloEnNetSuite, 'stRed');
+  addDetailSheet('SOLO_EN_PROGRESO', result.soloEnProgreso, 'stOrange');
+  addDetailSheet('COINCIDEN_CON_DIF', result.coincidenConDif, 'stYellow');
+  addDetailSheet('COINCIDEN_OK', result.coincidenOk, 'stGreen');
+  addDetailSheet('EN_CERO', result.enCero, 'stGray');
 
   const baseName = (sourceFileName || 'NetSuite').replace(/\.[^.]+$/, '');
   const stamp = new Date().toISOString().slice(0, 10);
-  const blob = new Blob([workbookXml], { type: 'application/vnd.ms-excel;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `VALIDACION_${baseName}_${stamp}.xls`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  XLSX.writeFile(wb, `VALIDACION_${baseName}_${stamp}.xlsx`);
 }
 
 async function setInventorySyncLock(active: boolean, userLabel: string, message?: string) {
@@ -1761,7 +1735,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
                 <p className="text-[10px] text-gray-300 leading-relaxed">
                   • Usa las mismas reglas de lectura (exacto, sin 1ra/2da letra y tras <b>:</b>).<br />
                   • No sube ni modifica nada en Google Sheets.<br />
-                  • Te genera un Excel con 6 pestañas (<b>RESUMEN</b>, <b>SOLO_EN_NETSUITE</b>, <b>SOLO_EN_PROGRESO</b>, <b>COINCIDEN_CON_DIF</b>, <b>COINCIDEN_OK</b> y <b>EN_CERO</b>) con color solo en la columna <b>ESTADO</b>.
+                  • Te genera un Excel (.xlsx) con 6 pestañas (<b>RESUMEN</b>, <b>SOLO_EN_NETSUITE</b>, <b>SOLO_EN_PROGRESO</b>, <b>COINCIDEN_CON_DIF</b>, <b>COINCIDEN_OK</b> y <b>EN_CERO</b>) con color solo en la columna <b>ESTADO</b>.
                 </p>
               </div>
 
