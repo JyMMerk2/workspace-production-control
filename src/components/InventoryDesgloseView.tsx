@@ -1232,6 +1232,25 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     return mapped.map((entry) => entry.data);
   }, [lotesActivos, items]);
 
+  const suggestedLotes = useMemo(() => {
+    const takenQtys = new Set(
+      parsedLotesActivos
+        .filter((l) => l.targetQty !== null && !l.targetLocation)
+        .map((l) => l.targetQty as number)
+    );
+    const qtyMap = new Map<number, number>();
+    for (const r of items) {
+      if (r.soloEnNetSuite || !r.validado || r.candado || r.enRevision) continue;
+      const q = Number(r.newsoft) || 0;
+      if (takenQtys.has(q)) continue;
+      qtyMap.set(q, (qtyMap.get(q) || 0) + 1);
+    }
+    return Array.from(qtyMap.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([qty, count]) => ({ label: String(qty), count }));
+  }, [items, parsedLotesActivos]);
+
   const getMatchLoteForRow = useCallback(
     (row: SheetRowItem) => {
       if (row.soloEnNetSuite || (row.validado && row.candado)) return null;
@@ -3385,6 +3404,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         lotesBarPosition={lotesBarPosition}
         onToggleLotesBarPosition={handleToggleLotesBarPosition}
         showControlsBar={showTopBars}
+        suggestedLotes={suggestedLotes}
       />
 
       {notification && (
