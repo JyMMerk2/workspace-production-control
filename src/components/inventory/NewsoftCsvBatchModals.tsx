@@ -289,6 +289,28 @@ export const NewsoftCsvBatchModals: React.FC<NewsoftCsvBatchModalsProps> = ({
       ? `Ubicación "${activeLocObj.ubicacion}" (${Math.min(activeLocObj.eligibleCount, maxBatchSize)} ítems)`
       : `Hoja / Página ${currentPage} de ${totalPages} (${Math.min(currentPageEligibleCount, maxBatchSize)} ítems)`;
 
+  const handleOpenPreviewFromBatch = (batch: NewsoftCsvClosedBatchLog) => {
+    const mappedRows: NewsoftCsvCandidateItem[] = batch.items.map((it) => ({
+      rowNumber: it.rowNumber,
+      codigo: it.codigo,
+      item: it.item,
+      ns: it.cantidad,
+      almacen: it.cantidad,
+      salida: 0,
+      nave7: 0,
+      newsoft: it.cantidad,
+      dif: 0,
+      ubicacion: it.ubicacion,
+      comentario: '',
+    }));
+    openNewsoftBatchPreviewWindow({
+      closedRows: mappedRows,
+      usuario: batch.usuario,
+      alcanceLabel: batch.alcanceLabel,
+      fileName: batch.fileName,
+    });
+  };
+
   const handleTriggerConfirmed = () => {
     if (!canProceedChoice) return;
     setStepConfirmed(false);
@@ -307,6 +329,11 @@ export const NewsoftCsvBatchModals: React.FC<NewsoftCsvBatchModalsProps> = ({
       onConfirmExecute({ type: 'CURRENT_PAGE' });
     }
   };
+
+  const latestMatchingBatch =
+    progressState?.done && progressState.fileName
+      ? closedBatches.find((b) => b.fileName === progressState.fileName) || closedBatches[0] || null
+      : null;
 
   return (
     <>
@@ -575,7 +602,17 @@ export const NewsoftCsvBatchModals: React.FC<NewsoftCsvBatchModalsProps> = ({
                     ⚠ {progressState.failedCount} artículo(s) no se cerraron y fueron excluidos del CSV.
                   </p>
                 )}
-                <div className="pt-2">
+                <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
+                  {latestMatchingBatch && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenPreviewFromBatch(latestMatchingBatch)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500 text-cyan-300 hover:text-black border border-cyan-400/50 font-black text-xs cursor-pointer transition-all"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Vista Previa / Imprimir</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={onCloseProgressModal}
@@ -785,6 +822,15 @@ export const NewsoftCsvBatchModals: React.FC<NewsoftCsvBatchModalsProps> = ({
                                 <span>Ver códigos ({batch.totalItems})</span>
                               </>
                             )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleOpenPreviewFromBatch(batch)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500 text-cyan-300 hover:text-black border border-cyan-500/40 text-[11px] font-black cursor-pointer"
+                          >
+                            <Printer className="w-3 h-3" />
+                            <span>Imprimir</span>
                           </button>
 
                           <button
