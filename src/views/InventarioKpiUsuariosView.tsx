@@ -558,78 +558,6 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         discoveredOperators.add(normalizeOperatorName(authenticatedUser));
       }
 
-      let localLotes: LoteActivo[] = [];
-      try {
-        const cachedLotes = localStorage.getItem(LOTES_CACHE_KEY);
-        if (cachedLotes) {
-          const parsed = JSON.parse(cachedLotes);
-          if (Array.isArray(parsed)) {
-            localLotes = parsed;
-            parsed.forEach((l) => {
-              if (l?.usuario) discoveredOperators.add(normalizeOperatorName(l.usuario));
-            });
-          }
-        }
-      } catch {}
-
-      const [lotesRes, supabaseRes, kpiTableRes] = await Promise.all([
-        fetchGAS({ action: 'GET_LOTES' }).catch(() => null),
-        supabase
-          ? Promise.all([
-              supabase
-                .from('boombah_announcements')
-                .select('message')
-                .eq('id', 'global_nave6_season_activity')
-                .maybeSingle(),
-              supabase
-                .from('boombah_announcements')
-                .select('message')
-                .eq('id', 'global_nave6_digitado_meta')
-                .maybeSingle(),
-              supabase
-                .from('boombah_announcements')
-                .select('message')
-                .eq('id', 'global_nave6_season_operators')
-                .maybeSingle(),
-              supabase
-                .from('boombah_announcements')
-                .select('id, message, active, updated_at')
-                .like('id', 'pase_session_%')
-                .eq('active', true),
-              supabase
-                .from('boombah_announcements')
-                .select('message')
-                .eq('id', 'global_nave6_hidden_operators')
-                .maybeSingle(),
-              supabase
-                .from('boombah_announcements')
-                .select('message')
-                .eq('id', GLOBAL_USER_AVATARS_DOC_ID)
-                .maybeSingle(),
-            ]).catch(() => null)
-          : Promise.resolve(null),
-        supabase
-          ? supabase
-              .from('nave6_kpi_activity')
-              .select('id, usuario, accion, codigo, item, ubicacion, cantidad, fecha, timestamp')
-              .gte('timestamp', SEASON_START_TIMESTAMP)
-              .order('timestamp', { ascending: false })
-              .catch(() => null)
-          : Promise.resolve(null),
-      ]);
-
-      if (lotesRes && lotesRes.success && Array.isArray(lotesRes.lotes)) {
-        setLotesActivos(lotesRes.lotes);
-        try {
-          localStorage.setItem(LOTES_CACHE_KEY, JSON.stringify(lotesRes.lotes));
-        } catch {}
-        for (const l of lotesRes.lotes) {
-          if (l?.usuario) discoveredOperators.add(normalizeOperatorName(l.usuario));
-        }
-      } else if (localLotes.length > 0) {
-        setLotesActivos(localLotes);
-      }
-
       const mergedMap = new Map<string, Nave6ActivityEvent>();
 
       try {
@@ -647,27 +575,80 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         }
       } catch {}
 
-      // Eventos permanentes e ilimitados desde la tabla dedicada nave6_kpi_activity
-      if (kpiTableRes && Array.isArray(kpiTableRes.data)) {
-        for (const row of kpiTableRes.data) {
-          if (!row || !row.id) continue;
-          const ev: Nave6ActivityEvent = {
-            id: String(row.id),
-            usuario: String(row.usuario || LEAD_ADMIN_USER_ID),
-            accion: row.accion as Nave6ActivityEvent['accion'],
-            codigo: String(row.codigo || ''),
-            item: String(row.item || ''),
-            ubicacion: String(row.ubicacion || '-'),
-            cantidad: Number(row.cantidad) || 0,
-            fecha: String(row.fecha || ''),
-            timestamp: Number(row.timestamp) || 0,
-          };
-          if (ev.timestamp >= SEASON_START_TIMESTAMP) {
-            mergedMap.set(ev.id, enrichEventWithSheetInfo(ev));
-            discoveredOperators.add(normalizeOperatorName(ev.usuario));
+      // 1. Consulta independiente y prioritaria a nave6_kpi_activity (no depende de Google Apps Script)
+      if (supabase) {
+        try {
+          const { data: kpiRows, error: kpiError } = await supabase
+            .from('nave6_kpi_activity')
+            .select('id, usuario, accion, codigo, item, ubicacion, cantidad, fecha, timestamp')
+            .gte('timestamp', SEASON_START_TIMESTAMP)
+            .order('timestamp', { ascending: false });
+
+          if (kpiError) {
+            console.warn('[KPI] Error leyendo nave6_kpi_activity:', kpiError);
+          } else if (Array.isArray(kpiRows)) {
+            for (const row of kpiRows) {
+              if (!row || !row.id) continue;
+              const ev: Nave6ActivityEvent = {
+                id: String(row.id),
+                usuario: String(row.usuario || LEAD_ADMIN_USER_ID),
+                accion: row.accion as Nave6ActivityEvent['accion'],
+                codigo: String(row.codigo || ''),
+                item: String(row.item || ''),
+                ubicacion: String(row.ubicacion || '-'),
+                cantidad: Number(row.cantidad) || 0,
+                fecha: String(row.fecha || ''),
+                timestamp: Number(row.timestamp) || 0,
+              };
+              if (ev.timestamp >= SEASON_START_TIMESTAMP) {
+                mergedMap.set(ev.id, enrichEventWithSheetInfo(ev));
+                discoveredOperators.add(normalizeOperatorName(ev.usuario));
+              }
+            }
           }
+        } catch (err) {
+          console.warn('[KPI] Excepción consultando nave6_kpi_activity:', err);
         }
       }
+
+      // 2. Consulta a boombah_announcements en paralelo (sin bloquearse por GET_LOTES)
+      const supabaseRes = supabase
+        ? await Promise.all([
+            supabase
+              .from('boombah_announcements')
+              .select('message')
+              .eq('id', 'global_nave6_season_activity')
+              .maybeSingle(),
+            supabase
+              .from('boombah_announcements')
+              .select('message')
+              .eq('id', 'global_nave6_digitado_meta')
+              .maybeSingle(),
+            supabase
+              .from('boombah_announcements')
+              .select('message')
+              .eq('id', 'global_nave6_season_operators')
+              .maybeSingle(),
+            supabase
+              .from('boombah_announcements')
+              .select('id, message, active, updated_at')
+              .like('id', 'pase_session_%')
+              .eq('active', true),
+            supabase
+              .from('boombah_announcements')
+              .select('message')
+              .eq('id', 'global_nave6_hidden_operators')
+              .maybeSingle(),
+            supabase
+              .from('boombah_announcements')
+              .select('message')
+              .eq('id', GLOBAL_USER_AVATARS_DOC_ID)
+              .maybeSingle(),
+          ]).catch((err) => {
+            console.warn('[KPI] Error leyendo boombah_announcements:', err);
+            return null;
+          })
+        : null;
 
       if (supabaseRes) {
         const [
@@ -806,6 +787,7 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
         }
       }
 
+      // Actualizar inmediatamente los eventos sin esperar a Google Apps Script
       const sortedEvents = Array.from(mergedMap.values()).sort(
         (a, b) => (b.timestamp || 0) - (a.timestamp || 0)
       );
@@ -822,6 +804,34 @@ export const InventarioKpiUsuariosView: React.FC<InventarioKpiUsuariosViewProps>
       const uniqueDiscovered = Array.from(discoveredOperators);
       if (uniqueDiscovered.length !== knownOperators.length) {
         persistKnownOperators(uniqueDiscovered);
+      }
+
+      // 3. Lotes desde Google Apps Script en segundo plano (con caché local)
+      let localLotes: LoteActivo[] = [];
+      try {
+        const cachedLotes = localStorage.getItem(LOTES_CACHE_KEY);
+        if (cachedLotes) {
+          const parsed = JSON.parse(cachedLotes);
+          if (Array.isArray(parsed)) {
+            localLotes = parsed;
+            parsed.forEach((l) => {
+              if (l?.usuario) discoveredOperators.add(normalizeOperatorName(l.usuario));
+            });
+          }
+        }
+      } catch {}
+
+      const lotesRes = await fetchGAS({ action: 'GET_LOTES' }).catch(() => null);
+      if (lotesRes && lotesRes.success && Array.isArray(lotesRes.lotes)) {
+        setLotesActivos(lotesRes.lotes);
+        try {
+          localStorage.setItem(LOTES_CACHE_KEY, JSON.stringify(lotesRes.lotes));
+        } catch {}
+        for (const l of lotesRes.lotes) {
+          if (l?.usuario) discoveredOperators.add(normalizeOperatorName(l.usuario));
+        }
+      } else if (localLotes.length > 0) {
+        setLotesActivos(localLotes);
       }
     } finally {
       isFastSyncingRef.current = false;
