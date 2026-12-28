@@ -49,6 +49,7 @@ import {
 } from './inventory/desgloseHelpers';
 import {
   exportToExcelXML,
+  exportTabToCsv,
   downloadTrashExcel,
   triggerNewsoftCsvFileDownload,
   openDesglosePrintWindow,
@@ -3445,6 +3446,23 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           }}
           onToggleRevisionUbicacion={handleToggleRevisionUbicacion}
           onOpenPrintModal={() => setIsTabPrintModalOpen(true)}
+          onDownloadTabCsv={() => {
+            if (filteredItems.length === 0) {
+              setNotification({
+                type: 'error',
+                text: 'No hay artículos en la vista actual para descargar.',
+              });
+              return;
+            }
+            exportTabToCsv(
+              filteredItems,
+              `Inventario_${activeTabLabel.replace(/\s+/g, '_')}`
+            );
+            setNotification({
+              type: 'success',
+              text: `Se descargó el CSV de "${activeTabLabel}" con ${filteredItems.length.toLocaleString()} artículo(s).`,
+            });
+          }}
           onOpenNewsoftCsvModal={() => setIsNewsoftCsvModalOpen(true)}
           onOpenNewsoftHistoryModal={() => setIsNewsoftHistoryModalOpen(true)}
           onDismissPrintPrompt={() => setShowTabPrintPrompt(false)}
