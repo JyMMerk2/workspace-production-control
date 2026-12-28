@@ -73,7 +73,12 @@ export function parseLoteTarget(loteText: string): {
 }
 
 export function limpiarEtiquetaRevision(comentario: string): string {
-  return comentario.replace(/\[REVISIÓN[^\]]*\]\s*/gi, '').trim();
+  return String(comentario || '')
+    .replace(/\[REVISI[ÓO]N[^\]]*\]/gi, '')
+    .replace(/\bREVISI[ÓO]N(?:\s+SLACK)?\b/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s\-•,|/]+|[\s\-•,|/]+$/g, '')
+    .trim();
 }
 
 export function tieneDiferenciaCero(row: SheetRowItem): boolean {
