@@ -18,6 +18,8 @@ import {
   ShieldCheck,
   Lock,
   Undo2,
+  FileSpreadsheet,
+  Download,
 } from 'lucide-react';
 import { CUADRE_F_APPS_SCRIPT_URL } from './cuadreF/cuadreFTypes';
 import { CUADRE_M_APPS_SCRIPT_URL } from './cuadreM/cuadreMTypes';
@@ -69,6 +71,39 @@ interface NetSuiteSyncSummary {
   error?: string;
 }
 
+interface NetSuiteValidationRow {
+  codigoComponente: string;
+  itemNetSuite: string;
+  descripcion: string;
+  qtyNetSuite: number;
+  qtyProgreso: number;
+  diferencia: number;
+  ubicacion: string;
+  reglaMatch: string;
+  estado: string;
+}
+
+interface NetSuiteValidationResult {
+  success: boolean;
+  readOnly: boolean;
+  totalEnNetSuite: number;
+  totalEnProgreso: number;
+  counts: {
+    soloEnNetSuite: number;
+    soloEnProgreso: number;
+    coincidenConDif: number;
+    coincidenOk: number;
+    enCero: number;
+  };
+  soloEnNetSuite: NetSuiteValidationRow[];
+  soloEnProgreso: NetSuiteValidationRow[];
+  coincidenConDif: NetSuiteValidationRow[];
+  coincidenOk: NetSuiteValidationRow[];
+  enCero: NetSuiteValidationRow[];
+  message?: string;
+  error?: string;
+}
+
 interface InventoryBackupItem {
   name: string;
   label: string;
@@ -80,6 +115,7 @@ type DuplicateQtyPolicy = 'ASK' | 'ADD' | 'REPLACE';
 
 const INVENTORY_PROGRESO_SHEET = 'PROGRESO (Inventario Nave 6)';
 const INVENTORY_NETSUITE_SYNC_SHEET = 'ACTUALIZAR QTY NETSUITE (PROGRESO)';
+const INVENTORY_VALIDATE_OPTION = 'VALIDAR';
 const MASTER_PIN = '030621';
 const NETSUITE_SYNC_LOCK_ID = 'global_nave6_netsuite_sync_lock';
 
@@ -94,6 +130,7 @@ const FIXED_MASTER_SHEET_NAMES: string[] = [
   'META',
   INVENTORY_PROGRESO_SHEET,
   INVENTORY_NETSUITE_SYNC_SHEET,
+  INVENTORY_VALIDATE_OPTION,
 ];
 
 const SHEETS_CACHE_KEY = 'boombah_master_sheets_counts_v1';
@@ -109,6 +146,10 @@ function isInventoryNetSuiteSyncSheet(sheetName: string): boolean {
   return upper === INVENTORY_NETSUITE_SYNC_SHEET.toUpperCase();
 }
 
+function isInventoryValidateOption(sheetName: string): boolean {
+  return (sheetName || '').trim().toUpperCase() === INVENTORY_VALIDATE_OPTION;
+}
+
 function isPoNsOrCapturaSheet(sheetName: string): boolean {
   const upper = (sheetName || '').trim().toUpperCase();
   return (
@@ -116,6 +157,155 @@ function isPoNsOrCapturaSheet(sheetName: string): boolean {
     upper === 'PO_NS MOCHILAS' ||
     upper === 'CAPTURA'
   );
+}
+
+function escapeXml(val: unknown): string {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function downloadValidationExcel(result: NetSuiteValidationResult, sourceFileName: string) {
+  const headers = [
+    'Código Componente',
+    'Código / Ítem NetSuite',
+    'Descripción',
+    'Qty NetSuite',
+    'Qty PROGRESO',
+    'Diferencia',
+    'Ubicación',
+    'Regla de Match',
+    'ESTADO',
+  ];
+
+  const buildWorksheetXml = (
+    name: string,
+    rows: NetSuiteValidationRow[],
+    estadoStyleId: string
+  ) => {
+    const headerRow = `<Row>${headers
+      .map((h) => `<Cell ss:StyleID="hdr"><Data ss:Type="String">${escapeXml(h)}</Data></Cell>`)
+      .join('')}</Row>`;
+
+    const bodyRows = rows
+      .map((r) => {
+        return `<Row>
+          <Cell><Data ss:Type="String">${escapeXml(r.codigoComponente)}</Data></Cell>
+          <Cell><Data ss:Type="String">${escapeXml(r.itemNetSuite)}</Data></Cell>
+          <Cell><Data ss:Type="String">${escapeXml(r.descripcion)}</Data></Cell>
+          <Cell><Data ss:Type="Number">${Number(r.qtyNetSuite) || 0}</Data></Cell>
+          <Cell><Data ss:Type="Number">${Number(r.qtyProgreso) || 0}</Data></Cell>
+          <Cell><Data ss:Type="Number">${Number(r.diferencia) || 0}</Data></Cell>
+          <Cell><Data ss:Type="String">${escapeXml(r.ubicacion || '-')}</Data></Cell>
+          <Cell><Data ss:Type="String">${escapeXml(r.reglaMatch || '')}</Data></Cell>
+          <Cell ss:StyleID="${estadoStyleId}"><Data ss:Type="String">${escapeXml(r.estado)}</Data></Cell>
+        </Row>`;
+      })
+      .join('');
+
+    return `<Worksheet ss:Name="${escapeXml(name)}"><Table>${headerRow}${bodyRows}</Table></Worksheet>`;
+  };
+
+  const resumenXml = `<Worksheet ss:Name="RESUMEN"><Table>
+    <Row>
+      <Cell ss:StyleID="hdr"><Data ss:Type="String">Categoría</Data></Cell>
+      <Cell ss:StyleID="hdr"><Data ss:Type="String">Cantidad de Ítems</Data></Cell>
+      <Cell ss:StyleID="hdr"><Data ss:Type="String">Color Columna ESTADO</Data></Cell>
+    </Row>
+    <Row>
+      <Cell><Data ss:Type="String">Total en Reporte NetSuite</Data></Cell>
+      <Cell><Data ss:Type="Number">${result.totalEnNetSuite}</Data></Cell>
+      <Cell><Data ss:Type="String">—</Data></Cell>
+    </Row>
+    <Row>
+      <Cell><Data ss:Type="String">Total en PROGRESO</Data></Cell>
+      <Cell><Data ss:Type="Number">${result.totalEnProgreso}</Data></Cell>
+      <Cell><Data ss:Type="String">—</Data></Cell>
+    </Row>
+    <Row>
+      <Cell><Data ss:Type="String">SOLO_EN_NETSUITE</Data></Cell>
+      <Cell><Data ss:Type="Number">${result.counts.soloEnNetSuite}</Data></Cell>
+      <Cell ss:StyleID="stRed"><Data ss:Type="String">Rojo / Rosado</Data></Cell>
+    </Row>
+    <Row>
+      <Cell><Data ss:Type="String">SOLO_EN_PROGRESO</Data></Cell>
+      <Cell><Data ss:Type="Number">${result.counts.soloEnProgreso}</Data></Cell>
+      <Cell ss:StyleID="stOrange"><Data ss:Type="String">Naranja / Ámbar</Data></Cell>
+    </Row>
+    <Row>
+      <Cell><Data ss:Type="String">COINCIDEN_CON_DIF</Data></Cell>
+      <Cell><Data ss:Type="Number">${result.counts.coincidenConDif}</Data></Cell>
+      <Cell ss:StyleID="stYellow"><Data ss:Type="String">Amarillo</Data></Cell>
+    </Row>
+    <Row>
+      <Cell><Data ss:Type="String">COINCIDEN_OK</Data></Cell>
+      <Cell><Data ss:Type="Number">${result.counts.coincidenOk}</Data></Cell>
+      <Cell ss:StyleID="stGreen"><Data ss:Type="String">Verde</Data></Cell>
+    </Row>
+    <Row>
+      <Cell><Data ss:Type="String">EN_CERO</Data></Cell>
+      <Cell><Data ss:Type="Number">${result.counts.enCero}</Data></Cell>
+      <Cell ss:StyleID="stGray"><Data ss:Type="String">Gris</Data></Cell>
+    </Row>
+  </Table></Worksheet>`;
+
+  const workbookXml = `<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:o="urn:schemas-microsoft-com:office:office"
+ xmlns:x="urn:schemas-microsoft-com:office:excel"
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+ <Styles>
+  <Style ss:ID="Default" ss:Name="Normal">
+   <Font ss:FontName="Calibri" ss:Size="10"/>
+  </Style>
+  <Style ss:ID="hdr">
+   <Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#FFFFFF"/>
+   <Interior ss:Color="#1F2937" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="stRed">
+   <Font ss:Bold="1" ss:Color="#7F1D1D"/>
+   <Interior ss:Color="#FECACA" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="stOrange">
+   <Font ss:Bold="1" ss:Color="#7C2D12"/>
+   <Interior ss:Color="#FED7AA" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="stYellow">
+   <Font ss:Bold="1" ss:Color="#713F12"/>
+   <Interior ss:Color="#FEF08A" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="stGreen">
+   <Font ss:Bold="1" ss:Color="#14532D"/>
+   <Interior ss:Color="#BBF7D0" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="stGray">
+   <Font ss:Bold="1" ss:Color="#334155"/>
+   <Interior ss:Color="#E2E8F0" ss:Pattern="Solid"/>
+  </Style>
+ </Styles>
+ ${resumenXml}
+ ${buildWorksheetXml('SOLO_EN_NETSUITE', result.soloEnNetSuite, 'stRed')}
+ ${buildWorksheetXml('SOLO_EN_PROGRESO', result.soloEnProgreso, 'stOrange')}
+ ${buildWorksheetXml('COINCIDEN_CON_DIF', result.coincidenConDif, 'stYellow')}
+ ${buildWorksheetXml('COINCIDEN_OK', result.coincidenOk, 'stGreen')}
+ ${buildWorksheetXml('EN_CERO', result.enCero, 'stGray')}
+</Workbook>`;
+
+  const baseName = (sourceFileName || 'NetSuite').replace(/\.[^.]+$/, '');
+  const stamp = new Date().toISOString().slice(0, 10);
+  const blob = new Blob([workbookXml], { type: 'application/vnd.ms-excel;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `VALIDACION_${baseName}_${stamp}.xls`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
 
 async function setInventorySyncLock(active: boolean, userLabel: string, message?: string) {
@@ -537,7 +727,7 @@ export const MasterDbCsvDropdown: React.FC<MasterDbCsvDropdownProps> = ({
       {iconOnly ? (
         <button
           type="button"
-          title="Actualizar Base de Datos Maestra / Agregar ítems a Inventario"
+          title="Actualizar Base de Datos Maestra / Validar o Agregar ítems a Inventario"
           onClick={() => {
             const next = !isOpen;
             setIsOpen(next);
@@ -568,7 +758,7 @@ export const MasterDbCsvDropdown: React.FC<MasterDbCsvDropdownProps> = ({
       {isOpen && (
         <div className="fixed sm:absolute left-4 right-4 sm:left-auto sm:right-0 mt-1.5 sm:w-72 rounded-2xl bg-[#12161f] border border-emerald-400/40 shadow-2xl z-50 p-2 space-y-1 text-left">
           <div className="px-2.5 py-1.5 text-[10px] font-black uppercase text-emerald-300 border-b border-white/10 flex items-center justify-between">
-            <span>Subir CSV a Pestaña Maestra</span>
+            <span>Subir CSV / Validar</span>
             {loadingSheets && <RefreshCw className="w-3 h-3 animate-spin" />}
           </div>
           <div className="max-h-60 overflow-y-auto custom-scrollbar space-y-0.5">
@@ -584,7 +774,9 @@ export const MasterDbCsvDropdown: React.FC<MasterDbCsvDropdownProps> = ({
               >
                 <span className="font-bold truncate">{sh.name}</span>
                 <span className="text-[10px] font-mono text-gray-400 ml-2 shrink-0">
-                  {isInventoryNetSuiteSyncSheet(sh.name)
+                  {isInventoryValidateOption(sh.name)
+                    ? 'VAL'
+                    : isInventoryNetSuiteSyncSheet(sh.name)
                     ? 'SYNC'
                     : sh.rowCount > 0
                     ? `${sh.rowCount} filas`
@@ -640,6 +832,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
   // === Estados para ACTUALIZAR QTY NETSUITE + RESTAURAR BACKUP ===
   const [nsSummary, setNsSummary] = useState<NetSuiteSyncSummary | null>(null);
+  const [validationResult, setValidationResult] = useState<NetSuiteValidationResult | null>(null);
   const [isRestoreModalOpen, setIsRestoreModalOpen] = useState<boolean>(false);
   const [backupsList, setBackupsList] = useState<InventoryBackupItem[]>([]);
   const [loadingBackups, setLoadingBackups] = useState<boolean>(false);
@@ -677,6 +870,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     setShowUndoConfirmModal(false);
     setUndoingUpload(false);
     setNsSummary(null);
+    setValidationResult(null);
     setIsRestoreModalOpen(false);
     setRestorePinInput('');
     setRestorePinError(false);
@@ -815,6 +1009,37 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     }
   };
 
+  const handleRunValidationOnly = async () => {
+    if (parsedRecords.length === 0 || uploading) return;
+    setUploading(true);
+    setValidationResult(null);
+    setProgressText('Validando en solo lectura contra PROGRESO...');
+
+    try {
+      const { encoded, isGzip } = await compressCsvForUpload(parsedRecords.join('\n'));
+      const res = await fetch(appsScriptUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'VALIDAR_NETSUITE_INVENTARIO',
+          gzip: isGzip,
+          data: encoded,
+        }),
+      });
+      const data = (await res.json()) as NetSuiteValidationResult;
+      if (data && data.success) {
+        setValidationResult(data);
+      } else {
+        onUploadError(data?.error || 'No se pudo completar la validación.');
+      }
+    } catch (err: any) {
+      onUploadError('Error de conexión al validar: ' + (err.message || String(err)));
+    } finally {
+      setUploading(false);
+      setProgressText('');
+    }
+  };
+
   const handleRunNetSuiteSync = async (dryRun: boolean) => {
     if (parsedRecords.length === 0 || uploading) return;
     setUploading(true);
@@ -869,6 +1094,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     if (!file) return;
     setFileName(file.name);
     setNsSummary(null);
+    setValidationResult(null);
 
     const reader = new FileReader();
     reader.onload = (ev) => {
@@ -1096,6 +1322,10 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
   };
 
   const handleConfirmUpload = () => {
+    if (isInventoryValidateOption(targetSheet)) {
+      handleRunValidationOnly();
+      return;
+    }
     if (isInventoryNetSuiteSyncSheet(targetSheet)) {
       handleRunNetSuiteSync(true);
       return;
@@ -1162,6 +1392,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
   const isProgreso = isInventoryProgresoSheet(targetSheet);
   const isNetSuiteSync = isInventoryNetSuiteSyncSheet(targetSheet);
+  const isValidateOnly = isInventoryValidateOption(targetSheet);
   const isCaptura = targetSheet.toUpperCase() === 'CAPTURA';
   const isPoNsSheet =
     targetSheet.toUpperCase() === 'PO_NS FULLDYE & APPAREL' ||
@@ -1460,12 +1691,21 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
       <div className="bg-[#12161f] border border-emerald-400/50 rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-2xl">
         <div className="flex items-center justify-between border-b border-white/10 pb-3">
           <span className="text-xs font-black uppercase text-emerald-300 flex items-center gap-2">
-            <Database className="w-4 h-4" />
-            {isNetSuiteSync
-              ? 'Actualizar Qty NetSuite (PROGRESO)'
-              : isProgreso
-              ? 'Agregar Nuevos Ítems a Inventario (PROGRESO)'
-              : 'Actualizar Pestaña en BOOMBAH_DB_MAESTRA_PRODUCCION'}
+            {isValidateOnly ? (
+              <>
+                <FileSpreadsheet className="w-4 h-4 text-sky-400" />
+                Validar NetSuite vs PROGRESO (Solo Lectura)
+              </>
+            ) : (
+              <>
+                <Database className="w-4 h-4" />
+                {isNetSuiteSync
+                  ? 'Actualizar Qty NetSuite (PROGRESO)'
+                  : isProgreso
+                  ? 'Agregar Nuevos Ítems a Inventario (PROGRESO)'
+                  : 'Actualizar Pestaña en BOOMBAH_DB_MAESTRA_PRODUCCION'}
+              </>
+            )}
           </span>
           <button
             type="button"
@@ -1479,7 +1719,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
         <div className="space-y-3 text-xs">
           <div>
             <label className="block text-[11px] font-bold text-gray-400 mb-1">
-              1. Pestaña destino
+              1. Pestaña destino / Acción
             </label>
             <select
               value={targetSheet}
@@ -1487,6 +1727,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
                 const next = e.target.value;
                 setTargetSheet(next);
                 setNsSummary(null);
+                setValidationResult(null);
                 if (isInventoryProgresoSheet(next)) {
                   setUploadMode('APPEND');
                   setInventoryInitialStatus('UNCHECKED');
@@ -1499,16 +1740,77 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
             >
               {sheetsList.map((sh) => (
                 <option key={sh.name} value={sh.name}>
-                  {sh.name}{' '}
-                  {sh.rowCount > 0 && !isInventoryNetSuiteSyncSheet(sh.name)
-                    ? `(${sh.rowCount} filas actuales)`
-                    : ''}
+                  {isInventoryValidateOption(sh.name)
+                    ? 'VALIDAR (Solo Lectura — NetSuite vs PROGRESO)'
+                    : `${sh.name}${
+                        sh.rowCount > 0 && !isInventoryNetSuiteSyncSheet(sh.name)
+                          ? ` (${sh.rowCount} filas actuales)`
+                          : ''
+                      }`}
                 </option>
               ))}
             </select>
           </div>
 
-          {isNetSuiteSync ? (
+          {isValidateOnly ? (
+            <div className="space-y-3">
+              <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-400/35 text-[11px] space-y-1.5 text-sky-100">
+                <div className="font-black uppercase text-sky-300 flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4" /> Validación Sin Modificar PROGRESO
+                </div>
+                <p className="text-[10px] text-gray-300 leading-relaxed">
+                  • Usa las mismas reglas de lectura (exacto, sin 1ra/2da letra y tras <b>:</b>).<br />
+                  • No sube ni modifica nada en Google Sheets.<br />
+                  • Te genera un Excel con 6 pestañas (<b>RESUMEN</b>, <b>SOLO_EN_NETSUITE</b>, <b>SOLO_EN_PROGRESO</b>, <b>COINCIDEN_CON_DIF</b>, <b>COINCIDEN_OK</b> y <b>EN_CERO</b>) con color solo en la columna <b>ESTADO</b>.
+                </p>
+              </div>
+
+              {validationResult && (
+                <div className="p-3 rounded-xl bg-[#0d1017] border border-sky-400/40 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-black uppercase text-sky-300">
+                      Resumen de Validación
+                    </span>
+                    <span className="text-[10px] font-mono text-gray-400">
+                      NS: {validationResult.totalEnNetSuite} • PROG: {validationResult.totalEnProgreso}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-center text-[10px]">
+                    <div className="p-2 rounded-lg bg-rose-500/15 border border-rose-400/30">
+                      <div className="text-rose-300 font-bold">Solo NetSuite</div>
+                      <div className="text-sm font-black text-white">
+                        {validationResult.counts.soloEnNetSuite.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-orange-500/15 border border-orange-400/30">
+                      <div className="text-orange-300 font-bold">Solo PROGRESO</div>
+                      <div className="text-sm font-black text-white">
+                        {validationResult.counts.soloEnProgreso.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-amber-500/15 border border-amber-400/30">
+                      <div className="text-amber-300 font-bold">Con Diferencia</div>
+                      <div className="text-sm font-black text-white">
+                        {validationResult.counts.coincidenConDif.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-emerald-500/15 border border-emerald-400/30">
+                      <div className="text-emerald-300 font-bold">Coinciden OK</div>
+                      <div className="text-sm font-black text-white">
+                        {validationResult.counts.coincidenOk.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-white/5 border border-white/15 col-span-2">
+                      <div className="text-gray-300 font-bold">En Cero (pestaña aparte)</div>
+                      <div className="text-sm font-black text-white">
+                        {validationResult.counts.enCero.toLocaleString()}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : isNetSuiteSync ? (
             <div className="space-y-3">
               <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-400/35 text-[11px] space-y-1.5 text-cyan-100">
                 <div className="flex items-center justify-between gap-2">
@@ -1737,7 +2039,9 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
           <div>
             <label className="block text-[11px] font-bold text-gray-400 mb-1">
-              {isNetSuiteSync ? '2. Seleccionar archivo CSV de NetSuite' : '3. Seleccionar archivo CSV'}
+              {isNetSuiteSync || isValidateOnly
+                ? '2. Seleccionar archivo CSV de NetSuite'
+                : '3. Seleccionar archivo CSV'}
             </label>
             <input
               ref={inputRef}
@@ -1784,7 +2088,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
             </div>
           )}
 
-          {previewLines.length > 0 && !nsSummary && (
+          {previewLines.length > 0 && !nsSummary && !validationResult && (
             <div className="bg-[#0d1017] border border-white/10 rounded-xl p-2.5 space-y-1">
               <div className="text-[10px] font-black uppercase text-emerald-300">
                 Vista previa ({parsedRecords.length.toLocaleString()} registros detectados):
@@ -1805,7 +2109,16 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
             Cancelar
           </button>
 
-          {isNetSuiteSync && nsSummary && nsSummary.dryRun ? (
+          {isValidateOnly && validationResult ? (
+            <button
+              type="button"
+              onClick={() => downloadValidationExcel(validationResult, fileName)}
+              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-black font-black text-xs cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Descargar Excel</span>
+            </button>
+          ) : isNetSuiteSync && nsSummary && nsSummary.dryRun ? (
             <button
               type="button"
               disabled={uploading}
@@ -1824,12 +2137,18 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
                 (isSuspiciousContractsReplace && !confirmSmallContractsOverride)
               }
               onClick={handleConfirmUpload}
-              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs cursor-pointer disabled:opacity-40"
+              className={`inline-flex items-center gap-1.5 px-5 py-2 rounded-xl text-black font-black text-xs cursor-pointer disabled:opacity-40 ${
+                isValidateOnly
+                  ? 'bg-sky-500 hover:bg-sky-400'
+                  : 'bg-emerald-500 hover:bg-emerald-400'
+              }`}
             >
               <Upload className={`w-3.5 h-3.5 ${uploading ? 'animate-bounce' : ''}`} />
               <span>
                 {uploading
                   ? progressText || 'Procesando...'
+                  : isValidateOnly
+                  ? 'Validar Ahora (Solo Lectura)'
                   : isNetSuiteSync
                   ? 'Simular Cruce (Vista Previa)'
                   : 'Subir CSV Ahora'}
