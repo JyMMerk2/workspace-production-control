@@ -2218,6 +2218,19 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     );
   }, []);
 
+  const handleToggleSelectLoteRows = useCallback((matchedRows: SheetRowItem[]) => {
+    if (matchedRows.length === 0) return;
+    const targetRowNums = matchedRows.map((r) => r.rowNumber);
+    setSelectedRows((prev) => {
+      const allSelected = targetRowNums.every((rn) => prev.includes(rn));
+      if (allSelected) {
+        const removeSet = new Set(targetRowNums);
+        return prev.filter((rn) => !removeSet.has(rn));
+      }
+      return Array.from(new Set([...prev, ...targetRowNums]));
+    });
+  }, []);
+
   const handlePromptArchiveZero = useCallback((targets: SheetRowItem[]) => {
     const validTargets = targets.slice(0, MAX_ARCHIVE_BATCH);
     if (validTargets.length === 0) {
@@ -3145,7 +3158,22 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     let candidates: SheetRowItem[] = [];
     let alcanceLabel = '';
 
-    if (choice.type === 'ACTIVE_LOTE') {
+    if (choice.type === 'ACTIVE_LOTES') {
+      const seen = new Set<number>();
+      const combined: SheetRowItem[] = [];
+      for (const loteObj of parsedLotesActivos) {
+        if (!choice.loteIds.includes(loteObj.id)) continue;
+        for (const r of loteObj.matchedRows) {
+          if (seen.has(r.rowNumber)) continue;
+          if (r.validado && !r.candado && tieneDiferenciaCero(r) && r.codigo.trim() !== '') {
+            seen.add(r.rowNumber);
+            combined.push(r);
+          }
+        }
+      }
+      candidates = combined.slice(0, MAX_NEWSOFT_CSV_BATCH);
+      alcanceLabel = `Lotes: ${choice.loteLabels.join(', ')}`;
+    } else if (choice.type === 'ACTIVE_LOTE') {
       const loteObj = parsedLotesActivos.find((l) => l.id === choice.loteId);
       candidates = (loteObj?.matchedRows || [])
         .filter((r) => r.validado && !r.candado && tieneDiferenciaCero(r) && r.codigo.trim() !== '')
@@ -3405,6 +3433,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         onToggleLotesBarPosition={handleToggleLotesBarPosition}
         showControlsBar={showTopBars}
         suggestedLotes={suggestedLotes}
+        selectedRows={selectedRows}
+        onToggleSelectLoteRows={handleToggleSelectLoteRows}
       />
 
       {notification && (
