@@ -277,7 +277,8 @@ export const useNewsoftCsvExport = ({
         )}-${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(
           2,
           '0'
-        )}${String(now.getMinutes()).padStart(2, '0')}`; const fileName = `carga_inventario_${fechaStr}.csv`;
+        )}${String(now.getMinutes()).padStart(2, '0')}`;
+        const fileName = `carga_inventario_${fechaStr}.csv`;
 
         if (confirmedClosed.length > 0) {
           const fechaHoraLabel = now.toLocaleString('es-DO', {
@@ -411,7 +412,13 @@ export const useNewsoftCsvExport = ({
           }
         }
         candidates = combined.slice(0, MAX_NEWSOFT_CSV_BATCH);
-        alcanceLabel = `Lotes: ${choice.loteLabels.join(', ')}`; } else if (choice.type === 'ACTIVE_LOTE') { const loteObj = parsedLotesActivos.find((l) => l.id === choice.loteId); candidates = (loteObj?.matchedRows \vert{}\vert{} []) .filter((r) => r.validado && !r.candado && tieneDiferenciaCero(r) && r.codigo.trim() !== '') .slice(0, MAX_NEWSOFT_CSV_BATCH); alcanceLabel = `Lote: ${choice.loteLabel}`;
+        alcanceLabel = `Lotes: ${choice.loteLabels.join(', ')}`;
+      } else if (choice.type === 'ACTIVE_LOTE') {
+        const loteObj = parsedLotesActivos.find((l) => l.id === choice.loteId);
+        candidates = (loteObj?.matchedRows || [])
+          .filter((r) => r.validado && !r.candado && tieneDiferenciaCero(r) && r.codigo.trim() !== '')
+          .slice(0, MAX_NEWSOFT_CSV_BATCH);
+        alcanceLabel = `Lote: ${choice.loteLabel}`;
       } else if (choice.type === 'LOCATION') {
         const targetUbi = choice.ubicacion.trim().toUpperCase();
         candidates = items
@@ -426,7 +433,10 @@ export const useNewsoftCsvExport = ({
               ((r.ubicacion || '-').trim().toUpperCase() || '-') === targetUbi
           )
           .slice(0, MAX_NEWSOFT_CSV_BATCH);
-        alcanceLabel = `Ubicación: ${targetUbi}`; } else { candidates = eligibleNewsoftPageRows; alcanceLabel = `Página ${currentPage} de ${totalPages} (${pageSize} por pág.)`;
+        alcanceLabel = `Ubicación: ${targetUbi}`;
+      } else {
+        candidates = eligibleNewsoftPageRows;
+        alcanceLabel = `Página ${currentPage} de ${totalPages} (${pageSize} por pág.)`;
       }
 
       await executeCloseAndDownloadCandidates(candidates, alcanceLabel);
