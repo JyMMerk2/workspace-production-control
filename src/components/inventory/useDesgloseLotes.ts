@@ -42,6 +42,14 @@ const getStableUserTheme = (userKey: string): UserColorTheme => {
   return USER_COLOR_PALETTE[hash % USER_COLOR_PALETTE.length];
 };
 
+const matchesStyleQuery = (row: SheetRowItem, styleQuery: string): boolean => {
+  const q = styleQuery.trim().toUpperCase();
+  if (!q) return false;
+  const codigo = (row.codigo || '').trim().toUpperCase();
+  const item = (row.item || '').trim().toUpperCase();
+  return codigo.includes(q) || item.includes(q);
+};
+
 export const useDesgloseLotes = ({
   authenticatedUser,
   items,
@@ -107,7 +115,9 @@ export const useDesgloseLotes = ({
       const userKey = itemLote.usuario.trim().toLowerCase();
       const theme = getStableUserTheme(userKey);
       const { qty, locationFilter } = parseLoteTarget(itemLote.lote);
+      const styleQuery = qty === null ? itemLote.lote.trim() : '';
       const matchedRows: SheetRowItem[] = [];
+
       if (qty !== null) {
         for (const row of items) {
           if (row.soloEnNetSuite) continue;
@@ -118,6 +128,14 @@ export const useDesgloseLotes = ({
             if (rowUbi !== locationFilter && !rowUbi.startsWith(`${locationFilter}-`)) continue;
           }
           matchedRows.push(row);
+        }
+      } else if (styleQuery) {
+        for (const row of items) {
+          if (row.soloEnNetSuite) continue;
+          if (!row.validado || row.candado || row.enRevision) continue;
+          if (matchesStyleQuery(row, styleQuery)) {
+            matchedRows.push(row);
+          }
         }
       }
 
@@ -174,15 +192,22 @@ export const useDesgloseLotes = ({
 
       for (const lote of parsedLotesActivos) {
         if (lote.usuario.trim().toLowerCase() !== sesionActiva) continue;
-        if (lote.targetQty === null || Number(row.newsoft) !== lote.targetQty) continue;
-        if (
-          lote.targetLocation &&
-          rowUbi !== lote.targetLocation &&
-          !rowUbi.startsWith(`${lote.targetLocation}-`)
-        ) {
-          continue;
+
+        if (lote.targetQty !== null) {
+          if (Number(row.newsoft) !== lote.targetQty) continue;
+          if (
+            lote.targetLocation &&
+            rowUbi !== lote.targetLocation &&
+            !rowUbi.startsWith(`${lote.targetLocation}-`)
+          ) {
+            continue;
+          }
+          return lote;
         }
-        return lote;
+
+        if (lote.lote.trim() && matchesStyleQuery(row, lote.lote)) {
+          return lote;
+        }
       }
       return null;
     },
@@ -227,7 +252,7 @@ export const useDesgloseLotes = ({
     if (!user || !lote) {
       setNotification({
         type: 'error',
-        text: 'Escribe tu nombre y el grupo o cantidad fija que vas a trabajar.',
+        text: 'Escribe tu nombre y el grupo, estilo o cantidad fija que vas a trabajar.',
       });
       return;
     }
@@ -281,7 +306,7 @@ export const useDesgloseLotes = ({
       if (!user || !lote) {
         setNotification({
           type: 'error',
-          text: 'Escribe tu nombre y el nuevo grupo o cantidad para cambiar el lote.',
+          text: 'Escribe tu nombre y el nuevo grupo, estilo o cantidad para cambiar el lote.',
         });
         return false;
       }
