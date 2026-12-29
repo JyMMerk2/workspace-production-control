@@ -258,13 +258,13 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
         <div
           className={
             lotesBarPosition === 'top'
-              ? 'sticky top-16 z-40 bg-[#0d1017]/95 backdrop-blur-md border border-cyan-500/35 rounded-2xl px-3.5 py-2.5 shadow-[0_8px_25px_rgba(0,0,0,0.65)] flex flex-col gap-2'
+              ? 'sticky top-16 z-30 bg-[#0d1017]/95 backdrop-blur-md border border-cyan-500/35 rounded-2xl px-3.5 py-2.5 shadow-[0_8px_25px_rgba(0,0,0,0.65)] flex flex-col gap-2'
               : 'fixed bottom-4 left-4 right-4 lg:left-72 z-40 bg-[#0d1017]/95 backdrop-blur-md border border-cyan-500/45 rounded-2xl px-3.5 py-2.5 shadow-[0_-8px_30px_rgba(0,0,0,0.85)] flex flex-col gap-2 max-w-[1600px] mx-auto'
           }
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase text-[#00f2fe] pr-1">
+              <div className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase text-[#00f2fe] pr-1 whitespace-nowrap">
                 <Users className="w-3.5 h-3.5" />
                 <span>En Proceso ({parsedLotesActivos.length}):</span>
               </div>
@@ -278,7 +278,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                       ? 'Desmarcar casillas de todos tus lotes activos'
                       : 'Marcar casillas de todos tus lotes activos'
                   }
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border text-[10px] font-black uppercase transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border text-[10px] font-black uppercase transition-colors cursor-pointer whitespace-nowrap ${
                     allUserRowsSelected
                       ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
                       : 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200 hover:bg-cyan-500/25'
@@ -308,7 +308,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                 return (
                   <div
                     key={itemLote.id}
-                    className={`inline-flex items-center gap-2 px-3 py-1 rounded-xl border text-xs transition-all ${theme.chipBg} ${theme.chipBorder}`}
+                    className={`inline-flex items-center gap-2 px-3 py-1 rounded-xl border text-xs transition-all whitespace-nowrap ${theme.chipBg} ${theme.chipBorder}`}
                   >
                     <span
                       className={`w-2 h-2 rounded-full ${theme.dotBg} animate-pulse shrink-0`}
@@ -463,7 +463,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                   ? 'Fijar esta barra en la parte inferior de la pantalla'
                   : 'Fijar esta barra en la parte superior de la pantalla'
               }
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-cyan-500/20 text-gray-300 hover:text-cyan-200 border border-white/15 hover:border-cyan-400/40 text-[10px] font-bold transition-colors cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-cyan-500/20 text-gray-300 hover:text-cyan-200 border border-white/15 hover:border-cyan-400/40 text-[10px] font-bold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
             >
               {lotesBarPosition === 'top' ? (
                 <>
