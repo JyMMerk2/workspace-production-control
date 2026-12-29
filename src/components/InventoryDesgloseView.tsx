@@ -1500,6 +1500,33 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     }
   };
 
+  // Detecta filas repetidas (mismo código exacto o misma descripción normalizada)
+  const duplicateRowNumbers = useMemo(() => {
+    const codeCounts = new Map<string, number>();
+    const descCounts = new Map<string, number>();
+
+    for (const it of items) {
+      const codeKey = (it.codigo || '').trim().toUpperCase();
+      if (codeKey) {
+        codeCounts.set(codeKey, (codeCounts.get(codeKey) || 0) + 1);
+      }
+      const descKey = (it.item || '').trim().toUpperCase().replace(/\s+/g, ' ');
+      if (descKey) {
+        descCounts.set(descKey, (descCounts.get(descKey) || 0) + 1);
+      }
+    }
+
+    const dupSet = new Set<number>();
+    for (const it of items) {
+      const codeKey = (it.codigo || '').trim().toUpperCase();
+      const descKey = (it.item || '').trim().toUpperCase().replace(/\s+/g, ' ');
+      if ((codeKey && (codeCounts.get(codeKey) || 0) > 1) || (descKey && (descCounts.get(descKey) || 0) > 1)) {
+        dupSet.add(it.rowNumber);
+      }
+    }
+    return dupSet;
+  }, [items]);
+
   const counts = useMemo(() => {
     let totalSinSoloNs = 0;
     let pendientes = 0;
@@ -1536,8 +1563,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       nave7,
       enCero,
       soloNetSuite,
+      duplicados: duplicateRowNumbers.size,
     };
-  }, [items]);
+  }, [items, duplicateRowNumbers]);
 
   const revisionUbicaciones = useMemo(() => {
     const map = new Map<string, number>();
@@ -1580,6 +1608,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         it.ubicacion.toLowerCase().includes(q) ||
         it.comentario.toLowerCase().includes(q);
       if (!matchSearch) return false;
+      if (filterStatus === 'DUPLICADOS') return duplicateRowNumbers.has(it.rowNumber);
       if (filterStatus === 'SOLO_NETSUITE') return Boolean(it.soloEnNetSuite);
       if (it.soloEnNetSuite) return false;
       if (filterStatus === 'PENDIENTE') return !it.validado && !it.candado;
@@ -1600,6 +1629,28 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       return true;
     });
 
+    if (filterStatus === 'DUPLICADOS') {
+      return [...list].sort((a, b) => {
+        const cmpCode = (a.codigo || '')
+          .trim()
+          .toUpperCase()
+          .localeCompare((b.codigo || '').trim().toUpperCase(), undefined, {
+            numeric: true,
+            sensitivity: 'base',
+          });
+        if (cmpCode !== 0) return cmpCode;
+        const cmpItem = (a.item || '')
+          .trim()
+          .toUpperCase()
+          .localeCompare((b.item || '').trim().toUpperCase(), undefined, {
+            numeric: true,
+            sensitivity: 'base',
+          });
+        if (cmpItem !== 0) return cmpItem;
+        return a.rowNumber - b.rowNumber;
+      });
+    }
+
     if (filterStatus === 'REVISION' && revisionUbicacionesSelected.length > 0) {
       return [...list].sort((a, b) => {
         const cmpUbi = (a.ubicacion || '-')
@@ -1614,7 +1665,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       });
     }
     return list;
-  }, [items, searchTerm, filterStatus, revisionUbicacionesSelected]);
+  }, [items, searchTerm, filterStatus, revisionUbicacionesSelected, duplicateRowNumbers]);
 
   const totalPages = Math.ceil(filteredItems.length / pageSize) || 1;
   useEffect(() => {
@@ -1986,6 +2037,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         return 'En Cero';
       case 'SOLO_NETSUITE':
         return 'Solo en NetSuite';
+      case 'DUPLICADOS':
+        return 'Duplicados';
       default:
         return 'Todos';
     }
