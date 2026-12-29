@@ -134,7 +134,12 @@ export async function updateSheetRowGAS(
 
   try {
     const res = await fetch(url, { cache: 'no-store' });
-    if (res.ok) return await res.json();
+    if (res.ok) {
+      const text = await res.text();
+      if (text && !text.trim().startsWith('<')) {
+        return JSON.parse(text);
+      }
+    }
   } catch {
     // Fallback a JSONP
   }
@@ -197,7 +202,10 @@ export async function postSheetRowGAS(
       ),
     });
     if (res.ok) {
-      return await res.json();
+      const text = await res.text();
+      if (text && !text.trim().startsWith('<')) {
+        return JSON.parse(text);
+      }
     }
   } catch {
     // Fallback a GET/JSONP
