@@ -81,6 +81,9 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
   const [editingLoteId, setEditingLoteId] = useState<string | null>(null);
   const [editingLoteValue, setEditingLoteValue] = useState<string>('');
   const [replacingInChip, setReplacingInChip] = useState<boolean>(false);
+  const [pendingSuggestion, setPendingSuggestion] = useState<SuggestedLote | null>(
+    null
+  );
 
   const normalizedUser = operadorNombre.trim().toLowerCase();
   const userLotes = parsedLotesActivos.filter(
@@ -124,15 +127,29 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
     await onReplaceLote(latestUserLote.id, loteInput.trim());
   };
 
-  const handlePickSuggestion = async (label: string) => {
+  const handlePickSuggestion = async (sug: SuggestedLote) => {
     if (claimingLote) return;
     if (latestUserLote && operadorNombre.trim()) {
-      await onReplaceLote(latestUserLote.id, label);
+      setPendingSuggestion(sug);
     } else if (operadorNombre.trim()) {
-      onClaimLote(label);
+      onClaimLote(sug.label);
     } else {
-      onLoteInputChange(label);
+      onLoteInputChange(sug.label);
     }
+  };
+
+  const handleConfirmReplaceSuggestion = async () => {
+    if (!pendingSuggestion || !latestUserLote) return;
+    const label = pendingSuggestion.label;
+    setPendingSuggestion(null);
+    await onReplaceLote(latestUserLote.id, label);
+  };
+
+  const handleConfirmAddSuggestion = () => {
+    if (!pendingSuggestion) return;
+    const label = pendingSuggestion.label;
+    setPendingSuggestion(null);
+    onClaimLote(label);
   };
 
   const hasAnySuggestions =
@@ -237,10 +254,10 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                       key={sug.label}
                       type="button"
                       disabled={claimingLote}
-                      onClick={() => handlePickSuggestion(sug.label)}
+                      onClick={() => handlePickSuggestion(sug)}
                       title={
                         latestUserLote && operadorNombre.trim()
-                          ? `Cambiar tu lote actual a "${sug.label}" (${sug.count} ítems)`
+                          ? `Elegir si cambiar tu lote actual o tomar también "${sug.label}" (${sug.count} ítems)`
                           : operadorNombre.trim()
                           ? `Tomar lote "${sug.label}" (${sug.count} ítems)`
                           : `Seleccionar lote "${sug.label}" (${sug.count} ítems)`
@@ -267,10 +284,10 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                       key={sug.label}
                       type="button"
                       disabled={claimingLote}
-                      onClick={() => handlePickSuggestion(sug.label)}
+                      onClick={() => handlePickSuggestion(sug)}
                       title={
                         latestUserLote && operadorNombre.trim()
-                          ? `Cambiar tu lote actual a "${sug.label}" (${sug.count} ítems)`
+                          ? `Elegir si cambiar tu lote actual o tomar también "${sug.label}" (${sug.count} ítems)`
                           : operadorNombre.trim()
                           ? `Tomar lote "${sug.label}" (${sug.count} ítems)`
                           : `Seleccionar lote "${sug.label}" (${sug.count} ítems)`
@@ -537,10 +554,10 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                         key={sug.label}
                         type="button"
                         disabled={claimingLote}
-                        onClick={() => handlePickSuggestion(sug.label)}
+                        onClick={() => handlePickSuggestion(sug)}
                         title={
                           latestUserLote && operadorNombre.trim()
-                            ? `Cambiar tu lote actual a "${sug.label}" (${sug.count} ítems)`
+                            ? `Elegir si cambiar tu lote actual o tomar también "${sug.label}" (${sug.count} ítems)`
                             : operadorNombre.trim()
                             ? `Tomar lote "${sug.label}" (${sug.count} ítems)`
                             : `Seleccionar lote "${sug.label}" (${sug.count} ítems)`
@@ -567,10 +584,10 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                         key={sug.label}
                         type="button"
                         disabled={claimingLote}
-                        onClick={() => handlePickSuggestion(sug.label)}
+                        onClick={() => handlePickSuggestion(sug)}
                         title={
                           latestUserLote && operadorNombre.trim()
-                            ? `Cambiar tu lote actual a "${sug.label}" (${sug.count} ítems)`
+                            ? `Elegir si cambiar tu lote actual o tomar también "${sug.label}" (${sug.count} ítems)`
                             : operadorNombre.trim()
                             ? `Tomar lote "${sug.label}" (${sug.count} ítems)`
                             : `Seleccionar lote "${sug.label}" (${sug.count} ítems)`
@@ -618,6 +635,73 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Modal de confirmación cuando ya tienes un lote activo y eliges una sugerencia */}
+      {pendingSuggestion && latestUserLote && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+          onClick={() => setPendingSuggestion(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-[#12161f] border border-cyan-500/35 shadow-2xl p-4 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h4 className="text-sm font-black text-white">
+                  Ya tienes un lote activo
+                </h4>
+                <p className="text-xs text-gray-300 mt-1">
+                  Actualmente tienes el lote{' '}
+                  <span className="font-mono font-black text-amber-300">
+                    {latestUserLote.lote}
+                  </span>
+                  . ¿Qué deseas hacer con{' '}
+                  <span className="font-mono font-black text-[#00f2fe]">
+                    {pendingSuggestion.label}
+                  </span>{' '}
+                  ({pendingSuggestion.count}{' '}
+                  {pendingSuggestion.count === 1 ? 'ítem' : 'ítems'})?
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingSuggestion(null)}
+                className="p-1 rounded-lg text-gray-400 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <button
+                type="button"
+                onClick={handleConfirmReplaceSuggestion}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-[#0b0e14] border border-amber-500/40 font-black text-xs transition-all cursor-pointer"
+              >
+                <Repeat className="w-3.5 h-3.5" />
+                <span>Cambiar lote</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmAddSuggestion}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs transition-all cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Tomar también</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setPendingSuggestion(null)}
+              className="w-full py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 text-xs font-bold transition-colors cursor-pointer"
+            >
+              Cancelar
+            </button>
+          </div>
         </div>
       )}
     </>
