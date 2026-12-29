@@ -258,7 +258,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
         <div
           className={
             lotesBarPosition === 'top'
-              ? 'sticky top-0 z-40 bg-[#0d1017]/95 backdrop-blur-md border border-cyan-500/35 rounded-2xl px-3.5 py-2.5 shadow-[0_8px_25px_rgba(0,0,0,0.65)] flex flex-col gap-2'
+              ? 'sticky top-16 z-40 bg-[#0d1017]/95 backdrop-blur-md border border-cyan-500/35 rounded-2xl px-3.5 py-2.5 shadow-[0_8px_25px_rgba(0,0,0,0.65)] flex flex-col gap-2'
               : 'fixed bottom-4 left-4 right-4 lg:left-72 z-40 bg-[#0d1017]/95 backdrop-blur-md border border-cyan-500/45 rounded-2xl px-3.5 py-2.5 shadow-[0_-8px_30px_rgba(0,0,0,0.85)] flex flex-col gap-2 max-w-[1600px] mx-auto'
           }
         >
