@@ -153,7 +153,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                   </span>
                 </h3>
                 <p className="text-[11px] text-gray-400">
-                  Anota la cantidad fija o grupo que estás pasando a Newsoft (ej. 14 o Cant. 12 A-11) para resaltarlo por color
+                  Anota la cantidad fija, grupo o estilo que estás pasando a Newsoft (ej. 14, Cant. 12 A-11 o TY-11002) para resaltarlo por color
                 </p>
               </div>
             </div>
@@ -168,7 +168,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
               />
               <input
                 type="text"
-                placeholder="Cantidad o Grupo (ej. 14 o 12 B-7)..."
+                placeholder="Cant., Grupo o Estilo (ej. 14 o TY-11002)..."
                 value={loteInput}
                 onChange={(e) => onLoteInputChange(e.target.value)}
                 onKeyDown={(e) => {
@@ -247,7 +247,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
 
           {parsedLotesActivos.length === 0 && (
             <div className="text-[11px] text-gray-500 pt-1 border-t border-white/5">
-              Ningún lote registrado en este momento. Escribe tu nombre y la cantidad fija que estás trabajando para avisar al equipo.
+              Ningún lote registrado en este momento. Escribe tu nombre y la cantidad fija, grupo o estilo que estás trabajando para avisar al equipo.
             </div>
           )}
         </div>
@@ -358,7 +358,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                     ) : (
                       <>
                         <span className="font-black text-white">{itemLote.lote}</span>
-                        {itemLote.targetQty !== null && (
+                        {(itemLote.targetQty !== null || itemLote.matchCount > 0) && (
                           <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/40 border border-white/15 text-[10px] font-mono font-black text-emerald-300">
                             <span>
                               {itemLote.matchCount > 0
@@ -514,7 +514,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                 <div className="flex items-center gap-1.5 ml-auto">
                   <input
                     type="text"
-                    placeholder="Cant. o grupo..."
+                    placeholder="Cant. o estilo..."
                     value={loteInput}
                     onChange={(e) => onLoteInputChange(e.target.value)}
                     onKeyDown={(e) => {
