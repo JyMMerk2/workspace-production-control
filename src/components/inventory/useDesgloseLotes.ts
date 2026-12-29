@@ -411,6 +411,51 @@ export const useDesgloseLotes = ({
     [serverVersionRef, onVersionUpdated, syncLotesToLocalAndBroadcast]
   );
 
+  const handleReleaseMultipleLotes = useCallback(
+    async (ids: string[]) => {
+      if (!ids || ids.length === 0) return;
+      setNotification(null);
+      let latestLotes: LoteActivo[] | null = null;
+      let latestVersion = '';
+      let releasedCount = 0;
+
+      for (const id of ids) {
+        setReleasingLoteId(id);
+        try {
+          const res = await updateSheetRowGAS({ action: 'RELEASE_LOTE', id });
+          if (res && res.success && Array.isArray(res.lotes)) {
+            latestLotes = res.lotes;
+            if (res.version) latestVersion = String(res.version);
+            releasedCount++;
+          }
+        } catch {}
+      }
+
+      setReleasingLoteId(null);
+
+      if (latestVersion) {
+        serverVersionRef.current = latestVersion;
+        onVersionUpdated?.(latestVersion);
+      }
+      if (latestLotes) {
+        syncLotesToLocalAndBroadcast(latestLotes);
+      }
+
+      if (releasedCount > 0) {
+        setNotification({
+          type: 'success',
+          text: `Se liberaron ${releasedCount} lote(s) correctamente.`,
+        });
+      } else {
+        setNotification({
+          type: 'error',
+          text: 'No se pudieron liberar los lotes seleccionados.',
+        });
+      }
+    },
+    [serverVersionRef, onVersionUpdated, syncLotesToLocalAndBroadcast, setNotification]
+  );
+
   const handleJumpToMatch = useCallback(
     (loteId: string, matchedRows: SheetRowItem[], direction: -1 | 1) => {
       if (matchedRows.length === 0) return;
@@ -477,6 +522,7 @@ export const useDesgloseLotes = ({
     handleClaimLote,
     handleReplaceLote,
     handleReleaseLote,
+    handleReleaseMultipleLotes,
     handleJumpToMatch,
   };
 };
