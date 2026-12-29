@@ -180,7 +180,7 @@ export const useDesgloseLotes = ({
     return mapped.map((entry) => entry.data);
   }, [lotesActivos, items, filterStatus]);
 
-  const suggestedLotes = useMemo(() => {
+  const { suggestedLotes, suggestedLotesLeast } = useMemo(() => {
     const takenQtys = new Set(
       parsedLotesActivos
         .filter((l) => l.targetQty !== null && !l.targetLocation)
@@ -193,10 +193,20 @@ export const useDesgloseLotes = ({
       if (takenQtys.has(q)) continue;
       qtyMap.set(q, (qtyMap.get(q) || 0) + 1);
     }
-    return Array.from(qtyMap.entries())
+    const entries = Array.from(qtyMap.entries());
+    const most = [...entries]
       .sort((a, b) => b[1] - a[1])
       .slice(0, 6)
       .map(([qty, count]) => ({ label: String(qty), count }));
+
+    const mostLabels = new Set(most.map((m) => m.label));
+    const least = [...entries]
+      .sort((a, b) => a[1] - b[1])
+      .filter(([qty]) => !mostLabels.has(String(qty)))
+      .slice(0, 6)
+      .map(([qty, count]) => ({ label: String(qty), count }));
+
+    return { suggestedLotes: most, suggestedLotesLeast: least };
   }, [items, parsedLotesActivos]);
 
   const getMatchLoteForRow = useCallback(
@@ -262,58 +272,61 @@ export const useDesgloseLotes = ({
     broadcastSyncMessage({ type: 'LOTES_UPDATED', lotes: nextLotes });
   }, []);
 
-  const handleClaimLote = useCallback(async () => {
-    const user = operadorNombre.trim();
-    const lote = loteInput.trim();
-    if (!user || !lote) {
-      setNotification({
-        type: 'error',
-        text: 'Escribe tu nombre y el grupo, estilo o cantidad fija que vas a trabajar.',
-      });
-      return;
-    }
-
-    const conflict = findConflictingLote(lote);
-    if (conflict) {
-      setNotification({
-        type: 'error',
-        text: `El lote "${lote}" ya está tomado por ${conflict.usuario} (${conflict.lote}). Elige otro o usa "Cambiar Lote".`,
-      });
-      return;
-    }
-
-    try {
-      localStorage.setItem('nave6_operador_lote', user);
-    } catch {}
-
-    setClaimingLote(true);
-    setNotification(null);
-    try {
-      const res = await updateSheetRowGAS({ action: 'CLAIM_LOTE', usuario: user, lote });
-      if (res && res.success && Array.isArray(res.lotes)) {
-        if (res.version) {
-          serverVersionRef.current = res.version;
-          onVersionUpdated?.(res.version);
-        }
-        syncLotesToLocalAndBroadcast(res.lotes);
-        setLoteInput('');
-      } else {
-        setNotification({ type: 'error', text: res?.error || 'No se pudo registrar el lote.' });
+  const handleClaimLote = useCallback(
+    async (loteOverride?: string) => {
+      const user = operadorNombre.trim();
+      const lote = (loteOverride !== undefined ? loteOverride : loteInput).trim();
+      if (!user || !lote) {
+        setNotification({
+          type: 'error',
+          text: 'Escribe tu nombre y el grupo, estilo o cantidad fija que vas a trabajar.',
+        });
+        return;
       }
-    } catch (err: any) {
-      setNotification({ type: 'error', text: 'Error al registrar lote: ' + err.message });
-    } finally {
-      setClaimingLote(false);
-    }
-  }, [
-    operadorNombre,
-    loteInput,
-    findConflictingLote,
-    setNotification,
-    serverVersionRef,
-    onVersionUpdated,
-    syncLotesToLocalAndBroadcast,
-  ]);
+
+      const conflict = findConflictingLote(lote);
+      if (conflict) {
+        setNotification({
+          type: 'error',
+          text: `El lote "${lote}" ya está tomado por ${conflict.usuario} (${conflict.lote}). Elige otro o usa "Cambiar Lote".`,
+        });
+        return;
+      }
+
+      try {
+        localStorage.setItem('nave6_operador_lote', user);
+      } catch {}
+
+      setClaimingLote(true);
+      setNotification(null);
+      try {
+        const res = await updateSheetRowGAS({ action: 'CLAIM_LOTE', usuario: user, lote });
+        if (res && res.success && Array.isArray(res.lotes)) {
+          if (res.version) {
+            serverVersionRef.current = res.version;
+            onVersionUpdated?.(res.version);
+          }
+          syncLotesToLocalAndBroadcast(res.lotes);
+          setLoteInput('');
+        } else {
+          setNotification({ type: 'error', text: res?.error || 'No se pudo registrar el lote.' });
+        }
+      } catch (err: any) {
+        setNotification({ type: 'error', text: 'Error al registrar lote: ' + err.message });
+      } finally {
+        setClaimingLote(false);
+      }
+    },
+    [
+      operadorNombre,
+      loteInput,
+      findConflictingLote,
+      setNotification,
+      serverVersionRef,
+      onVersionUpdated,
+      syncLotesToLocalAndBroadcast,
+    ]
+  );
 
   const handleReplaceLote = useCallback(
     async (oldId: string, newLote: string): Promise<boolean> => {
@@ -458,6 +471,7 @@ export const useDesgloseLotes = ({
     handleToggleLotesBarPosition,
     parsedLotesActivos,
     suggestedLotes,
+    suggestedLotesLeast,
     getMatchLoteForRow,
     syncLotesToLocalAndBroadcast,
     handleClaimLote,
