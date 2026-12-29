@@ -22,6 +22,12 @@ import { EditableColKey } from './desgloseCommentHelpers';
 const NUMERIC_INPUT_BASE =
   'w-20 px-2 py-1 text-right font-bold text-white bg-[#0d1017] rounded-lg outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none';
 
+export interface DuplicateHint {
+  action: 'KEEP' | 'DELETE' | 'REVIEW';
+  label: string;
+  reason: string;
+}
+
 interface DesgloseTableRowProps {
   row: SheetRowItem;
   rowRef: (el: HTMLTableRowElement | null) => void;
@@ -34,6 +40,7 @@ interface DesgloseTableRowProps {
   archivingZeroRows: boolean;
   matchedLote: ParsedLoteActivo | null;
   digitadoMeta?: DigitadoMeta;
+  duplicateHint?: DuplicateHint | null;
   isRowSelected: boolean;
   highlightedRowNum: number | null;
   selectedCell: { rowNumber: number; col: 'codigo' | 'item' } | null;
@@ -88,6 +95,7 @@ export const DesgloseTableRow: React.FC<DesgloseTableRowProps> = React.memo(
     archivingZeroRows,
     matchedLote,
     digitadoMeta,
+    duplicateHint,
     isRowSelected,
     highlightedRowNum,
     selectedCell,
@@ -208,7 +216,7 @@ export const DesgloseTableRow: React.FC<DesgloseTableRowProps> = React.memo(
                 <Clock className="w-3 h-3" /> Pendiente
               </span>
             )}
-            <div className="inline-flex items-center gap-1.5">
+            <div className="inline-flex items-center gap-1.5 flex-wrap">
               <input
                 type="checkbox"
                 checked={isRowSelected}
@@ -220,6 +228,27 @@ export const DesgloseTableRow: React.FC<DesgloseTableRowProps> = React.memo(
                 <span className="inline-flex items-center gap-1 text-[9px] font-black text-cyan-300 bg-cyan-500/15 px-1.5 py-0.5 rounded border border-cyan-400/40">
                   <RefreshCw className="w-2.5 h-2.5" />
                   <span>Cant. Actualizada</span>
+                </span>
+              )}
+              {duplicateHint && (
+                <span
+                  title={duplicateHint.reason}
+                  className={`inline-flex items-center gap-1 text-[9px] font-black px-1.5 py-0.5 rounded border whitespace-nowrap ${
+                    duplicateHint.action === 'KEEP'
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/40'
+                      : duplicateHint.action === 'DELETE'
+                      ? 'bg-rose-500/20 text-rose-300 border-rose-400/45'
+                      : 'bg-amber-500/15 text-amber-300 border-amber-400/40'
+                  }`}
+                >
+                  {duplicateHint.action === 'KEEP' ? (
+                    <CheckCircle2 className="w-2.5 h-2.5" />
+                  ) : duplicateHint.action === 'DELETE' ? (
+                    <Trash2 className="w-2.5 h-2.5" />
+                  ) : (
+                    <AlertTriangle className="w-2.5 h-2.5" />
+                  )}
+                  <span>{duplicateHint.label}</span>
                 </span>
               )}
             </div>
