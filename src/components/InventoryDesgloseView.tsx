@@ -69,6 +69,12 @@ export type { Nave6ActivityEvent };
 let cachedDesgloseItems: SheetRowItem[] = [];
 let cachedDesgloseVersion = '';
 let cachedDesgloseSyncTime = '';
+let cachedFilterStatus: DesgloseFilterTab = 'ALL';
+let cachedSearchTerm = '';
+let cachedCurrentPage = 1;
+let cachedPageSize = 50;
+let cachedRevisionUbicaciones: string[] = [];
+let cachedTableScrollTop = 0;
 
 export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   authenticatedUser,
@@ -117,19 +123,38 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const [showTopBars, setShowTopBars] = useState<boolean>(false);
   const [highlightedRowNum, setHighlightedRowNum] = useState<number | null>(null);
   const rowRefs = useRef<Record<number, HTMLTableRowElement | null>>({});
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
 
-  const [searchTerm, setSearchTerm] = useState('');
-  const [filterStatus, setFilterStatus] = useState<DesgloseFilterTab>('ALL');
-  const [revisionUbicacionesSelected, setRevisionUbicacionesSelected] = useState<string[]>([]);
+  const [searchTerm, setSearchTerm] = useState(cachedSearchTerm);
+  const [filterStatus, setFilterStatus] = useState<DesgloseFilterTab>(cachedFilterStatus);
+  const [revisionUbicacionesSelected, setRevisionUbicacionesSelected] = useState<string[]>(
+    cachedRevisionUbicaciones
+  );
   const [revisionUbiDropdownOpen, setRevisionUbiDropdownOpen] = useState<boolean>(false);
   const [revisionUbiSearch, setRevisionUbiSearch] = useState<string>('');
   const revisionUbiDropdownRef = useRef<HTMLDivElement | null>(null);
   const [showTabPrintPrompt, setShowTabPrintPrompt] = useState<boolean>(false);
   const [isTabPrintModalOpen, setIsTabPrintModalOpen] = useState<boolean>(false);
 
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(50);
-  const [inputPage, setInputPage] = useState('1');
+  const [currentPage, setCurrentPage] = useState(cachedCurrentPage);
+  const [pageSize, setPageSize] = useState(cachedPageSize);
+  const [inputPage, setInputPage] = useState(String(cachedCurrentPage));
+
+  useEffect(() => {
+    cachedFilterStatus = filterStatus;
+  }, [filterStatus]);
+  useEffect(() => {
+    cachedSearchTerm = searchTerm;
+  }, [searchTerm]);
+  useEffect(() => {
+    cachedCurrentPage = currentPage;
+  }, [currentPage]);
+  useEffect(() => {
+    cachedPageSize = pageSize;
+  }, [pageSize]);
+  useEffect(() => {
+    cachedRevisionUbicaciones = revisionUbicacionesSelected;
+  }, [revisionUbicacionesSelected]);
 
   const [isPinModalOpen, setIsPinModalOpen] = useState(false);
   const [pinInput, setPinInput] = useState('');
@@ -437,6 +462,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     if (!forceNow && silent && itemsRef.current.length > 0 && now - lastCsvFetchAtRef.current < 6000)
       return;
 
+    // Preservar scroll actual antes de refrescar los datos
+    const scrollToRestore = tableScrollRef.current?.scrollTop ?? cachedTableScrollTop;
+
     isFetchingCsvRef.current = true;
     lastCsvFetchAtRef.current = now;
     if (!silent || itemsRef.current.length === 0) setLoading(true);
@@ -656,6 +684,11 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         itemsRef.current = parsedItems;
         setItems(parsedItems);
         setLastSync(syncLabel);
+        requestAnimationFrame(() => {
+          if (tableScrollRef.current && scrollToRestore > 0) {
+            tableScrollRef.current.scrollTop = scrollToRestore;
+          }
+        });
       } else if (!silent && itemsRef.current.length === 0 && fallbackErrorMsg) {
         setNotification({
           type: 'error',
@@ -675,6 +708,12 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       setLoading(false);
     }
   }, [getOverridesMap, getDeletedMap]);
+
+  useEffect(() => {
+    if (tableScrollRef.current && cachedTableScrollTop > 0) {
+      tableScrollRef.current.scrollTop = cachedTableScrollTop;
+    }
+  }, []);
 
   useEffect(() => {
     const applyLockRow = (row: any) => {
@@ -1914,6 +1953,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     setCurrentPage(1);
     setSelectedCell(null);
     setShowTabPrintPrompt(true);
+    cachedTableScrollTop = 0;
+    if (tableScrollRef.current) tableScrollRef.current.scrollTop = 0;
   };
 
   const revisionUbicacionesLabel = useMemo(() => {
@@ -2205,7 +2246,13 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           }}
         />
 
-        <div className="w-full max-h-[calc(100vh-260px)] overflow-auto custom-scrollbar border border-white/5 rounded-xl">
+        <div
+          ref={tableScrollRef}
+          onScroll={(e) => {
+            cachedTableScrollTop = e.currentTarget.scrollTop;
+          }}
+          className="w-full max-h-[calc(100vh-260px)] overflow-auto custom-scrollbar border border-white/5 rounded-xl"
+        >
           <table className="w-full text-left text-xs border-separate border-spacing-0">
             <thead className="sticky top-0 z-20 bg-[#0d1017] shadow-sm">
               <tr className="text-gray-400 font-bold uppercase text-[10px]">
