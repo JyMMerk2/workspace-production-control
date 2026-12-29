@@ -105,6 +105,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const [unlockSyncPinError, setUnlockSyncPinError] = useState(false);
   const prevSyncLockActiveRef = useRef(false);
 
+  // Recuerda si el usuario ya ingresó el PIN maestro en la pestaña actual
+  const [pinAutorizadoEnTab, setPinAutorizadoEnTab] = useState<boolean>(false);
+
   const [selectedCell, setSelectedCell] = useState<{
     rowNumber: number;
     col: 'codigo' | 'item';
@@ -782,9 +785,13 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   }, [fetchSheetData]);
 
   const handleForceUnlockSyncLock = async () => {
-    if (unlockSyncPinInput.trim() !== MASTER_PIN) {
+    const pinOk = pinAutorizadoEnTab || unlockSyncPinInput.trim() === MASTER_PIN;
+    if (!pinOk) {
       setUnlockSyncPinError(true);
       return;
+    }
+    if (!pinAutorizadoEnTab) {
+      setPinAutorizadoEnTab(true);
     }
     try {
       if (supabase) {
@@ -939,6 +946,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     setNotification,
     fetchSheetData,
     recordOperatorActivity,
+    pinAutorizadoEnTab,
+    onPinAuthorized: () => setPinAutorizadoEnTab(true),
     onVersionUpdated: (version) => {
       cachedDesgloseVersion = version;
     },
@@ -1402,10 +1411,14 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         return;
       }
       if (!nuevoEstadoCandado && row.candado && !conPinAutorizado) {
-        setUnlockTargetRow(row);
-        setUnlockPinInput('');
-        setUnlockPinError(false);
-        return;
+        if (pinAutorizadoEnTab) {
+          conPinAutorizado = true;
+        } else {
+          setUnlockTargetRow(row);
+          setUnlockPinInput('');
+          setUnlockPinError(false);
+          return;
+        }
       }
 
       setUpdatingRow(row.rowNumber);
@@ -1485,12 +1498,13 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         setUpdatingRow(null);
       }
     },
-    [activeUserLabel, digitadoMetaMap, getOverridesMap, persistDigitadoMeta, recordOperatorActivity, setAndCacheItems]
+    [activeUserLabel, digitadoMetaMap, getOverridesMap, persistDigitadoMeta, pinAutorizadoEnTab, recordOperatorActivity, setAndCacheItems]
   );
 
   const handleConfirmarDesbloqueo = () => {
     if (unlockPinInput.trim() === MASTER_PIN && unlockTargetRow) {
       const target = unlockTargetRow;
+      setPinAutorizadoEnTab(true);
       setUnlockTargetRow(null);
       setUnlockPinInput('');
       setUnlockPinError(false);
@@ -2084,6 +2098,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const handleSelectFilterTab = (tab: DesgloseFilterTab) => {
     flushRowDraft();
     setFilterStatus(tab);
+    setPinAutorizadoEnTab(false);
     if (tab !== 'REVISION') {
       setRevisionUbicacionesSelected([]);
       setRevisionUbiDropdownOpen(false);
