@@ -2204,10 +2204,10 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         />
 
         <div className="w-full max-h-[calc(100vh-260px)] overflow-auto custom-scrollbar border border-white/5 rounded-xl">
-          <table className="w-full text-left text-xs border-collapse">
+          <table className="w-full text-left text-xs border-separate border-spacing-0">
             <thead className="sticky top-0 z-20 bg-[#0d1017] shadow-sm">
-              <tr className="border-b border-white/10 text-gray-400 font-bold uppercase text-[10px]">
-                <th className="py-3 px-3">
+              <tr className="text-gray-400 font-bold uppercase text-[10px]">
+                <th className="py-3 px-3 bg-[#0d1017] border-b border-white/10">
                   <div className="flex flex-col items-start gap-1">
                     <span>Estado</span>
                     <label className="inline-flex items-center gap-1 text-[9px] text-cyan-300 font-bold normal-case cursor-pointer select-none">
@@ -2222,24 +2222,44 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                     </label>
                   </div>
                 </th>
-                <th className="py-3 px-3 text-center">Digitado (Col O)</th>
-                <th className="py-3 px-3 text-center">Candado (Col I)</th>
-                <th className="py-3 px-3">Código Componente</th>
-                <th className="py-3 px-3">Item NT/NS Descripción</th>
-                <th className="py-3 px-3 text-right">Cantidad NetSuite</th>
-                <th className="py-3 px-3 text-right text-emerald-400">
+                <th className="py-3 px-3 text-center bg-[#0d1017] border-b border-white/10">
+                  Digitado (Col O)
+                </th>
+                <th className="py-3 px-3 text-center bg-[#0d1017] border-b border-white/10">
+                  Candado (Col I)
+                </th>
+                <th className="py-3 px-3 bg-[#0d1017] border-b border-white/10">
+                  Código Componente
+                </th>
+                <th className="py-3 px-3 bg-[#0d1017] border-b border-white/10">
+                  Item NT/NS Descripción
+                </th>
+                <th className="py-3 px-3 text-right bg-[#0d1017] border-b border-white/10">
+                  Cantidad NetSuite
+                </th>
+                <th className="py-3 px-3 text-right text-emerald-400 bg-[#0d1017] border-b border-white/10">
                   Cantidad Inventario (Col E)
                 </th>
-                <th className="py-3 px-3 text-right">Salida (Col G)</th>
-                <th className="py-3 px-3 text-right">Nave 7 (Col N)</th>
-                <th className="py-3 px-3 text-right">Total Balance Disponible Newsoft</th>
-                <th className="py-3 px-3 text-right">Diferencia</th>
-                <th className="py-3 px-3">Ubicación</th>
-                <th className="py-3 px-3">Comentarios</th>
-                <th className="py-3 px-3 text-center">Slack / Papelera</th>
+                <th className="py-3 px-3 text-right bg-[#0d1017] border-b border-white/10">
+                  Salida (Col G)
+                </th>
+                <th className="py-3 px-3 text-right bg-[#0d1017] border-b border-white/10">
+                  Nave 7 (Col N)
+                </th>
+                <th className="py-3 px-3 text-right bg-[#0d1017] border-b border-white/10">
+                  Total Balance Disponible Newsoft
+                </th>
+                <th className="py-3 px-3 text-right bg-[#0d1017] border-b border-white/10">
+                  Diferencia
+                </th>
+                <th className="py-3 px-3 bg-[#0d1017] border-b border-white/10">Ubicación</th>
+                <th className="py-3 px-3 bg-[#0d1017] border-b border-white/10">Comentarios</th>
+                <th className="py-3 px-3 text-center bg-[#0d1017] border-b border-white/10">
+                  Slack / Papelera
+                </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-white/5 font-medium">
+            <tbody className="font-medium [&_td]:border-b [&_td]:border-white/5">
               {paginatedItems.length === 0 ? (
                 <tr>
                   <td colSpan={14} className="py-16 text-center text-gray-400 text-xs">
