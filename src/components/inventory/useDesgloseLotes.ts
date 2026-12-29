@@ -1,0 +1,434 @@
+import { useState, useEffect, useMemo, useCallback } from 'react';
+import {
+  SheetRowItem,
+  LoteActivo,
+  UserColorTheme,
+  DesgloseFilterTab,
+  USER_COLOR_PALETTE,
+  LOTES_CACHE_KEY,
+  LOTES_BAR_POS_KEY,
+} from './desgloseTypes';
+import {
+  broadcastSyncMessage,
+  getInitials,
+  parseLoteTarget,
+  updateSheetRowGAS,
+} from './desgloseHelpers';
+import { ParsedLoteActivo } from './DesgloseLotesBar';
+
+interface UseDesgloseLotesParams {
+  authenticatedUser?: string;
+  items: SheetRowItem[];
+  filterStatus: DesgloseFilterTab;
+  searchTerm: string;
+  pageSize: number;
+  currentPage: number;
+  serverVersionRef: React.MutableRefObject<string>;
+  rowRefs: React.MutableRefObject<Record<number, HTMLTableRowElement | null>>;
+  setFilterStatus: React.Dispatch<React.SetStateAction<DesgloseFilterTab>>;
+  setCurrentPage: React.Dispatch<React.SetStateAction<number>>;
+  setHighlightedRowNum: React.Dispatch<React.SetStateAction<number | null>>;
+  setNotification: React.Dispatch<
+    React.SetStateAction<{ type: 'success' | 'error'; text: string } | null>
+  >;
+  onVersionUpdated?: (version: string) => void;
+}
+
+const getStableUserTheme = (userKey: string): UserColorTheme => {
+  let hash = 0;
+  for (let i = 0; i < userKey.length; i++) {
+    hash = (hash * 31 + userKey.charCodeAt(i)) >>> 0;
+  }
+  return USER_COLOR_PALETTE[hash % USER_COLOR_PALETTE.length];
+};
+
+export const useDesgloseLotes = ({
+  authenticatedUser,
+  items,
+  filterStatus,
+  searchTerm,
+  pageSize,
+  currentPage,
+  serverVersionRef,
+  rowRefs,
+  setFilterStatus,
+  setCurrentPage,
+  setHighlightedRowNum,
+  setNotification,
+  onVersionUpdated,
+}: UseDesgloseLotesParams) => {
+  const [lotesActivos, setLotesActivos] = useState<LoteActivo[]>(() => {
+    try {
+      const saved = localStorage.getItem(LOTES_CACHE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+
+  const [operadorNombre, setOperadorNombre] = useState<string>(() => {
+    try {
+      return authenticatedUser || localStorage.getItem('nave6_operador_lote') || '';
+    } catch {
+      return authenticatedUser || '';
+    }
+  });
+
+  const [loteInput, setLoteInput] = useState<string>('');
+  const [claimingLote, setClaimingLote] = useState<boolean>(false);
+  const [releasingLoteId, setReleasingLoteId] = useState<string | null>(null);
+  const [activeMatchIndices, setActiveMatchIndices] = useState<Record<string, number>>({});
+  const [lotesBarPosition, setLotesBarPosition] = useState<'top' | 'bottom'>(() => {
+    try {
+      const saved = localStorage.getItem(LOTES_BAR_POS_KEY);
+      if (saved === 'bottom' || saved === 'top') return saved;
+    } catch {}
+    return 'top';
+  });
+
+  const handleToggleLotesBarPosition = useCallback(() => {
+    setLotesBarPosition((prev) => {
+      const next = prev === 'top' ? 'bottom' : 'top';
+      try {
+        localStorage.setItem(LOTES_BAR_POS_KEY, next);
+      } catch {}
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (authenticatedUser && !operadorNombre) setOperadorNombre(authenticatedUser);
+  }, [authenticatedUser, operadorNombre]);
+
+  const parsedLotesActivos: ParsedLoteActivo[] = useMemo(() => {
+    const mapped = lotesActivos.map((itemLote, originalIndex) => {
+      const userKey = itemLote.usuario.trim().toLowerCase();
+      const theme = getStableUserTheme(userKey);
+      const { qty, locationFilter } = parseLoteTarget(itemLote.lote);
+      const matchedRows: SheetRowItem[] = [];
+      if (qty !== null) {
+        for (const row of items) {
+          if (row.soloEnNetSuite) continue;
+          if (!row.validado || row.candado || row.enRevision) continue;
+          if (Number(row.newsoft) !== qty) continue;
+          if (locationFilter) {
+            const rowUbi = row.ubicacion.trim().toUpperCase();
+            if (rowUbi !== locationFilter && !rowUbi.startsWith(`${locationFilter}-`)) continue;
+          }
+          matchedRows.push(row);
+        }
+      }
+
+      return {
+        originalIndex,
+        data: {
+          ...itemLote,
+          theme,
+          initials: getInitials(itemLote.usuario),
+          targetQty: qty,
+          targetLocation: locationFilter,
+          matchedRows,
+          matchCount: matchedRows.length,
+        },
+      };
+    });
+
+    mapped.sort((a, b) => {
+      const cmp = a.data.usuario
+        .trim()
+        .toUpperCase()
+        .localeCompare(b.data.usuario.trim().toUpperCase(), 'es', { sensitivity: 'base' });
+      return cmp !== 0 ? cmp : a.originalIndex - b.originalIndex;
+    });
+
+    return mapped.map((entry) => entry.data);
+  }, [lotesActivos, items]);
+
+  const suggestedLotes = useMemo(() => {
+    const takenQtys = new Set(
+      parsedLotesActivos
+        .filter((l) => l.targetQty !== null && !l.targetLocation)
+        .map((l) => l.targetQty as number)
+    );
+    const qtyMap = new Map<number, number>();
+    for (const r of items) {
+      if (r.soloEnNetSuite || !r.validado || r.candado || r.enRevision) continue;
+      const q = Number(r.newsoft) || 0;
+      if (takenQtys.has(q)) continue;
+      qtyMap.set(q, (qtyMap.get(q) || 0) + 1);
+    }
+    return Array.from(qtyMap.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([qty, count]) => ({ label: String(qty), count }));
+  }, [items, parsedLotesActivos]);
+
+  const getMatchLoteForRow = useCallback(
+    (row: SheetRowItem) => {
+      if (row.soloEnNetSuite || (row.validado && row.candado)) return null;
+      const sesionActiva = operadorNombre.trim().toLowerCase();
+      if (!sesionActiva) return null;
+      const rowUbi = row.ubicacion.trim().toUpperCase();
+
+      for (const lote of parsedLotesActivos) {
+        if (lote.usuario.trim().toLowerCase() !== sesionActiva) continue;
+        if (lote.targetQty === null || Number(row.newsoft) !== lote.targetQty) continue;
+        if (
+          lote.targetLocation &&
+          rowUbi !== lote.targetLocation &&
+          !rowUbi.startsWith(`${lote.targetLocation}-`)
+        ) {
+          continue;
+        }
+        return lote;
+      }
+      return null;
+    },
+    [parsedLotesActivos, operadorNombre]
+  );
+
+  const findConflictingLote = useCallback(
+    (loteStr: string, ignoreId?: string): ParsedLoteActivo | null => {
+      const rawNorm = loteStr.trim().toUpperCase();
+      const { qty, locationFilter } = parseLoteTarget(loteStr);
+
+      for (const existing of parsedLotesActivos) {
+        if (ignoreId && existing.id === ignoreId) continue;
+        if (existing.lote.trim().toUpperCase() === rawNorm) return existing;
+        if (qty !== null && existing.targetQty !== null && qty === existing.targetQty) {
+          if (!locationFilter || !existing.targetLocation) return existing;
+          if (
+            locationFilter === existing.targetLocation ||
+            locationFilter.startsWith(`${existing.targetLocation}-`) ||
+            existing.targetLocation.startsWith(`${locationFilter}-`)
+          ) {
+            return existing;
+          }
+        }
+      }
+      return null;
+    },
+    [parsedLotesActivos]
+  );
+
+  const syncLotesToLocalAndBroadcast = useCallback((nextLotes: LoteActivo[]) => {
+    setLotesActivos(nextLotes);
+    try {
+      localStorage.setItem(LOTES_CACHE_KEY, JSON.stringify(nextLotes));
+    } catch {}
+    broadcastSyncMessage({ type: 'LOTES_UPDATED', lotes: nextLotes });
+  }, []);
+
+  const handleClaimLote = useCallback(async () => {
+    const user = operadorNombre.trim();
+    const lote = loteInput.trim();
+    if (!user || !lote) {
+      setNotification({
+        type: 'error',
+        text: 'Escribe tu nombre y el grupo o cantidad fija que vas a trabajar.',
+      });
+      return;
+    }
+
+    const conflict = findConflictingLote(lote);
+    if (conflict) {
+      setNotification({
+        type: 'error',
+        text: `El lote "${lote}" ya está tomado por ${conflict.usuario} (${conflict.lote}). Elige otro o usa "Cambiar Lote".`,
+      });
+      return;
+    }
+
+    try {
+      localStorage.setItem('nave6_operador_lote', user);
+    } catch {}
+
+    setClaimingLote(true);
+    setNotification(null);
+    try {
+      const res = await updateSheetRowGAS({ action: 'CLAIM_LOTE', usuario: user, lote });
+      if (res && res.success && Array.isArray(res.lotes)) {
+        if (res.version) {
+          serverVersionRef.current = res.version;
+          onVersionUpdated?.(res.version);
+        }
+        syncLotesToLocalAndBroadcast(res.lotes);
+        setLoteInput('');
+      } else {
+        setNotification({ type: 'error', text: res?.error || 'No se pudo registrar el lote.' });
+      }
+    } catch (err: any) {
+      setNotification({ type: 'error', text: 'Error al registrar lote: ' + err.message });
+    } finally {
+      setClaimingLote(false);
+    }
+  }, [
+    operadorNombre,
+    loteInput,
+    findConflictingLote,
+    setNotification,
+    serverVersionRef,
+    onVersionUpdated,
+    syncLotesToLocalAndBroadcast,
+  ]);
+
+  const handleReplaceLote = useCallback(
+    async (oldId: string, newLote: string): Promise<boolean> => {
+      const user = operadorNombre.trim();
+      const lote = newLote.trim();
+      if (!user || !lote) {
+        setNotification({
+          type: 'error',
+          text: 'Escribe tu nombre y el nuevo grupo o cantidad para cambiar el lote.',
+        });
+        return false;
+      }
+
+      const conflict = findConflictingLote(lote, oldId);
+      if (conflict) {
+        setNotification({
+          type: 'error',
+          text: `El lote "${lote}" ya está tomado por ${conflict.usuario} (${conflict.lote}).`,
+        });
+        return false;
+      }
+
+      try {
+        localStorage.setItem('nave6_operador_lote', user);
+      } catch {}
+
+      setClaimingLote(true);
+      setReleasingLoteId(oldId);
+      setNotification(null);
+      try {
+        await updateSheetRowGAS({ action: 'RELEASE_LOTE', id: oldId });
+        const res = await updateSheetRowGAS({ action: 'CLAIM_LOTE', usuario: user, lote });
+        if (res && res.success && Array.isArray(res.lotes)) {
+          if (res.version) {
+            serverVersionRef.current = res.version;
+            onVersionUpdated?.(res.version);
+          }
+          syncLotesToLocalAndBroadcast(res.lotes);
+          setLoteInput('');
+          setNotification({
+            type: 'success',
+            text: `Lote actualizado a "${lote}" correctamente.`,
+          });
+          return true;
+        }
+        setNotification({ type: 'error', text: res?.error || 'No se pudo cambiar el lote.' });
+        return false;
+      } catch (err: any) {
+        setNotification({ type: 'error', text: 'Error al cambiar lote: ' + err.message });
+        return false;
+      } finally {
+        setClaimingLote(false);
+        setReleasingLoteId(null);
+      }
+    },
+    [
+      operadorNombre,
+      findConflictingLote,
+      setNotification,
+      serverVersionRef,
+      onVersionUpdated,
+      syncLotesToLocalAndBroadcast,
+    ]
+  );
+
+  const handleReleaseLote = useCallback(
+    async (id: string) => {
+      setReleasingLoteId(id);
+      try {
+        const res = await updateSheetRowGAS({ action: 'RELEASE_LOTE', id });
+        if (res && res.success && Array.isArray(res.lotes)) {
+          if (res.version) {
+            serverVersionRef.current = res.version;
+            onVersionUpdated?.(res.version);
+          }
+          syncLotesToLocalAndBroadcast(res.lotes);
+        }
+      } catch {} finally {
+        setReleasingLoteId(null);
+      }
+    },
+    [serverVersionRef, onVersionUpdated, syncLotesToLocalAndBroadcast]
+  );
+
+  const handleJumpToMatch = useCallback(
+    (loteId: string, matchedRows: SheetRowItem[], direction: -1 | 1) => {
+      if (matchedRows.length === 0) return;
+      const currentIdx = activeMatchIndices[loteId] ?? 0;
+      const nextIdx = (currentIdx + direction + matchedRows.length) % matchedRows.length;
+      setActiveMatchIndices((prev) => ({ ...prev, [loteId]: nextIdx }));
+      const targetRow = matchedRows[nextIdx];
+      if (!targetRow) return;
+
+      const effectiveFilter = filterStatus !== 'ALL' && filterStatus !== 'OK' ? 'OK' : filterStatus;
+      if (effectiveFilter !== filterStatus) setFilterStatus(effectiveFilter);
+
+      const q = searchTerm.toLowerCase();
+      const targetList = items.filter((it) => {
+        if (it.soloEnNetSuite) return false;
+        const matchSearch =
+          it.item.toLowerCase().includes(q) ||
+          it.codigo.toLowerCase().includes(q) ||
+          it.ubicacion.toLowerCase().includes(q) ||
+          it.comentario.toLowerCase().includes(q);
+        if (!matchSearch) return false;
+        return effectiveFilter === 'OK'
+          ? it.validado && !it.candado && !it.enRevision && !it.cantidadActualizada
+          : true;
+      });
+
+      const targetIndex = targetList.findIndex((it) => it.rowNumber === targetRow.rowNumber);
+      if (targetIndex !== -1) {
+        const targetPage = Math.floor(targetIndex / pageSize) + 1;
+        if (targetPage !== currentPage) setCurrentPage(targetPage);
+      }
+      setHighlightedRowNum(targetRow.rowNumber);
+      setTimeout(() => {
+        rowRefs.current[targetRow.rowNumber]?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'center',
+        });
+      }, 90);
+    },
+    [
+      activeMatchIndices,
+      filterStatus,
+      setFilterStatus,
+      items,
+      searchTerm,
+      pageSize,
+      currentPage,
+      setCurrentPage,
+      setHighlightedRowNum,
+      rowRefs,
+    ]
+  );
+
+  return {
+    lotesActivos,
+    setLotesActivos,
+    operadorNombre,
+    setOperadorNombre,
+    loteInput,
+    setLoteInput,
+    claimingLote,
+    releasingLoteId,
+    activeMatchIndices,
+    lotesBarPosition,
+    handleToggleLotesBarPosition,
+    parsedLotesActivos,
+    suggestedLotes,
+    getMatchLoteForRow,
+    syncLotesToLocalAndBroadcast,
+    handleClaimLote,
+    handleReplaceLote,
+    handleReleaseLote,
+    handleJumpToMatch,
+  };
+};
