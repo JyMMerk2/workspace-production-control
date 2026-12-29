@@ -83,16 +83,8 @@ export const useDesgloseLotes = ({
   setNotification,
   onVersionUpdated,
 }: UseDesgloseLotesParams) => {
-  const [lotesActivos, setLotesActivos] = useState<LoteActivo[]>(() => {
-    try {
-      const saved = localStorage.getItem(LOTES_CACHE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {}
-    return [];
-  });
+  // Inicia vacío para evitar mostrar lotes "fantasma" de localStorage antes de sincronizar con el servidor
+  const [lotesActivos, setLotesActivos] = useState<LoteActivo[]>([]);
 
   const [operadorNombre, setOperadorNombre] = useState<string>(() => {
     try {
