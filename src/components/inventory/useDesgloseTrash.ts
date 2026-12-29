@@ -85,6 +85,81 @@ export const useDesgloseTrash = ({
     fetchTrashItems(false);
   }, [fetchTrashItems]);
 
+  const executeArchiveZero = useCallback(
+    async (targets: SheetRowItem[]) => {
+      const targetsToMove = targets.slice(0, MAX_ARCHIVE_BATCH);
+      if (targetsToMove.length === 0) return;
+
+      const targetRowSet = new Set<number>(targetsToMove.map((t) => t.rowNumber));
+      const deletedMap = getDeletedMap();
+      for (const t of targetsToMove) {
+        if (t.codigo) deletedMap.set(t.codigo.trim().toUpperCase(), Date.now() + 15000);
+      }
+
+      setAndCacheItems((prev) => prev.filter((it) => !targetRowSet.has(it.rowNumber)));
+      setSelectedRows((prev) => prev.filter((rn) => !targetRowSet.has(rn)));
+      setArchiveZeroTargets(null);
+      setArchiveZeroPinInput('');
+      setArchiveZeroPinError(false);
+      setArchivingZeroRows(true);
+      setNotification({
+        type: 'success',
+        text: `Moviendo ${targetsToMove.length} artículo(s) a la Papelera externa...`,
+      });
+
+      try {
+        const res = await postSheetRowGAS('ARCHIVE_ZERO_ITEMS', {
+          usuario: activeUserLabel,
+          items: targetsToMove.map((it) => ({ rowNumber: it.rowNumber, codigo: it.codigo })),
+        });
+        if (res && res.success) {
+          if (res.version) {
+            serverVersionRef.current = res.version;
+            onVersionUpdated?.(res.version);
+          }
+          const movedCount = Number(res.deletedCount) || targetsToMove.length;
+          for (const movedItem of targetsToMove.slice(0, 10)) {
+            recordOperatorActivity('ELIMINADO', movedItem, 0);
+          }
+          setNotification({
+            type: 'success',
+            text: `${movedCount} artículo(s) movido(s) al documento externo de Papelera.`,
+          });
+          setTimeout(() => {
+            fetchSheetData(true, true);
+            fetchTrashItems(true);
+          }, 1500);
+        } else {
+          setNotification({
+            type: 'error',
+            text: res?.error || 'No se pudieron mover los artículos a la papelera.',
+          });
+          await fetchSheetData(true, true);
+        }
+      } catch (err: any) {
+        setNotification({
+          type: 'error',
+          text: 'Error al mover artículos a la papelera: ' + err.message,
+        });
+        await fetchSheetData(true, true);
+      } finally {
+        setArchivingZeroRows(false);
+      }
+    },
+    [
+      getDeletedMap,
+      setAndCacheItems,
+      setSelectedRows,
+      setNotification,
+      activeUserLabel,
+      serverVersionRef,
+      onVersionUpdated,
+      recordOperatorActivity,
+      fetchSheetData,
+      fetchTrashItems,
+    ]
+  );
+
   const handlePromptArchiveZero = useCallback(
     (targets: SheetRowItem[]) => {
       const validTargets = targets.slice(0, MAX_ARCHIVE_BATCH);
@@ -95,11 +170,18 @@ export const useDesgloseTrash = ({
         });
         return;
       }
+
+      // Si ya se autorizó el PIN en la pestaña actual, omite el modal y borra directo
+      if (pinAutorizadoEnTab) {
+        void executeArchiveZero(validTargets);
+        return;
+      }
+
       setArchiveZeroTargets(validTargets);
-      setArchiveZeroPinInput(pinAutorizadoEnTab ? MASTER_PIN : '');
+      setArchiveZeroPinInput('');
       setArchiveZeroPinError(false);
     },
-    [setNotification, pinAutorizadoEnTab]
+    [setNotification, pinAutorizadoEnTab, executeArchiveZero]
   );
 
   const handleConfirmArchiveZero = useCallback(async () => {
@@ -113,77 +195,13 @@ export const useDesgloseTrash = ({
       onPinAuthorized?.();
     }
 
-    const targetsToMove = archiveZeroTargets.slice(0, MAX_ARCHIVE_BATCH);
-    const targetRowSet = new Set<number>(targetsToMove.map((t) => t.rowNumber));
-    const deletedMap = getDeletedMap();
-    for (const t of targetsToMove) {
-      if (t.codigo) deletedMap.set(t.codigo.trim().toUpperCase(), Date.now() + 15000);
-    }
-
-    setAndCacheItems((prev) => prev.filter((it) => !targetRowSet.has(it.rowNumber)));
-    setSelectedRows((prev) => prev.filter((rn) => !targetRowSet.has(rn)));
-    setArchiveZeroTargets(null);
-    setArchiveZeroPinInput('');
-    setArchiveZeroPinError(false);
-    setArchivingZeroRows(true);
-    setNotification({
-      type: 'success',
-      text: `Moviendo ${targetsToMove.length} artículo(s) a la Papelera externa...`,
-    });
-
-    try {
-      const res = await postSheetRowGAS('ARCHIVE_ZERO_ITEMS', {
-        usuario: activeUserLabel,
-        items: targetsToMove.map((it) => ({ rowNumber: it.rowNumber, codigo: it.codigo })),
-      });
-      if (res && res.success) {
-        if (res.version) {
-          serverVersionRef.current = res.version;
-          onVersionUpdated?.(res.version);
-        }
-        const movedCount = Number(res.deletedCount) || targetsToMove.length;
-        for (const movedItem of targetsToMove.slice(0, 10)) {
-          recordOperatorActivity('ELIMINADO', movedItem, 0);
-        }
-        setNotification({
-          type: 'success',
-          text: `${movedCount} artículo(s) movido(s) al documento externo de Papelera.`,
-        });
-        setTimeout(() => {
-          fetchSheetData(true, true);
-          fetchTrashItems(true);
-        }, 1500);
-      } else {
-        setNotification({
-          type: 'error',
-          text: res?.error || 'No se pudieron mover los artículos a la papelera.',
-        });
-        await fetchSheetData(true, true);
-      }
-    } catch (err: any) {
-      setNotification({
-        type: 'error',
-        text: 'Error al mover artículos a la papelera: ' + err.message,
-      });
-      await fetchSheetData(true, true);
-    } finally {
-      setArchivingZeroRows(false);
-    }
+    await executeArchiveZero(archiveZeroTargets);
   }, [
     pinAutorizadoEnTab,
     onPinAuthorized,
     archiveZeroPinInput,
     archiveZeroTargets,
-    getDeletedMap,
-    setAndCacheItems,
-    setSelectedRows,
-    setNotification,
-    activeUserLabel,
-    serverVersionRef,
-    onVersionUpdated,
-    recordOperatorActivity,
-    fetchSheetData,
-    fetchTrashItems,
+    executeArchiveZero,
   ]);
 
   const handleConfirmRestoreTrash = useCallback(async () => {
