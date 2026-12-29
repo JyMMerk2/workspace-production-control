@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Users,
   Plus,
@@ -104,6 +104,42 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
   const allUserRowsSelected =
     userMatchedRows.length > 0 &&
     userMatchedRows.every((r) => selectedRows.includes(r.rowNumber));
+
+  // Agrupar lotes activos por usuario para permitir limpiar por persona (Juan, Mayelin, Joel, etc.)
+  const lotesByUser = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        usuario: string;
+        initials: string;
+        theme: UserColorTheme;
+        ids: string[];
+      }
+    >();
+
+    for (const lote of parsedLotesActivos) {
+      const key = lote.usuario.trim().toLowerCase();
+      const existing = map.get(key);
+      if (existing) {
+        existing.ids.push(lote.id);
+      } else {
+        map.set(key, {
+          key,
+          usuario: lote.usuario,
+          initials: lote.initials,
+          theme: lote.theme,
+          ids: [lote.id],
+        });
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) =>
+      a.usuario.localeCompare(b.usuario, 'es', { sensitivity: 'base' })
+    );
+  }, [parsedLotesActivos]);
+
+  const usersWithMultipleLotes = lotesByUser.filter((g) => g.ids.length > 1);
 
   const handleStartEdit = (lote: ParsedLoteActivo) => {
     setEditingLoteId(lote.id);
@@ -379,42 +415,46 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                 </button>
               )}
 
-              {userLotes.length > 1 && (
+              {/* Botones rápidos para limpiar lotes por cada usuario */}
+              {usersWithMultipleLotes.map((group) => (
+                <button
+                  key={`clear-user-${group.key}`}
+                  type="button"
+                  disabled={clearingBulk}
+                  onClick={() =>
+                    setConfirmClearModal({
+                      title: `¿Liberar los ${group.ids.length} lotes de ${group.usuario}?`,
+                      ids: group.ids,
+                    })
+                  }
+                  title={`Liberar todos los lotes activos de ${group.usuario} (${group.ids.length})`}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border text-[10px] font-black uppercase transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${group.theme.chipBg} ${group.theme.chipBorder} ${group.theme.chipText} hover:brightness-125`}
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>
+                    Limpiar {group.usuario} ({group.ids.length})
+                  </span>
+                </button>
+              ))}
+
+              {/* Botón para limpiar todos cuando hay varios usuarios o lotes */}
+              {parsedLotesActivos.length > 1 && lotesByUser.length > 1 && (
                 <button
                   type="button"
                   disabled={clearingBulk}
                   onClick={() =>
                     setConfirmClearModal({
-                      title: `¿Liberar tus ${userLotes.length} lotes activos?`,
-                      ids: userLotes.map((l) => l.id),
+                      title: `¿Liberar los ${parsedLotesActivos.length} lotes activos de todos los usuarios?`,
+                      ids: parsedLotesActivos.map((l) => l.id),
                     })
                   }
-                  title="Liberar todos tus lotes activos de un solo clic"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 text-[10px] font-black uppercase transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                  title="Liberar todos los lotes activos de todos los usuarios de un solo clic"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/25 text-rose-200 text-[10px] font-black uppercase transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
                 >
                   <Trash2 className="w-3 h-3" />
-                  <span>Limpiar mis lotes ({userLotes.length})</span>
+                  <span>Limpiar todos ({parsedLotesActivos.length})</span>
                 </button>
               )}
-
-              {parsedLotesActivos.length > 1 &&
-                parsedLotesActivos.length !== userLotes.length && (
-                  <button
-                    type="button"
-                    disabled={clearingBulk}
-                    onClick={() =>
-                      setConfirmClearModal({
-                        title: `¿Liberar los ${parsedLotesActivos.length} lotes activos de la barra?`,
-                        ids: parsedLotesActivos.map((l) => l.id),
-                      })
-                    }
-                    title="Liberar todos los lotes activos de un solo clic"
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/25 text-rose-200 text-[10px] font-black uppercase transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    <span>Limpiar todos ({parsedLotesActivos.length})</span>
-                  </button>
-                )}
 
               {parsedLotesActivos.map((itemLote) => {
                 const isReleasing = releasingLoteId === itemLote.id;
