@@ -2203,9 +2203,9 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           }}
         />
 
-        <div className="w-full overflow-x-auto custom-scrollbar border border-white/5 rounded-xl">
+        <div className="w-full max-h-[calc(100vh-260px)] overflow-auto custom-scrollbar border border-white/5 rounded-xl">
           <table className="w-full text-left text-xs border-collapse">
-            <thead className="bg-[#0d1017] shadow-sm">
+            <thead className="sticky top-0 z-20 bg-[#0d1017] shadow-sm">
               <tr className="border-b border-white/10 text-gray-400 font-bold uppercase text-[10px]">
                 <th className="py-3 px-3">
                   <div className="flex flex-col items-start gap-1">
