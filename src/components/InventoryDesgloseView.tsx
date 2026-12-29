@@ -45,7 +45,7 @@ import {
   DesgloseTrashModal,
   DesgloseSecurityModals,
 } from './inventory/DesgloseModals';
-import { DesgloseTableRow } from './inventory/DesgloseTableRow';
+import { DesgloseTableRow, DuplicateHint } from './inventory/DesgloseTableRow';
 import { DesgloseBulkActionsBar, BulkActionKey } from './inventory/DesgloseBulkActionsBar';
 import { DesgloseFilterHeader } from './inventory/DesgloseFilterHeader';
 import { DesgloseOverlays } from './inventory/DesgloseOverlays';
@@ -1500,31 +1500,119 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     }
   };
 
-  // Detecta filas repetidas (mismo código exacto o misma descripción normalizada)
-  const duplicateRowNumbers = useMemo(() => {
-    const codeCounts = new Map<string, number>();
-    const descCounts = new Map<string, number>();
+  // Detecta filas repetidas y genera recomendación automática de cuál conservar o borrar
+  const { duplicateRowNumbers, duplicateHintsMap } = useMemo(() => {
+    const codeGroups = new Map<string, SheetRowItem[]>();
+    const descGroups = new Map<string, SheetRowItem[]>();
 
     for (const it of items) {
       const codeKey = (it.codigo || '').trim().toUpperCase();
       if (codeKey) {
-        codeCounts.set(codeKey, (codeCounts.get(codeKey) || 0) + 1);
+        const list = codeGroups.get(codeKey);
+        if (list) list.push(it);
+        else codeGroups.set(codeKey, [it]);
       }
       const descKey = (it.item || '').trim().toUpperCase().replace(/\s+/g, ' ');
       if (descKey) {
-        descCounts.set(descKey, (descCounts.get(descKey) || 0) + 1);
+        const list = descGroups.get(descKey);
+        if (list) list.push(it);
+        else descGroups.set(descKey, [it]);
       }
     }
 
     const dupSet = new Set<number>();
-    for (const it of items) {
-      const codeKey = (it.codigo || '').trim().toUpperCase();
-      const descKey = (it.item || '').trim().toUpperCase().replace(/\s+/g, ' ');
-      if ((codeKey && (codeCounts.get(codeKey) || 0) > 1) || (descKey && (descCounts.get(descKey) || 0) > 1)) {
-        dupSet.add(it.rowNumber);
+    const hints = new Map<number, DuplicateHint>();
+
+    const getPriorityScore = (it: SheetRowItem): number => {
+      let score = 0;
+      if (it.candado) score += 1000;
+      if (it.digitado) score += 500;
+      if (it.validado && !it.soloEnNetSuite) score += 200;
+      if (!it.soloEnNetSuite) score += 100;
+      if (tieneDiferenciaCero(it)) score += 50;
+      const hasQty =
+        (Number(it.almacen) || 0) > 0 ||
+        (Number(it.salida) || 0) > 0 ||
+        (Number(it.nave7) || 0) > 0;
+      if (hasQty) score += 40;
+      if (it.ubicacion && it.ubicacion.trim() !== '-' && it.ubicacion.trim() !== '') score += 15;
+      return score;
+    };
+
+    const evaluateGroup = (group: SheetRowItem[], matchType: 'código' | 'descripción') => {
+      if (group.length < 2) return;
+      for (const it of group) dupSet.add(it.rowNumber);
+
+      // Si ya se evaluó por código exacto, no sobrescribir con coincidencia de descripción
+      if (matchType === 'descripción' && group.some((it) => hints.has(it.rowNumber))) return;
+
+      const positiveAlmacenes = new Set(
+        group.map((it) => Number(it.almacen) || 0).filter((v) => v > 0)
+      );
+      const validUbis = new Set(
+        group
+          .map((it) => (it.ubicacion || '').trim().toUpperCase())
+          .filter((u) => u && u !== '-')
+      );
+
+      if (positiveAlmacenes.size > 1 || validUbis.size > 1) {
+        const reason =
+          positiveAlmacenes.size > 1
+            ? `Revisar (${matchType}): distintas cantidades en Inventario (Col E)`
+            : `Revisar (${matchType}): distintas ubicaciones`;
+        for (const it of group) {
+          hints.set(it.rowNumber, {
+            action: 'REVIEW',
+            label: 'Revisar',
+            reason,
+          });
+        }
+        return;
       }
-    }
-    return dupSet;
+
+      const sorted = [...group].sort((a, b) => {
+        const diff = getPriorityScore(b) - getPriorityScore(a);
+        return diff !== 0 ? diff : a.rowNumber - b.rowNumber;
+      });
+
+      const winner = sorted[0];
+      const winnerScore = getPriorityScore(winner);
+
+      hints.set(winner.rowNumber, {
+        action: 'KEEP',
+        label: 'Conservar',
+        reason: winner.candado
+          ? 'Conservar: ya está cerrado con candado'
+          : winner.digitado
+          ? 'Conservar: ya está marcado como Digitado'
+          : winner.validado
+          ? 'Conservar: ya está validado'
+          : 'Conservar: fila principal / más completa',
+      });
+
+      for (let i = 1; i < sorted.length; i++) {
+        const loser = sorted[i];
+        const loserScore = getPriorityScore(loser);
+        const loserReason = loser.soloEnNetSuite
+          ? 'Sugerido borrar: marcado Solo en NetSuite'
+          : (Number(loser.almacen) || 0) === 0 && (Number(loser.newsoft) || 0) === 0
+          ? 'Sugerido borrar: en cero sin avance'
+          : loserScore < winnerScore
+          ? 'Sugerido borrar: copia con menor avance'
+          : 'Sugerido borrar: duplicado idéntico';
+
+        hints.set(loser.rowNumber, {
+          action: 'DELETE',
+          label: 'Sugerido borrar',
+          reason: loserReason,
+        });
+      }
+    };
+
+    codeGroups.forEach((group) => evaluateGroup(group, 'código'));
+    descGroups.forEach((group) => evaluateGroup(group, 'descripción'));
+
+    return { duplicateRowNumbers: dupSet, duplicateHintsMap: hints };
   }, [items]);
 
   const counts = useMemo(() => {
@@ -2394,6 +2482,11 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                     archivingZeroRows={archivingZeroRows}
                     matchedLote={getMatchLoteForRow(row)}
                     digitadoMeta={digitadoMetaMap[`${row.rowNumber}_${row.codigo}`]}
+                    duplicateHint={
+                      filterStatus === 'DUPLICADOS'
+                        ? duplicateHintsMap.get(row.rowNumber) ?? null
+                        : null
+                    }
                     isRowSelected={selectedRows.includes(row.rowNumber)}
                     highlightedRowNum={highlightedRowNum}
                     selectedCell={selectedCell}
