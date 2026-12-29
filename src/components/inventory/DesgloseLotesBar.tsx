@@ -14,6 +14,7 @@ import {
   Sparkles,
   CheckSquare,
   Square,
+  Trash2,
 } from 'lucide-react';
 import { LoteActivo, SheetRowItem, UserColorTheme } from './desgloseTypes';
 
@@ -42,6 +43,7 @@ interface DesgloseLotesBarProps {
   onReplaceLote: (oldId: string, newLote: string) => Promise<boolean> | boolean;
   releasingLoteId: string | null;
   onReleaseLote: (id: string) => void;
+  onReleaseMultipleLotes?: (ids: string[]) => Promise<void> | void;
   activeMatchIndices: Record<string, number>;
   onJumpToMatch: (
     loteId: string,
@@ -68,6 +70,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
   onReplaceLote,
   releasingLoteId,
   onReleaseLote,
+  onReleaseMultipleLotes,
   activeMatchIndices,
   onJumpToMatch,
   lotesBarPosition,
@@ -84,6 +87,11 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
   const [pendingSuggestion, setPendingSuggestion] = useState<SuggestedLote | null>(
     null
   );
+  const [confirmClearModal, setConfirmClearModal] = useState<{
+    title: string;
+    ids: string[];
+  } | null>(null);
+  const [clearingBulk, setClearingBulk] = useState<boolean>(false);
 
   const normalizedUser = operadorNombre.trim().toLowerCase();
   const userLotes = parsedLotesActivos.filter(
@@ -150,6 +158,24 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
     const label = pendingSuggestion.label;
     setPendingSuggestion(null);
     onClaimLote(label);
+  };
+
+  const handleExecuteBulkClear = async () => {
+    if (!confirmClearModal || confirmClearModal.ids.length === 0) return;
+    const ids = [...confirmClearModal.ids];
+    setClearingBulk(true);
+    try {
+      if (onReleaseMultipleLotes) {
+        await onReleaseMultipleLotes(ids);
+      } else {
+        for (const id of ids) {
+          await onReleaseLote(id);
+        }
+      }
+    } finally {
+      setClearingBulk(false);
+      setConfirmClearModal(null);
+    }
   };
 
   const hasAnySuggestions =
@@ -353,6 +379,43 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                 </button>
               )}
 
+              {userLotes.length > 1 && (
+                <button
+                  type="button"
+                  disabled={clearingBulk}
+                  onClick={() =>
+                    setConfirmClearModal({
+                      title: `¿Liberar tus ${userLotes.length} lotes activos?`,
+                      ids: userLotes.map((l) => l.id),
+                    })
+                  }
+                  title="Liberar todos tus lotes activos de un solo clic"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 text-[10px] font-black uppercase transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Limpiar mis lotes ({userLotes.length})</span>
+                </button>
+              )}
+
+              {parsedLotesActivos.length > 1 &&
+                parsedLotesActivos.length !== userLotes.length && (
+                  <button
+                    type="button"
+                    disabled={clearingBulk}
+                    onClick={() =>
+                      setConfirmClearModal({
+                        title: `¿Liberar los ${parsedLotesActivos.length} lotes activos de la barra?`,
+                        ids: parsedLotesActivos.map((l) => l.id),
+                      })
+                    }
+                    title="Liberar todos los lotes activos de un solo clic"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/25 text-rose-200 text-[10px] font-black uppercase transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Limpiar todos ({parsedLotesActivos.length})</span>
+                  </button>
+                )}
+
               {parsedLotesActivos.map((itemLote) => {
                 const isReleasing = releasingLoteId === itemLote.id;
                 const isEditing = editingLoteId === itemLote.id;
@@ -488,7 +551,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                         </span>
                         <button
                           type="button"
-                          disabled={isReleasing}
+                          disabled={isReleasing || clearingBulk}
                           onClick={() => handleStartEdit(itemLote)}
                           title="Cambiar este lote por otro"
                           className="p-0.5 rounded-md text-gray-300 hover:text-amber-300 hover:bg-amber-500/20 transition-colors cursor-pointer disabled:opacity-50"
@@ -497,7 +560,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                         </button>
                         <button
                           type="button"
-                          disabled={isReleasing}
+                          disabled={isReleasing || clearingBulk}
                           onClick={() => onReleaseLote(itemLote.id)}
                           title="Liberar lote al terminar"
                           className="ml-0.5 p-0.5 rounded-md text-gray-300 hover:text-rose-400 hover:bg-rose-500/20 transition-colors cursor-pointer disabled:opacity-50"
@@ -701,6 +764,62 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
             >
               Cancelar
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de confirmación para liberar varios lotes a la vez */}
+      {confirmClearModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+          onClick={() => !clearingBulk && setConfirmClearModal(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-[#12161f] border border-rose-500/35 shadow-2xl p-4 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h4 className="text-sm font-black text-white">
+                  {confirmClearModal.title}
+                </h4>
+                <p className="text-xs text-gray-300 mt-1">
+                  Se liberarán {confirmClearModal.ids.length} lotes de la barra en tiempo real.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={clearingBulk}
+                onClick={() => setConfirmClearModal(null)}
+                className="p-1 rounded-lg text-gray-400 hover:text-white hover:bg-white/10 cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                disabled={clearingBulk}
+                onClick={handleExecuteBulkClear}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-black text-xs transition-all cursor-pointer disabled:opacity-50"
+              >
+                {clearingBulk ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5" />
+                )}
+                <span>{clearingBulk ? 'Liberando...' : 'Sí, liberar'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={clearingBulk}
+                onClick={() => setConfirmClearModal(null)}
+                className="flex-1 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+            </div>
           </div>
         </div>
       )}
