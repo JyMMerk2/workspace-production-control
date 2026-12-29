@@ -16,7 +16,12 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
-import { LoteActivo, SheetRowItem, UserColorTheme } from './desgloseTypes';
+import {
+  DesgloseFilterTab,
+  LoteActivo,
+  SheetRowItem,
+  UserColorTheme,
+} from './desgloseTypes';
 
 export interface ParsedLoteActivo extends LoteActivo {
   theme: UserColorTheme;
@@ -57,6 +62,7 @@ interface DesgloseLotesBarProps {
   suggestedLotesLeast?: SuggestedLote[];
   selectedRows?: number[];
   onToggleSelectLoteRows?: (matchedRows: SheetRowItem[]) => void;
+  filterStatus?: DesgloseFilterTab;
 }
 
 export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
@@ -80,6 +86,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
   suggestedLotesLeast = [],
   selectedRows = [],
   onToggleSelectLoteRows,
+  filterStatus,
 }) => {
   const [editingLoteId, setEditingLoteId] = useState<string | null>(null);
   const [editingLoteValue, setEditingLoteValue] = useState<string>('');
@@ -92,6 +99,8 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
     ids: string[];
   } | null>(null);
   const [clearingBulk, setClearingBulk] = useState<boolean>(false);
+
+  const isDuplicadosTab = filterStatus === 'DUPLICADOS';
 
   const normalizedUser = operadorNombre.trim().toLowerCase();
   const userLotes = parsedLotesActivos.filter(
@@ -309,7 +318,11 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase text-amber-300 mr-1">
                     <Sparkles className="w-3 h-3" />
-                    <span>Sugeridos (más ítems):</span>
+                    <span>
+                      {isDuplicadosTab
+                        ? 'Ítems duplicados sugeridos:'
+                        : 'Sugeridos (más ítems):'}
+                    </span>
                   </span>
                   {suggestedLotes.map((sug) => (
                     <button
@@ -321,7 +334,11 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                         latestUserLote && operadorNombre.trim()
                           ? `Elegir si cambiar tu lote actual o tomar también "${sug.label}" (${sug.count} ítems)`
                           : operadorNombre.trim()
-                          ? `Tomar lote "${sug.label}" (${sug.count} ítems)`
+                          ? isDuplicadosTab
+                            ? `Tomar ítem duplicado "${sug.label}" (${sug.count} filas)`
+                            : `Tomar lote "${sug.label}" (${sug.count} ítems)`
+                          : isDuplicadosTab
+                          ? `Seleccionar ítem duplicado "${sug.label}" (${sug.count} filas)`
                           : `Seleccionar lote "${sug.label}" (${sug.count} ítems)`
                       }
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0d1017] hover:bg-amber-500/20 border border-white/10 hover:border-amber-400/50 text-[11px] font-mono font-bold text-gray-200 hover:text-amber-200 transition-all cursor-pointer disabled:opacity-40"
@@ -650,7 +667,9 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase text-amber-300 mr-0.5">
                       <Sparkles className="w-3 h-3" />
-                      <span>Sugeridos:</span>
+                      <span>
+                        {isDuplicadosTab ? 'Duplicados sugeridos:' : 'Sugeridos:'}
+                      </span>
                     </span>
                     {suggestedLotes.map((sug) => (
                       <button
@@ -662,7 +681,11 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                           latestUserLote && operadorNombre.trim()
                             ? `Elegir si cambiar tu lote actual o tomar también "${sug.label}" (${sug.count} ítems)`
                             : operadorNombre.trim()
-                            ? `Tomar lote "${sug.label}" (${sug.count} ítems)`
+                            ? isDuplicadosTab
+                              ? `Tomar ítem duplicado "${sug.label}" (${sug.count} filas)`
+                              : `Tomar lote "${sug.label}" (${sug.count} ítems)`
+                            : isDuplicadosTab
+                            ? `Seleccionar ítem duplicado "${sug.label}" (${sug.count} filas)`
                             : `Seleccionar lote "${sug.label}" (${sug.count} ítems)`
                         }
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-black/40 hover:bg-amber-500/20 border border-white/10 hover:border-amber-400/50 text-[11px] font-mono font-bold text-gray-200 hover:text-amber-200 transition-all cursor-pointer disabled:opacity-40"
@@ -711,7 +734,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                 <div className="flex items-center gap-1.5 ml-auto">
                   <input
                     type="text"
-                    placeholder="Cant. o estilo..."
+                    placeholder={isDuplicadosTab ? 'Código o ítem...' : 'Cant. o estilo...'}
                     value={loteInput}
                     onChange={(e) => onLoteInputChange(e.target.value)}
                     onKeyDown={(e) => {
