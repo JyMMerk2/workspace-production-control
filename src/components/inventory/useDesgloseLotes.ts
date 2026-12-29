@@ -206,7 +206,7 @@ export const useDesgloseLotes = ({
   }, [lotesActivos, items, filterStatus, duplicateRowNumbers]);
 
   const { suggestedLotes, suggestedLotesLeast } = useMemo(() => {
-    // En la pestaña Duplicados sugiere los códigos/ítems repetidos en lugar de cantidades de lote
+    // En la pestaña Duplicados sugiere el nombre del ítem (descripción) repetido en lugar del código
     if (filterStatus === 'DUPLICADOS') {
       const takenLabels = new Set(
         parsedLotesActivos.map((l) => l.lote.trim().toUpperCase()).filter(Boolean)
@@ -216,7 +216,7 @@ export const useDesgloseLotes = ({
       for (const r of items) {
         if (!duplicateRowNumbers.has(r.rowNumber)) continue;
         const label =
-          (r.codigo || '').trim() || (r.item || '').trim().replace(/\s+/g, ' ');
+          (r.item || '').trim().replace(/\s+/g, ' ') || (r.codigo || '').trim();
         if (!label) continue;
         const norm = label.toUpperCase();
         if (takenLabels.has(norm)) continue;
@@ -224,6 +224,7 @@ export const useDesgloseLotes = ({
       }
 
       const dupSuggestions = Array.from(dupKeyMap.entries())
+        .filter(([, count]) => count > 1)
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], undefined, { numeric: true }))
         .slice(0, 12)
         .map(([label, count]) => ({ label, count }));
