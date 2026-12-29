@@ -28,6 +28,8 @@ interface UseDesgloseTrashParams {
     cantidadOverride?: number
   ) => Promise<void> | void;
   onVersionUpdated?: (version: string) => void;
+  pinAutorizadoEnTab?: boolean;
+  onPinAuthorized?: () => void;
 }
 
 export const useDesgloseTrash = ({
@@ -40,6 +42,8 @@ export const useDesgloseTrash = ({
   fetchSheetData,
   recordOperatorActivity,
   onVersionUpdated,
+  pinAutorizadoEnTab = false,
+  onPinAuthorized,
 }: UseDesgloseTrashParams) => {
   const [archivingZeroRows, setArchivingZeroRows] = useState<boolean>(false);
   const [archiveZeroTargets, setArchiveZeroTargets] = useState<SheetRowItem[] | null>(null);
@@ -92,16 +96,21 @@ export const useDesgloseTrash = ({
         return;
       }
       setArchiveZeroTargets(validTargets);
-      setArchiveZeroPinInput('');
+      setArchiveZeroPinInput(pinAutorizadoEnTab ? MASTER_PIN : '');
       setArchiveZeroPinError(false);
     },
-    [setNotification]
+    [setNotification, pinAutorizadoEnTab]
   );
 
   const handleConfirmArchiveZero = useCallback(async () => {
-    if (archiveZeroPinInput.trim() !== MASTER_PIN || !archiveZeroTargets) {
+    const pinOk = pinAutorizadoEnTab || archiveZeroPinInput.trim() === MASTER_PIN;
+    if (!pinOk || !archiveZeroTargets) {
       setArchiveZeroPinError(true);
       return;
+    }
+
+    if (!pinAutorizadoEnTab) {
+      onPinAuthorized?.();
     }
 
     const targetsToMove = archiveZeroTargets.slice(0, MAX_ARCHIVE_BATCH);
@@ -161,6 +170,8 @@ export const useDesgloseTrash = ({
       setArchivingZeroRows(false);
     }
   }, [
+    pinAutorizadoEnTab,
+    onPinAuthorized,
     archiveZeroPinInput,
     archiveZeroTargets,
     getDeletedMap,
@@ -176,9 +187,14 @@ export const useDesgloseTrash = ({
   ]);
 
   const handleConfirmRestoreTrash = useCallback(async () => {
-    if (restorePinInput.trim() !== MASTER_PIN || !restoringTrashItem) {
+    const pinOk = pinAutorizadoEnTab || restorePinInput.trim() === MASTER_PIN;
+    if (!pinOk || !restoringTrashItem) {
       setRestorePinError(true);
       return;
+    }
+
+    if (!pinAutorizadoEnTab) {
+      onPinAuthorized?.();
     }
 
     const target = restoringTrashItem;
@@ -240,6 +256,8 @@ export const useDesgloseTrash = ({
       setRestoringInProgress(false);
     }
   }, [
+    pinAutorizadoEnTab,
+    onPinAuthorized,
     restorePinInput,
     restoringTrashItem,
     activeUserLabel,
