@@ -206,6 +206,31 @@ export const useDesgloseLotes = ({
   }, [lotesActivos, items, filterStatus, duplicateRowNumbers]);
 
   const { suggestedLotes, suggestedLotesLeast } = useMemo(() => {
+    // En la pestaña Duplicados sugiere los códigos/ítems repetidos en lugar de cantidades de lote
+    if (filterStatus === 'DUPLICADOS') {
+      const takenLabels = new Set(
+        parsedLotesActivos.map((l) => l.lote.trim().toUpperCase()).filter(Boolean)
+      );
+      const dupKeyMap = new Map<string, number>();
+
+      for (const r of items) {
+        if (!duplicateRowNumbers.has(r.rowNumber)) continue;
+        const label =
+          (r.codigo || '').trim() || (r.item || '').trim().replace(/\s+/g, ' ');
+        if (!label) continue;
+        const norm = label.toUpperCase();
+        if (takenLabels.has(norm)) continue;
+        dupKeyMap.set(label, (dupKeyMap.get(label) || 0) + 1);
+      }
+
+      const dupSuggestions = Array.from(dupKeyMap.entries())
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], undefined, { numeric: true }))
+        .slice(0, 12)
+        .map(([label, count]) => ({ label, count }));
+
+      return { suggestedLotes: dupSuggestions, suggestedLotesLeast: [] };
+    }
+
     const takenQtys = new Set(
       parsedLotesActivos
         .filter((l) => l.targetQty !== null && !l.targetLocation)
@@ -232,7 +257,7 @@ export const useDesgloseLotes = ({
       .map(([qty, count]) => ({ label: String(qty), count }));
 
     return { suggestedLotes: most, suggestedLotesLeast: least };
-  }, [items, parsedLotesActivos]);
+  }, [items, parsedLotesActivos, filterStatus, duplicateRowNumbers]);
 
   const getMatchLoteForRow = useCallback(
     (row: SheetRowItem) => {
