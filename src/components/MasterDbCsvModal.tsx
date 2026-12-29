@@ -82,6 +82,7 @@ interface NetSuiteValidationRow {
   ubicacion: string;
   reglaMatch: string;
   estado: string;
+  estadoEnApp?: string;
 }
 
 interface NetSuiteValidationResult {
@@ -171,6 +172,7 @@ function downloadValidationExcel(result: NetSuiteValidationResult, sourceFileNam
     'Ubicación',
     'Regla de Match',
     'ESTADO',
+    'ESTADO EN APP',
   ];
 
   const headerStyle = {
@@ -254,6 +256,7 @@ function downloadValidationExcel(result: NetSuiteValidationResult, sourceFileNam
         r.ubicacion || '-',
         r.reglaMatch || '',
         r.estado || '',
+        r.estadoEnApp || '',
       ]),
     ];
     const ws = XLSX.utils.aoa_to_sheet(data);
@@ -1693,7 +1696,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
         <div className="space-y-3 text-xs">
           <div>
             <label className="block text-[11px] font-bold text-gray-400 mb-1">
-              1. Pestaña destino / Acción
+1. Pestaña destino / Acción
             </label>
             <select
               value={targetSheet}
@@ -1733,9 +1736,9 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
                   <ShieldCheck className="w-4 h-4" /> Validación Sin Modificar PROGRESO
                 </div>
                 <p className="text-[10px] text-gray-300 leading-relaxed">
-                  • Usa las mismas reglas de lectura (exacto, sin 1ra/2da letra y tras <b>:</b>).<br />
-                  • No sube ni modifica nada en Google Sheets.<br />
-                  • Te genera un Excel (.xlsx) con 6 pestañas (<b>RESUMEN</b>, <b>SOLO_EN_NETSUITE</b>, <b>SOLO_EN_PROGRESO</b>, <b>COINCIDEN_CON_DIF</b>, <b>COINCIDEN_OK</b> y <b>EN_CERO</b>) con color solo en la columna <b>ESTADO</b>.
+- Usa las mismas reglas de lectura (exacto, sin 1ra/2da letra y tras <b>:</b>).<br />
+- No sube ni modifica nada en Google Sheets.<br />
+- Te genera un Excel (.xlsx) con 6 pestañas (<b>RESUMEN</b>, <b>SOLO_EN_NETSUITE</b>, <b>SOLO_EN_PROGRESO</b>, <b>COINCIDEN_CON_DIF</b>, <b>COINCIDEN_OK</b> y <b>EN_CERO</b>) con color solo en la columna <b>ESTADO</b>.
                 </p>
               </div>
 
@@ -1801,10 +1804,10 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
                   </button>
                 </div>
                 <p className="text-[10px] text-gray-300 leading-relaxed">
-                  • Cruza <b>Name</b> (exacto, sin 1ra/2da letra o tras <b>:</b>) y suma duplicados.<br />
-                  • Actualiza <b>Col D (NetSuite)</b>. Si difiere del <b>Total Balance Newsoft</b>, agrega <b>[NETSUITE ACTUALIZADO]</b> en Col L.<br />
-                  • Nuevos van a <b>Solo en NetSuite</b> y faltantes a <b>NO_ENCONTRADOS</b>.<br />
-                  • Bloquea temporalmente la edición solo en <b>Inventario</b> mientras guarda.
+- Cruza <b>Name</b> (exacto, sin 1ra/2da letra o tras <b>:</b>) y suma duplicados.<br />
+- Actualiza <b>Col D (NetSuite)</b>. Si difiere del <b>Total Balance Newsoft</b>, agrega <b>[NETSUITE ACTUALIZADO]</b> en Col L.<br />
+- Nuevos van a <b>Solo en NetSuite</b> y faltantes a <b>NO_ENCONTRADOS</b>.<br />
+- Bloquea temporalmente la edición solo en <b>Inventario</b> mientras guarda.
                 </p>
               </div>
 
@@ -1860,7 +1863,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
             <>
               <div className="space-y-2">
                 <label className="block text-[11px] font-bold text-gray-400">
-                  2. Estado inicial al subir (solo agrega filas al final y copia formatos/fórmulas)
+2. Estado inicial al subir (solo agrega filas al final y copia formatos/fórmulas)
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   <button
@@ -1959,16 +1962,16 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
                   </div>
                 </div>
                 <div className="text-[10px] text-emerald-100/80 leading-snug">
-                  • <strong>* Obligatorios:</strong> A, B y C no pueden venir vacíos (QTY debe ser número).<br />
-                  • Si un código ya existe y tiene <strong>cantidad distinta</strong>, te preguntará si deseas <strong>Sumar</strong> o <strong>Reemplazar</strong> la Col E.<br />
-                  • Si tiene la <strong>misma cantidad</strong>, se reporta con la opción <strong>Ignorar</strong>.
+- <strong>* Obligatorios:</strong> A, B y C no pueden venir vacíos (QTY debe ser número).<br />
+- Si un código ya existe y tiene <strong>cantidad distinta</strong>, te preguntará si deseas <strong>Sumar</strong> o <strong>Reemplazar</strong> la Col E.<br />
+- Si tiene la <strong>misma cantidad</strong>, se reporta con la opción <strong>Ignorar</strong>.
                 </div>
               </div>
             </>
           ) : (
             <div>
               <label className="block text-[11px] font-bold text-gray-400 mb-1">
-                2. Modo de actualización{' '}
+2. Modo de actualización{' '}
                 {isCaptura
                   ? '(en CAPTURA limpia filas 2+ y preserva Fila 1 y fórmula J1)'
                   : '(limpia lo anterior y reemplaza toda la pestaña desde Fila 1)'}
