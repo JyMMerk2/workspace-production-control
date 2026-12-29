@@ -98,7 +98,8 @@ export type DesgloseFilterTab =
   | 'CERRADO'
   | 'NAVE7'
   | 'ENCERO'
-  | 'SOLO_NETSUITE';
+  | 'SOLO_NETSUITE'
+  | 'DUPLICADOS';
 
 export const USER_COLOR_PALETTE: UserColorTheme[] = [
   {
