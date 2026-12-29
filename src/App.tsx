@@ -1425,7 +1425,7 @@ export default function App() {
     <div
       className={`min-h-screen ${
         darkMode ? 'dark bg-[#0b0e14] text-[#e1e6ed]' : 'light bg-slate-100 text-slate-900'
-      } flex flex-col font-sans antialiased overflow-x-hidden transition-colors duration-200`}
+      } flex flex-col font-sans antialiased overflow-x-clip transition-colors duration-200`}
     >
       <Header
         currentTitle={currentTabTitle}
