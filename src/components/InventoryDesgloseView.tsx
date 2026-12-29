@@ -5,7 +5,6 @@ import { NAVE6_KPI_TABLE } from '../utils/productionActivityTracker';
 import { NewsoftCsvBatchModals } from './inventory/NewsoftCsvBatchModals';
 import {
   SheetRowItem,
-  ArchivedZeroItem,
   DigitadoMeta,
   Nave6ActivityEvent,
   InventoryDesgloseViewProps,
@@ -56,6 +55,7 @@ import { DesglosePreviewCopyModal } from './inventory/DesglosePreviewCopyModal';
 import { useDesgloseBulkActions } from './inventory/useDesgloseBulkActions';
 import { useNewsoftCsvExport } from './inventory/useNewsoftCsvExport';
 import { useDesgloseLotes } from './inventory/useDesgloseLotes';
+import { useDesgloseTrash } from './inventory/useDesgloseTrash';
 import {
   EditableColKey,
   EDITABLE_COL_ORDER,
@@ -80,7 +80,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const [updatingRow, setUpdatingRow] = useState<number | null>(null);
   const [updatingDigitadoRow, setUpdatingDigitadoRow] = useState<number | null>(null);
   const [sendingSlackRow, setSendingSlackRow] = useState<number | null>(null);
-  const [archivingZeroRows, setArchivingZeroRows] = useState<boolean>(false);
   const [clearingActualizado, setClearingActualizado] = useState<boolean>(false);
   const [bulkActionLabel, setBulkActionLabel] = useState<string>('');
   const [selectedRows, setSelectedRows] = useState<number[]>([]);
@@ -168,19 +167,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const [unlockPinInput, setUnlockPinInput] = useState('');
   const [unlockPinError, setUnlockPinError] = useState(false);
 
-  const [archiveZeroTargets, setArchiveZeroTargets] = useState<SheetRowItem[] | null>(null);
-  const [archiveZeroPinInput, setArchiveZeroPinInput] = useState('');
-  const [archiveZeroPinError, setArchiveZeroPinError] = useState(false);
-
-  const [isTrashModalOpen, setIsTrashModalOpen] = useState(false);
-  const [trashItems, setTrashItems] = useState<ArchivedZeroItem[]>([]);
-  const [loadingTrash, setLoadingTrash] = useState(false);
-  const [trashSearchTerm, setTrashSearchTerm] = useState('');
-  const [restoringTrashItem, setRestoringTrashItem] = useState<ArchivedZeroItem | null>(null);
-  const [restorePinInput, setRestorePinInput] = useState('');
-  const [restorePinError, setRestorePinError] = useState(false);
-  const [restoringInProgress, setRestoringInProgress] = useState(false);
-
   const [isNewItemModalOpen, setIsNewItemModalOpen] = useState(false);
   const [newCodigo, setNewCodigo] = useState('');
   const [newItemDesc, setNewItemDesc] = useState('');
@@ -258,12 +244,12 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     return recentOverridesRef.current;
   }, []);
 
-  const getDeletedMap = (): DeletedCodesCacheMap => {
+  const getDeletedMap = useCallback((): DeletedCodesCacheMap => {
     if (!recentDeletedCodesRef.current || typeof recentDeletedCodesRef.current.set !== 'function') {
       recentDeletedCodesRef.current = new Map();
     }
     return recentDeletedCodesRef.current;
-  };
+  }, []);
 
   const itemsRef = useRef<SheetRowItem[]>(items);
   useEffect(() => {
@@ -715,7 +701,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       initialLoadDoneRef.current = true;
       setLoading(false);
     }
-  }, [getOverridesMap]);
+  }, [getOverridesMap, getDeletedMap]);
 
   useEffect(() => {
     const applyLockRow = (row: any) => {
@@ -904,28 +890,46 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     }
   };
 
-  const fetchTrashItems = useCallback(async (silent = false) => {
-    if (!silent) setLoadingTrash(true);
-    try {
-      const params: Record<string, string> = { action: 'GET_ARCHIVED_ZERO' };
-      if (!silent && serverVersionRef.current) params.v = serverVersionRef.current;
-      const res = await updateSheetRowGAS(params);
-      if (res && res.success && !res.notModified && Array.isArray(res.items)) {
-        setTrashItems(res.items);
-      }
-    } catch {} finally {
-      if (!silent) setLoadingTrash(false);
-    }
-  }, []);
-
-  const handleOpenTrashModal = () => {
-    setIsTrashModalOpen(true);
-    setTrashSearchTerm('');
-    setRestoringTrashItem(null);
-    setRestorePinInput('');
-    setRestorePinError(false);
-    fetchTrashItems(false);
-  };
+  const {
+    archivingZeroRows,
+    archiveZeroTargets,
+    setArchiveZeroTargets,
+    archiveZeroPinInput,
+    setArchiveZeroPinInput,
+    archiveZeroPinError,
+    setArchiveZeroPinError,
+    isTrashModalOpen,
+    setIsTrashModalOpen,
+    trashItems,
+    filteredTrashItems,
+    loadingTrash,
+    trashSearchTerm,
+    setTrashSearchTerm,
+    restoringTrashItem,
+    setRestoringTrashItem,
+    restorePinInput,
+    setRestorePinInput,
+    restorePinError,
+    setRestorePinError,
+    restoringInProgress,
+    fetchTrashItems,
+    handleOpenTrashModal,
+    handlePromptArchiveZero,
+    handleConfirmArchiveZero,
+    handleConfirmRestoreTrash,
+  } = useDesgloseTrash({
+    activeUserLabel,
+    serverVersionRef,
+    getDeletedMap,
+    setAndCacheItems,
+    setSelectedRows,
+    setNotification,
+    fetchSheetData,
+    recordOperatorActivity,
+    onVersionUpdated: (version) => {
+      cachedDesgloseVersion = version;
+    },
+  });
 
   const loadDigitadoMeta = useCallback(async () => {
     try {
@@ -1619,20 +1623,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     });
   }, []);
 
-  const handlePromptArchiveZero = useCallback((targets: SheetRowItem[]) => {
-    const validTargets = targets.slice(0, MAX_ARCHIVE_BATCH);
-    if (validTargets.length === 0) {
-      setNotification({
-        type: 'error',
-        text: 'No hay artículos seleccionados para mover a la papelera.',
-      });
-      return;
-    }
-    setArchiveZeroTargets(validTargets);
-    setArchiveZeroPinInput('');
-    setArchiveZeroPinError(false);
-  }, []);
-
   const { toggleBulkAction, executeSelectedBulkActions } = useDesgloseBulkActions({
     items,
     selectedRows,
@@ -1656,133 +1646,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       cachedDesgloseVersion = version;
     },
   });
-
-  const handleConfirmArchiveZero = async () => {
-    if (archiveZeroPinInput.trim() !== MASTER_PIN || !archiveZeroTargets) {
-      setArchiveZeroPinError(true);
-      return;
-    }
-
-    const targetsToMove = archiveZeroTargets.slice(0, MAX_ARCHIVE_BATCH);
-    const targetRowSet = new Set<number>(targetsToMove.map((t) => t.rowNumber));
-    const deletedMap = getDeletedMap();
-    for (const t of targetsToMove) {
-      if (t.codigo) deletedMap.set(t.codigo.trim().toUpperCase(), Date.now() + 15000);
-    }
-
-    setAndCacheItems((prev) => prev.filter((it) => !targetRowSet.has(it.rowNumber)));
-    setSelectedRows((prev) => prev.filter((rn) => !targetRowSet.has(rn)));
-    setArchiveZeroTargets(null);
-    setArchiveZeroPinInput('');
-    setArchiveZeroPinError(false);
-    setArchivingZeroRows(true);
-    setNotification({
-      type: 'success',
-      text: `Moviendo ${targetsToMove.length} artículo(s) a la Papelera externa...`,
-    });
-
-    try {
-      const res = await postSheetRowGAS('ARCHIVE_ZERO_ITEMS', {
-        usuario: activeUserLabel,
-        items: targetsToMove.map((it) => ({ rowNumber: it.rowNumber, codigo: it.codigo })),
-      });
-      if (res && res.success) {
-        if (res.version) {
-          serverVersionRef.current = res.version;
-          cachedDesgloseVersion = res.version;
-        }
-        const movedCount = Number(res.deletedCount) || targetsToMove.length;
-        for (const movedItem of targetsToMove.slice(0, 10)) {
-          recordOperatorActivity('ELIMINADO', movedItem, 0);
-        }
-        setNotification({
-          type: 'success',
-          text: `${movedCount} artículo(s) movido(s) al documento externo de Papelera.`,
-        });
-        setTimeout(() => {
-          fetchSheetData(true, true);
-          fetchTrashItems(true);
-        }, 1500);
-      } else {
-        setNotification({
-          type: 'error',
-          text: res?.error || 'No se pudieron mover los artículos a la papelera.',
-        });
-        await fetchSheetData(true, true);
-      }
-    } catch (err: any) {
-      setNotification({ type: 'error', text: 'Error al mover artículos a la papelera: ' + err.message });
-      await fetchSheetData(true, true);
-    } finally {
-      setArchivingZeroRows(false);
-    }
-  };
-
-  const handleConfirmRestoreTrash = async () => {
-    if (restorePinInput.trim() !== MASTER_PIN || !restoringTrashItem) {
-      setRestorePinError(true);
-      return;
-    }
-
-    const target = restoringTrashItem;
-    setRestoringInProgress(true);
-    setRestorePinError(false);
-
-    try {
-      const res = await postSheetRowGAS('RESTORE_ARCHIVED_ZERO', {
-        trashRowNumber: target.trashRowNumber,
-        usuario: activeUserLabel,
-      });
-
-      if (res && res.success) {
-        if (res.version) {
-          serverVersionRef.current = res.version;
-          cachedDesgloseVersion = res.version;
-        }
-        if (target.codigo) getDeletedMap().delete(target.codigo.trim().toUpperCase());
-        recordOperatorActivity(
-          'RESTAURADO',
-          {
-            rowNumber: target.filaOriginal,
-            validado: false,
-            candado: false,
-            digitado: false,
-            enRevision: false,
-            cantidadActualizada: false,
-            soloEnNetSuite: esSoloEnNetSuite(target.comentario),
-            codigo: target.codigo,
-            item: target.item,
-            ns: target.ns,
-            almacen: target.almacen,
-            salida: 0,
-            nave7: 0,
-            newsoft: target.almacen,
-            dif: target.almacen - target.ns,
-            ubicacion: target.ubicacion,
-            comentario: target.comentario,
-          },
-          target.almacen
-        );
-        setRestoringTrashItem(null);
-        setRestorePinInput('');
-        setNotification({
-          type: 'success',
-          text: res.message || `Artículo ${target.codigo} restaurado a PROGRESO.`,
-        });
-        await fetchTrashItems(true);
-        setTimeout(() => fetchSheetData(true, true), 1500);
-      } else {
-        setNotification({
-          type: 'error',
-          text: res?.error || 'No se pudo restaurar el artículo desde la papelera.',
-        });
-      }
-    } catch (err: any) {
-      setNotification({ type: 'error', text: 'Error al restaurar artículo: ' + err.message });
-    } finally {
-      setRestoringInProgress(false);
-    }
-  };
 
   const toggleCandadoFila = useCallback(
     async (row: SheetRowItem, nuevoEstadoCandado: boolean, conPinAutorizado = false) => {
@@ -2007,18 +1870,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     }
     return list;
   }, [items, searchTerm, filterStatus, revisionUbicacionesSelected]);
-
-  const filteredTrashItems = useMemo(() => {
-    const q = trashSearchTerm.trim().toLowerCase();
-    if (!q) return trashItems;
-    return trashItems.filter(
-      (t) =>
-        t.codigo.toLowerCase().includes(q) ||
-        t.item.toLowerCase().includes(q) ||
-        t.ubicacion.toLowerCase().includes(q) ||
-        t.eliminadoPor.toLowerCase().includes(q)
-    );
-  }, [trashItems, trashSearchTerm]);
 
   const totalPages = Math.ceil(filteredItems.length / pageSize) || 1;
   useEffect(() => {
