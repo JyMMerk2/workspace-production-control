@@ -50,6 +50,24 @@ const matchesStyleQuery = (row: SheetRowItem, styleQuery: string): boolean => {
   return codigo.includes(q) || item.includes(q);
 };
 
+const matchesCurrentTab = (
+  row: SheetRowItem,
+  filterStatus: DesgloseFilterTab
+): boolean => {
+  if (filterStatus === 'SOLO_NETSUITE') return Boolean(row.soloEnNetSuite);
+  if (row.soloEnNetSuite) return false;
+  if (filterStatus === 'PENDIENTE') return !row.validado && !row.candado;
+  if (filterStatus === 'OK')
+    return row.validado && !row.candado && !row.enRevision && !row.cantidadActualizada;
+  if (filterStatus === 'ACTUALIZADA') return row.cantidadActualizada && !row.enRevision;
+  if (filterStatus === 'REVISION') return Boolean(row.enRevision);
+  if (filterStatus === 'CERRADO') return row.validado && row.candado;
+  if (filterStatus === 'NAVE7') return (Number(row.nave7) || 0) > 0;
+  if (filterStatus === 'ENCERO')
+    return (Number(row.ns) || 0) === 0 && (Number(row.newsoft) || 0) === 0;
+  return true;
+};
+
 export const useDesgloseLotes = ({
   authenticatedUser,
   items,
@@ -120,8 +138,7 @@ export const useDesgloseLotes = ({
 
       if (qty !== null) {
         for (const row of items) {
-          if (row.soloEnNetSuite) continue;
-          if (!row.validado || row.candado || row.enRevision) continue;
+          if (!matchesCurrentTab(row, filterStatus)) continue;
           if (Number(row.newsoft) !== qty) continue;
           if (locationFilter) {
             const rowUbi = row.ubicacion.trim().toUpperCase();
@@ -131,8 +148,7 @@ export const useDesgloseLotes = ({
         }
       } else if (styleQuery) {
         for (const row of items) {
-          if (row.soloEnNetSuite) continue;
-          if (!row.validado || row.candado || row.enRevision) continue;
+          if (!matchesCurrentTab(row, filterStatus)) continue;
           if (matchesStyleQuery(row, styleQuery)) {
             matchedRows.push(row);
           }
@@ -162,7 +178,7 @@ export const useDesgloseLotes = ({
     });
 
     return mapped.map((entry) => entry.data);
-  }, [lotesActivos, items]);
+  }, [lotesActivos, items, filterStatus]);
 
   const suggestedLotes = useMemo(() => {
     const takenQtys = new Set(
@@ -185,7 +201,7 @@ export const useDesgloseLotes = ({
 
   const getMatchLoteForRow = useCallback(
     (row: SheetRowItem) => {
-      if (row.soloEnNetSuite || (row.validado && row.candado)) return null;
+      if (!matchesCurrentTab(row, filterStatus)) return null;
       const sesionActiva = operadorNombre.trim().toLowerCase();
       if (!sesionActiva) return null;
       const rowUbi = row.ubicacion.trim().toUpperCase();
@@ -211,7 +227,7 @@ export const useDesgloseLotes = ({
       }
       return null;
     },
-    [parsedLotesActivos, operadorNombre]
+    [parsedLotesActivos, operadorNombre, filterStatus]
   );
 
   const findConflictingLote = useCallback(
@@ -391,21 +407,15 @@ export const useDesgloseLotes = ({
       const targetRow = matchedRows[nextIdx];
       if (!targetRow) return;
 
-      const effectiveFilter = filterStatus !== 'ALL' && filterStatus !== 'OK' ? 'OK' : filterStatus;
-      if (effectiveFilter !== filterStatus) setFilterStatus(effectiveFilter);
-
       const q = searchTerm.toLowerCase();
       const targetList = items.filter((it) => {
-        if (it.soloEnNetSuite) return false;
+        if (!matchesCurrentTab(it, filterStatus)) return false;
         const matchSearch =
           it.item.toLowerCase().includes(q) ||
           it.codigo.toLowerCase().includes(q) ||
           it.ubicacion.toLowerCase().includes(q) ||
           it.comentario.toLowerCase().includes(q);
-        if (!matchSearch) return false;
-        return effectiveFilter === 'OK'
-          ? it.validado && !it.candado && !it.enRevision && !it.cantidadActualizada
-          : true;
+        return matchSearch;
       });
 
       const targetIndex = targetList.findIndex((it) => it.rowNumber === targetRow.rowNumber);
@@ -424,7 +434,6 @@ export const useDesgloseLotes = ({
     [
       activeMatchIndices,
       filterStatus,
-      setFilterStatus,
       items,
       searchTerm,
       pageSize,
