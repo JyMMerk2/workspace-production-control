@@ -12,6 +12,8 @@ import {
   Check,
   Repeat,
   Sparkles,
+  CheckSquare,
+  Square,
 } from 'lucide-react';
 import { LoteActivo, SheetRowItem, UserColorTheme } from './desgloseTypes';
 
@@ -50,6 +52,8 @@ interface DesgloseLotesBarProps {
   onToggleLotesBarPosition: () => void;
   showControlsBar?: boolean;
   suggestedLotes?: SuggestedLote[];
+  selectedRows?: number[];
+  onToggleSelectLoteRows?: (matchedRows: SheetRowItem[]) => void;
 }
 
 export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
@@ -69,6 +73,8 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
   onToggleLotesBarPosition,
   showControlsBar = true,
   suggestedLotes = [],
+  selectedRows = [],
+  onToggleSelectLoteRows,
 }) => {
   const [editingLoteId, setEditingLoteId] = useState<string | null>(null);
   const [editingLoteValue, setEditingLoteValue] = useState<string>('');
@@ -80,6 +86,11 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
   );
   const latestUserLote =
     userLotes.length > 0 ? userLotes[userLotes.length - 1] : null;
+
+  const userMatchedRows = userLotes.flatMap((l) => l.matchedRows);
+  const allUserRowsSelected =
+    userMatchedRows.length > 0 &&
+    userMatchedRows.every((r) => selectedRows.includes(r.rowNumber));
 
   const handleStartEdit = (lote: ParsedLoteActivo) => {
     setEditingLoteId(lote.id);
@@ -258,6 +269,30 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                 <span>En Proceso ({parsedLotesActivos.length}):</span>
               </div>
 
+              {onToggleSelectLoteRows && userLotes.length > 1 && userMatchedRows.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onToggleSelectLoteRows(userMatchedRows)}
+                  title={
+                    allUserRowsSelected
+                      ? 'Desmarcar casillas de todos tus lotes activos'
+                      : 'Marcar casillas de todos tus lotes activos'
+                  }
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border text-[10px] font-black uppercase transition-colors cursor-pointer ${
+                    allUserRowsSelected
+                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                      : 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200 hover:bg-cyan-500/25'
+                  }`}
+                >
+                  {allUserRowsSelected ? (
+                    <CheckSquare className="w-3.5 h-3.5" />
+                  ) : (
+                    <Square className="w-3.5 h-3.5" />
+                  )}
+                  <span>{allUserRowsSelected ? 'Quitar mis lotes' : 'Sel. mis lotes'}</span>
+                </button>
+              )}
+
               {parsedLotesActivos.map((itemLote) => {
                 const isReleasing = releasingLoteId === itemLote.id;
                 const isEditing = editingLoteId === itemLote.id;
@@ -266,6 +301,9 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                   activeMatchIndices[itemLote.id] ?? 0,
                   Math.max(0, itemLote.matchCount - 1)
                 );
+                const isLoteAllSelected =
+                  itemLote.matchCount > 0 &&
+                  itemLote.matchedRows.every((r) => selectedRows.includes(r.rowNumber));
 
                 return (
                   <div
@@ -331,6 +369,28 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                             </span>
                             {itemLote.matchCount > 0 && (
                               <div className="inline-flex items-center border-l border-white/15 pl-1 ml-0.5 gap-0.5">
+                                {onToggleSelectLoteRows && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onToggleSelectLoteRows(itemLote.matchedRows)}
+                                    title={
+                                      isLoteAllSelected
+                                        ? `Desmarcar casillas del lote "${itemLote.lote}"`
+                                        : `Marcar casillas de los ${itemLote.matchCount} ítems del lote "${itemLote.lote}"`
+                                    }
+                                    className={`p-0.5 rounded hover:bg-white/15 cursor-pointer transition-colors ${
+                                      isLoteAllSelected
+                                        ? 'text-cyan-300'
+                                        : 'text-gray-300 hover:text-cyan-300'
+                                    }`}
+                                  >
+                                    {isLoteAllSelected ? (
+                                      <CheckSquare className="w-3 h-3" />
+                                    ) : (
+                                      <Square className="w-3 h-3" />
+                                    )}
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() =>
