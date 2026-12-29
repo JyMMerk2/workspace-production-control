@@ -58,7 +58,8 @@ export function parseLoteTarget(loteText: string): {
   const clean = loteText.trim().toUpperCase();
   if (!clean) return { qty: null, locationFilter: null };
 
-  const locMatch = clean.match(/\b([A-Z]{1,3}-\d+(?:-\d+)?)\b/);
+  // Solo considerar ubicaciones cortas (ej. A-11, B-7, G-14-1) para no confundir códigos de estilo como TY-11002
+  const locMatch = clean.match(/\b([A-Z]{1,3}-\d{1,3}(?:-\d{1,3})?)\b/);
   const locationFilter = locMatch ? locMatch[1] : null;
 
   const sinUbicacion = locationFilter ? clean.replace(locationFilter, ' ') : clean;
