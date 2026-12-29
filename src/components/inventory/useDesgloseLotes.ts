@@ -52,8 +52,12 @@ const matchesStyleQuery = (row: SheetRowItem, styleQuery: string): boolean => {
 
 const matchesCurrentTab = (
   row: SheetRowItem,
-  filterStatus: DesgloseFilterTab
+  filterStatus: DesgloseFilterTab,
+  duplicateRowNumbers?: Set<number>
 ): boolean => {
+  if (filterStatus === 'DUPLICADOS') {
+    return duplicateRowNumbers ? duplicateRowNumbers.has(row.rowNumber) : true;
+  }
   if (filterStatus === 'SOLO_NETSUITE') return Boolean(row.soloEnNetSuite);
   if (row.soloEnNetSuite) return false;
   if (filterStatus === 'PENDIENTE') return !row.validado && !row.candado;
@@ -120,6 +124,35 @@ export const useDesgloseLotes = ({
     if (authenticatedUser && !operadorNombre) setOperadorNombre(authenticatedUser);
   }, [authenticatedUser, operadorNombre]);
 
+  const duplicateRowNumbers = useMemo(() => {
+    const codeCounts = new Map<string, number>();
+    const descCounts = new Map<string, number>();
+
+    for (const it of items) {
+      const codeKey = (it.codigo || '').trim().toUpperCase();
+      if (codeKey) {
+        codeCounts.set(codeKey, (codeCounts.get(codeKey) || 0) + 1);
+      }
+      const descKey = (it.item || '').trim().toUpperCase().replace(/\s+/g, ' ');
+      if (descKey) {
+        descCounts.set(descKey, (descCounts.get(descKey) || 0) + 1);
+      }
+    }
+
+    const dupSet = new Set<number>();
+    for (const it of items) {
+      const codeKey = (it.codigo || '').trim().toUpperCase();
+      const descKey = (it.item || '').trim().toUpperCase().replace(/\s+/g, ' ');
+      if (
+        (codeKey && (codeCounts.get(codeKey) || 0) > 1) ||
+        (descKey && (descCounts.get(descKey) || 0) > 1)
+      ) {
+        dupSet.add(it.rowNumber);
+      }
+    }
+    return dupSet;
+  }, [items]);
+
   const parsedLotesActivos: ParsedLoteActivo[] = useMemo(() => {
     const mapped = lotesActivos.map((itemLote, originalIndex) => {
       const userKey = itemLote.usuario.trim().toLowerCase();
@@ -130,7 +163,7 @@ export const useDesgloseLotes = ({
 
       if (qty !== null) {
         for (const row of items) {
-          if (!matchesCurrentTab(row, filterStatus)) continue;
+          if (!matchesCurrentTab(row, filterStatus, duplicateRowNumbers)) continue;
           if (Number(row.newsoft) !== qty) continue;
           if (locationFilter) {
             const rowUbi = row.ubicacion.trim().toUpperCase();
@@ -140,7 +173,7 @@ export const useDesgloseLotes = ({
         }
       } else if (styleQuery) {
         for (const row of items) {
-          if (!matchesCurrentTab(row, filterStatus)) continue;
+          if (!matchesCurrentTab(row, filterStatus, duplicateRowNumbers)) continue;
           if (matchesStyleQuery(row, styleQuery)) {
             matchedRows.push(row);
           }
@@ -170,7 +203,7 @@ export const useDesgloseLotes = ({
     });
 
     return mapped.map((entry) => entry.data);
-  }, [lotesActivos, items, filterStatus]);
+  }, [lotesActivos, items, filterStatus, duplicateRowNumbers]);
 
   const { suggestedLotes, suggestedLotesLeast } = useMemo(() => {
     const takenQtys = new Set(
@@ -203,7 +236,7 @@ export const useDesgloseLotes = ({
 
   const getMatchLoteForRow = useCallback(
     (row: SheetRowItem) => {
-      if (!matchesCurrentTab(row, filterStatus)) return null;
+      if (!matchesCurrentTab(row, filterStatus, duplicateRowNumbers)) return null;
       const sesionActiva = operadorNombre.trim().toLowerCase();
       if (!sesionActiva) return null;
       const rowUbi = row.ubicacion.trim().toUpperCase();
@@ -229,7 +262,7 @@ export const useDesgloseLotes = ({
       }
       return null;
     },
-    [parsedLotesActivos, operadorNombre, filterStatus]
+    [parsedLotesActivos, operadorNombre, filterStatus, duplicateRowNumbers]
   );
 
   const findConflictingLote = useCallback(
@@ -458,8 +491,8 @@ export const useDesgloseLotes = ({
       if (!targetRow) return;
 
       const q = searchTerm.toLowerCase();
-      const targetList = items.filter((it) => {
-        if (!matchesCurrentTab(it, filterStatus)) return false;
+      let targetList = items.filter((it) => {
+        if (!matchesCurrentTab(it, filterStatus, duplicateRowNumbers)) return false;
         const matchSearch =
           it.item.toLowerCase().includes(q) ||
           it.codigo.toLowerCase().includes(q) ||
@@ -467,6 +500,28 @@ export const useDesgloseLotes = ({
           it.comentario.toLowerCase().includes(q);
         return matchSearch;
       });
+
+      if (filterStatus === 'DUPLICADOS') {
+        targetList = [...targetList].sort((a, b) => {
+          const cmpCode = (a.codigo || '')
+            .trim()
+            .toUpperCase()
+            .localeCompare((b.codigo || '').trim().toUpperCase(), undefined, {
+              numeric: true,
+              sensitivity: 'base',
+            });
+          if (cmpCode !== 0) return cmpCode;
+          const cmpItem = (a.item || '')
+            .trim()
+            .toUpperCase()
+            .localeCompare((b.item || '').trim().toUpperCase(), undefined, {
+              numeric: true,
+              sensitivity: 'base',
+            });
+          if (cmpItem !== 0) return cmpItem;
+          return a.rowNumber - b.rowNumber;
+        });
+      }
 
       const targetIndex = targetList.findIndex((it) => it.rowNumber === targetRow.rowNumber);
       if (targetIndex !== -1) {
@@ -491,6 +546,7 @@ export const useDesgloseLotes = ({
       setCurrentPage,
       setHighlightedRowNum,
       rowRefs,
+      duplicateRowNumbers,
     ]
   );
 
