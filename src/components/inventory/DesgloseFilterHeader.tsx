@@ -4,6 +4,7 @@ import {
   Archive,
   ChevronDown,
   ChevronUp,
+  Copy,
   Download,
   History,
   Lock,
@@ -27,6 +28,7 @@ interface DesgloseCounts {
   nave7: number;
   enCero: number;
   soloNetSuite: number;
+  duplicados: number;
 }
 
 interface DesgloseFilterHeaderProps {
@@ -207,6 +209,20 @@ export const DesgloseFilterHeader: React.FC<DesgloseFilterHeaderProps> = ({
             >
               <PackagePlus className="w-3.5 h-3.5" />
               <span>Solo en NetSuite ({counts.soloNetSuite.toLocaleString()})</span>
+            </button>
+            <button
+              onClick={() => onSelectFilterTab('DUPLICADOS')}
+              title="Revisar artículos con código repetido o descripción idéntica"
+              className={`px-3 py-1.5 rounded-lg font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+                filterStatus === 'DUPLICADOS'
+                  ? 'bg-fuchsia-500/25 text-fuchsia-200 border border-fuchsia-400/50'
+                  : counts.duplicados > 0
+                  ? 'text-fuchsia-300 hover:bg-fuchsia-500/10'
+                  : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>Duplicados ({counts.duplicados.toLocaleString()})</span>
             </button>
           </div>
 
