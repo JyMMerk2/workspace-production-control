@@ -2302,6 +2302,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         suggestedLotesLeast={suggestedLotesLeast}
         selectedRows={selectedRows}
         onToggleSelectLoteRows={handleToggleSelectLoteRows}
+        filterStatus={filterStatus}
       />
 
       {notification && (
