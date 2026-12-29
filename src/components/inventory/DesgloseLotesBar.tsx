@@ -38,7 +38,7 @@ interface DesgloseLotesBarProps {
   loteInput: string;
   onLoteInputChange: (val: string) => void;
   claimingLote: boolean;
-  onClaimLote: () => void;
+  onClaimLote: (loteOverride?: string) => void;
   onReplaceLote: (oldId: string, newLote: string) => Promise<boolean> | boolean;
   releasingLoteId: string | null;
   onReleaseLote: (id: string) => void;
@@ -52,6 +52,7 @@ interface DesgloseLotesBarProps {
   onToggleLotesBarPosition: () => void;
   showControlsBar?: boolean;
   suggestedLotes?: SuggestedLote[];
+  suggestedLotesLeast?: SuggestedLote[];
   selectedRows?: number[];
   onToggleSelectLoteRows?: (matchedRows: SheetRowItem[]) => void;
 }
@@ -73,6 +74,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
   onToggleLotesBarPosition,
   showControlsBar = true,
   suggestedLotes = [],
+  suggestedLotesLeast = [],
   selectedRows = [],
   onToggleSelectLoteRows,
 }) => {
@@ -126,13 +128,18 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
     if (claimingLote) return;
     if (latestUserLote && operadorNombre.trim()) {
       await onReplaceLote(latestUserLote.id, label);
+    } else if (operadorNombre.trim()) {
+      onClaimLote(label);
     } else {
       onLoteInputChange(label);
     }
   };
 
+  const hasAnySuggestions =
+    suggestedLotes.length > 0 || suggestedLotesLeast.length > 0;
+
   const showFloatingBar =
-    parsedLotesActivos.length > 0 || (!showControlsBar && suggestedLotes.length > 0);
+    parsedLotesActivos.length > 0 || (!showControlsBar && hasAnySuggestions);
 
   return (
     <>
@@ -203,7 +210,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
               </button>
               <button
                 type="button"
-                onClick={onClaimLote}
+                onClick={() => onClaimLote()}
                 disabled={claimingLote || !operadorNombre.trim() || !loteInput.trim()}
                 className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-xs transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
@@ -217,31 +224,67 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
             </div>
           </div>
 
-          {suggestedLotes.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/5">
-              <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase text-amber-300 mr-1">
-                <Sparkles className="w-3 h-3" />
-                <span>Sugeridos (más ítems):</span>
-              </span>
-              {suggestedLotes.map((sug) => (
-                <button
-                  key={sug.label}
-                  type="button"
-                  disabled={claimingLote}
-                  onClick={() => handlePickSuggestion(sug.label)}
-                  title={
-                    latestUserLote && operadorNombre.trim()
-                      ? `Cambiar tu lote actual a "${sug.label}" (${sug.count} ítems)`
-                      : `Seleccionar lote "${sug.label}" (${sug.count} ítems)`
-                  }
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0d1017] hover:bg-amber-500/20 border border-white/10 hover:border-amber-400/50 text-[11px] font-mono font-bold text-gray-200 hover:text-amber-200 transition-all cursor-pointer disabled:opacity-40"
-                >
-                  <span>{sug.label}</span>
-                  <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                    {sug.count}
+          {hasAnySuggestions && (
+            <div className="flex flex-col gap-2 pt-2 border-t border-white/5">
+              {suggestedLotes.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase text-amber-300 mr-1">
+                    <Sparkles className="w-3 h-3" />
+                    <span>Sugeridos (más ítems):</span>
                   </span>
-                </button>
-              ))}
+                  {suggestedLotes.map((sug) => (
+                    <button
+                      key={sug.label}
+                      type="button"
+                      disabled={claimingLote}
+                      onClick={() => handlePickSuggestion(sug.label)}
+                      title={
+                        latestUserLote && operadorNombre.trim()
+                          ? `Cambiar tu lote actual a "${sug.label}" (${sug.count} ítems)`
+                          : operadorNombre.trim()
+                          ? `Tomar lote "${sug.label}" (${sug.count} ítems)`
+                          : `Seleccionar lote "${sug.label}" (${sug.count} ítems)`
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0d1017] hover:bg-amber-500/20 border border-white/10 hover:border-amber-400/50 text-[11px] font-mono font-bold text-gray-200 hover:text-amber-200 transition-all cursor-pointer disabled:opacity-40"
+                    >
+                      <span>{sug.label}</span>
+                      <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                        {sug.count}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {suggestedLotesLeast.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase text-cyan-300 mr-1">
+                    <Sparkles className="w-3 h-3" />
+                    <span>Menos ítems:</span>
+                  </span>
+                  {suggestedLotesLeast.map((sug) => (
+                    <button
+                      key={sug.label}
+                      type="button"
+                      disabled={claimingLote}
+                      onClick={() => handlePickSuggestion(sug.label)}
+                      title={
+                        latestUserLote && operadorNombre.trim()
+                          ? `Cambiar tu lote actual a "${sug.label}" (${sug.count} ítems)`
+                          : operadorNombre.trim()
+                          ? `Tomar lote "${sug.label}" (${sug.count} ítems)`
+                          : `Seleccionar lote "${sug.label}" (${sug.count} ítems)`
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0d1017] hover:bg-cyan-500/20 border border-white/10 hover:border-cyan-400/50 text-[11px] font-mono font-bold text-gray-200 hover:text-cyan-200 transition-all cursor-pointer disabled:opacity-40"
+                    >
+                      <span>{sug.label}</span>
+                      <span className="text-[10px] px-1.5 py-0.2 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                        {sug.count}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -480,35 +523,69 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
           </div>
 
           {/* Sugeridos y toma rápida visibles incluso con las barras superiores ocultas */}
-          {!showControlsBar && (suggestedLotes.length > 0 || !latestUserLote) && (
+          {!showControlsBar && (hasAnySuggestions || !latestUserLote) && (
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-white/10">
-              {suggestedLotes.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase text-amber-300 mr-0.5">
-                    <Sparkles className="w-3 h-3" />
-                    <span>Sugeridos:</span>
-                  </span>
-                  {suggestedLotes.map((sug) => (
-                    <button
-                      key={sug.label}
-                      type="button"
-                      disabled={claimingLote}
-                      onClick={() => handlePickSuggestion(sug.label)}
-                      title={
-                        latestUserLote && operadorNombre.trim()
-                          ? `Cambiar tu lote actual a "${sug.label}" (${sug.count} ítems)`
-                          : `Seleccionar lote "${sug.label}" (${sug.count} ítems)`
-                      }
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-black/40 hover:bg-amber-500/20 border border-white/10 hover:border-amber-400/50 text-[11px] font-mono font-bold text-gray-200 hover:text-amber-200 transition-all cursor-pointer disabled:opacity-40"
-                    >
-                      <span>{sug.label}</span>
-                      <span className="text-[10px] px-1 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                        {sug.count}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                {suggestedLotes.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase text-amber-300 mr-0.5">
+                      <Sparkles className="w-3 h-3" />
+                      <span>Sugeridos:</span>
+                    </span>
+                    {suggestedLotes.map((sug) => (
+                      <button
+                        key={sug.label}
+                        type="button"
+                        disabled={claimingLote}
+                        onClick={() => handlePickSuggestion(sug.label)}
+                        title={
+                          latestUserLote && operadorNombre.trim()
+                            ? `Cambiar tu lote actual a "${sug.label}" (${sug.count} ítems)`
+                            : operadorNombre.trim()
+                            ? `Tomar lote "${sug.label}" (${sug.count} ítems)`
+                            : `Seleccionar lote "${sug.label}" (${sug.count} ítems)`
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-black/40 hover:bg-amber-500/20 border border-white/10 hover:border-amber-400/50 text-[11px] font-mono font-bold text-gray-200 hover:text-amber-200 transition-all cursor-pointer disabled:opacity-40"
+                      >
+                        <span>{sug.label}</span>
+                        <span className="text-[10px] px-1 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                          {sug.count}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {suggestedLotesLeast.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase text-cyan-300 mr-0.5">
+                      <Sparkles className="w-3 h-3" />
+                      <span>Menos ítems:</span>
+                    </span>
+                    {suggestedLotesLeast.map((sug) => (
+                      <button
+                        key={sug.label}
+                        type="button"
+                        disabled={claimingLote}
+                        onClick={() => handlePickSuggestion(sug.label)}
+                        title={
+                          latestUserLote && operadorNombre.trim()
+                            ? `Cambiar tu lote actual a "${sug.label}" (${sug.count} ítems)`
+                            : operadorNombre.trim()
+                            ? `Tomar lote "${sug.label}" (${sug.count} ítems)`
+                            : `Seleccionar lote "${sug.label}" (${sug.count} ítems)`
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-black/40 hover:bg-cyan-500/20 border border-white/10 hover:border-cyan-400/50 text-[11px] font-mono font-bold text-gray-200 hover:text-cyan-200 transition-all cursor-pointer disabled:opacity-40"
+                      >
+                        <span>{sug.label}</span>
+                        <span className="text-[10px] px-1 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                          {sug.count}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
 
               {!latestUserLote && (
                 <div className="flex items-center gap-1.5 ml-auto">
@@ -526,7 +603,7 @@ export const DesgloseLotesBar: React.FC<DesgloseLotesBarProps> = ({
                   />
                   <button
                     type="button"
-                    onClick={onClaimLote}
+                    onClick={() => onClaimLote()}
                     disabled={claimingLote || !operadorNombre.trim() || !loteInput.trim()}
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#00f2fe] hover:bg-[#00f2fe]/85 text-[#0b0e14] font-black text-[11px] transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
