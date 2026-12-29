@@ -67,6 +67,7 @@ export const DesgloseTopBar: React.FC<DesgloseTopBarProps> = ({
           <span>Nuevo Ítem</span>
         </button>
         <button
+          type="button"
           onClick={onDownloadNave7}
           disabled={nave7Count === 0}
           className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-500/20 hover:bg-purple-500 hover:text-white text-purple-300 font-black text-xs border border-purple-500/40 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
@@ -75,6 +76,7 @@ export const DesgloseTopBar: React.FC<DesgloseTopBarProps> = ({
           <span>Descargar Nave 7 ({nave7Count.toLocaleString()})</span>
         </button>
         <button
+          type="button"
           onClick={onDownloadCerrados}
           disabled={cerradosCount === 0}
           className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 hover:text-black text-emerald-300 font-black text-xs border border-emerald-500/40 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
@@ -83,14 +85,16 @@ export const DesgloseTopBar: React.FC<DesgloseTopBarProps> = ({
           <span>Descargar Cerrados ({cerradosCount.toLocaleString()})</span>
         </button>
         <button
+          type="button"
           onClick={onRefresh}
           disabled={loading}
-          className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 font-bold text-xs border border-white/10 transition-all cursor-pointer"
+          className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 font-bold text-xs border border-white/10 transition-all cursor-pointer disabled:opacity-50"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[#00f2fe]' : ''}`} />
-          <span>Actualizar</span>
+          <span>{loading ? 'Actualizando...' : 'Actualizar'}</span>
         </button>
         <button
+          type="button"
           onClick={onOpenPinModal}
           className="flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500 hover:text-black font-black text-xs transition-all cursor-pointer shadow-[0_0_15px_rgba(245,158,11,0.2)]"
         >
