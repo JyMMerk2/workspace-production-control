@@ -9,12 +9,9 @@ import {
   DigitadoMeta,
   Nave6ActivityEvent,
   InventoryDesgloseViewProps,
-  LoteActivo,
-  UserColorTheme,
   OverridesCacheMap,
   DeletedCodesCacheMap,
   DesgloseFilterTab,
-  USER_COLOR_PALETTE,
   GOOGLE_SHEETS_URL,
   CSV_URL,
   MASTER_PIN,
@@ -22,17 +19,13 @@ import {
   MAX_NEWSOFT_CSV_BATCH,
   DIGITADO_META_CACHE_KEY,
   ACTIVITY_LOG_CACHE_KEY,
-  LOTES_CACHE_KEY,
-  LOTES_BAR_POS_KEY,
   BROADCAST_CHANNEL_NAME,
   NETSUITE_SYNC_LOCK_ID,
 } from './inventory/desgloseTypes';
 import {
   broadcastSyncMessage,
-  getInitials,
   toBoolFlag,
   toCleanNumber,
-  parseLoteTarget,
   limpiarEtiquetaRevision,
   tieneDiferenciaCero,
   parseCSVExact,
@@ -46,7 +39,7 @@ import {
   triggerNewsoftCsvFileDownload,
   openDesglosePrintWindow,
 } from './inventory/desgloseExportUtils';
-import { DesgloseLotesBar, ParsedLoteActivo } from './inventory/DesgloseLotesBar';
+import { DesgloseLotesBar } from './inventory/DesgloseLotesBar';
 import {
   DesglosePrintModal,
   DesgloseNewItemModal,
@@ -62,6 +55,7 @@ import { DesglosePagination } from './inventory/DesglosePagination';
 import { DesglosePreviewCopyModal } from './inventory/DesglosePreviewCopyModal';
 import { useDesgloseBulkActions } from './inventory/useDesgloseBulkActions';
 import { useNewsoftCsvExport } from './inventory/useNewsoftCsvExport';
+import { useDesgloseLotes } from './inventory/useDesgloseLotes';
 import {
   EditableColKey,
   EDITABLE_COL_ORDER,
@@ -122,60 +116,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     return {};
   });
 
-  const [lotesActivos, setLotesActivos] = useState<LoteActivo[]>(() => {
-    try {
-      const saved = localStorage.getItem(LOTES_CACHE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {}
-    return [];
-  });
-  const [operadorNombre, setOperadorNombre] = useState<string>(() => {
-    try {
-      return authenticatedUser || localStorage.getItem('nave6_operador_lote') || '';
-    } catch {
-      return authenticatedUser || '';
-    }
-  });
-  const [loteInput, setLoteInput] = useState<string>('');
-  const [claimingLote, setClaimingLote] = useState<boolean>(false);
-  const [releasingLoteId, setReleasingLoteId] = useState<string | null>(null);
   const [showTopBars, setShowTopBars] = useState<boolean>(false);
-  const [lotesBarPosition, setLotesBarPosition] = useState<'top' | 'bottom'>(() => {
-    try {
-      const saved = localStorage.getItem(LOTES_BAR_POS_KEY);
-      if (saved === 'bottom' || saved === 'top') return saved;
-    } catch {}
-    return 'top';
-  });
-
-  const handleToggleLotesBarPosition = () => {
-    setLotesBarPosition((prev) => {
-      const next = prev === 'top' ? 'bottom' : 'top';
-      try {
-        localStorage.setItem(LOTES_BAR_POS_KEY, next);
-      } catch {}
-      return next;
-    });
-  };
-
-  useEffect(() => {
-    if (authenticatedUser && !operadorNombre) setOperadorNombre(authenticatedUser);
-  }, [authenticatedUser, operadorNombre]);
-
-  const activeUserLabel = (
-    authenticatedUser ||
-    operadorNombre ||
-    sessionStorage.getItem('authenticated_user') ||
-    localStorage.getItem('authenticated_user') ||
-    'OPERADOR'
-  )
-    .trim()
-    .toUpperCase();
-
-  const [activeMatchIndices, setActiveMatchIndices] = useState<Record<string, number>>({});
   const [highlightedRowNum, setHighlightedRowNum] = useState<number | null>(null);
   const rowRefs = useRef<Record<number, HTMLTableRowElement | null>>({});
 
@@ -262,6 +203,53 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
   const deferredCsvTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const recentOverridesRef = useRef<OverridesCacheMap>(new Map());
   const recentDeletedCodesRef = useRef<DeletedCodesCacheMap>(new Map());
+
+  const {
+    setLotesActivos,
+    operadorNombre,
+    setOperadorNombre,
+    loteInput,
+    setLoteInput,
+    claimingLote,
+    releasingLoteId,
+    activeMatchIndices,
+    lotesBarPosition,
+    handleToggleLotesBarPosition,
+    parsedLotesActivos,
+    suggestedLotes,
+    getMatchLoteForRow,
+    syncLotesToLocalAndBroadcast,
+    handleClaimLote,
+    handleReplaceLote,
+    handleReleaseLote,
+    handleJumpToMatch,
+  } = useDesgloseLotes({
+    authenticatedUser,
+    items,
+    filterStatus,
+    searchTerm,
+    pageSize,
+    currentPage,
+    serverVersionRef,
+    rowRefs,
+    setFilterStatus,
+    setCurrentPage,
+    setHighlightedRowNum,
+    setNotification,
+    onVersionUpdated: (version) => {
+      cachedDesgloseVersion = version;
+    },
+  });
+
+  const activeUserLabel = (
+    authenticatedUser ||
+    operadorNombre ||
+    sessionStorage.getItem('authenticated_user') ||
+    localStorage.getItem('authenticated_user') ||
+    'OPERADOR'
+  )
+    .trim()
+    .toUpperCase();
 
   const getOverridesMap = useCallback((): OverridesCacheMap => {
     if (!recentOverridesRef.current || typeof recentOverridesRef.current.set !== 'function') {
@@ -1088,248 +1076,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     [activeUserLabel, digitadoMetaMap, getOverridesMap, persistDigitadoMeta, recordOperatorActivity, setAndCacheItems]
   );
 
-  const getStableUserTheme = (userKey: string): UserColorTheme => {
-    let hash = 0;
-    for (let i = 0; i < userKey.length; i++) {
-      hash = (hash * 31 + userKey.charCodeAt(i)) >>> 0;
-    }
-    return USER_COLOR_PALETTE[hash % USER_COLOR_PALETTE.length];
-  };
-
-  const parsedLotesActivos: ParsedLoteActivo[] = useMemo(() => {
-    const mapped = lotesActivos.map((itemLote, originalIndex) => {
-      const userKey = itemLote.usuario.trim().toLowerCase();
-      const theme = getStableUserTheme(userKey);
-      const { qty, locationFilter } = parseLoteTarget(itemLote.lote);
-      const matchedRows: SheetRowItem[] = [];
-      if (qty !== null) {
-        for (const row of items) {
-          if (row.soloEnNetSuite) continue;
-          if (!row.validado || row.candado || row.enRevision) continue;
-          if (Number(row.newsoft) !== qty) continue;
-          if (locationFilter) {
-            const rowUbi = row.ubicacion.trim().toUpperCase();
-            if (rowUbi !== locationFilter && !rowUbi.startsWith(`${locationFilter}-`)) continue;
-          }
-          matchedRows.push(row);
-        }
-      }
-
-      return {
-        originalIndex,
-        data: {
-          ...itemLote,
-          theme,
-          initials: getInitials(itemLote.usuario),
-          targetQty: qty,
-          targetLocation: locationFilter,
-          matchedRows,
-          matchCount: matchedRows.length,
-        },
-      };
-    });
-
-    mapped.sort((a, b) => {
-      const cmp = a.data.usuario
-        .trim()
-        .toUpperCase()
-        .localeCompare(b.data.usuario.trim().toUpperCase(), 'es', { sensitivity: 'base' });
-      return cmp !== 0 ? cmp : a.originalIndex - b.originalIndex;
-    });
-
-    return mapped.map((entry) => entry.data);
-  }, [lotesActivos, items]);
-
-  const suggestedLotes = useMemo(() => {
-    const takenQtys = new Set(
-      parsedLotesActivos
-        .filter((l) => l.targetQty !== null && !l.targetLocation)
-        .map((l) => l.targetQty as number)
-    );
-    const qtyMap = new Map<number, number>();
-    for (const r of items) {
-      if (r.soloEnNetSuite || !r.validado || r.candado || r.enRevision) continue;
-      const q = Number(r.newsoft) || 0;
-      if (takenQtys.has(q)) continue;
-      qtyMap.set(q, (qtyMap.get(q) || 0) + 1);
-    }
-    return Array.from(qtyMap.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 6)
-      .map(([qty, count]) => ({ label: String(qty), count }));
-  }, [items, parsedLotesActivos]);
-
-  const getMatchLoteForRow = useCallback(
-    (row: SheetRowItem) => {
-      if (row.soloEnNetSuite || (row.validado && row.candado)) return null;
-      const sesionActiva = operadorNombre.trim().toLowerCase();
-      if (!sesionActiva) return null;
-      const rowUbi = row.ubicacion.trim().toUpperCase();
-
-      for (const lote of parsedLotesActivos) {
-        if (lote.usuario.trim().toLowerCase() !== sesionActiva) continue;
-        if (lote.targetQty === null || Number(row.newsoft) !== lote.targetQty) continue;
-        if (
-          lote.targetLocation &&
-          rowUbi !== lote.targetLocation &&
-          !rowUbi.startsWith(`${lote.targetLocation}-`)
-        ) {
-          continue;
-        }
-        return lote;
-      }
-      return null;
-    },
-    [parsedLotesActivos, operadorNombre]
-  );
-
-  const findConflictingLote = useCallback(
-    (loteStr: string, ignoreId?: string): ParsedLoteActivo | null => {
-      const rawNorm = loteStr.trim().toUpperCase();
-      const { qty, locationFilter } = parseLoteTarget(loteStr);
-
-      for (const existing of parsedLotesActivos) {
-        if (ignoreId && existing.id === ignoreId) continue;
-        if (existing.lote.trim().toUpperCase() === rawNorm) return existing;
-        if (qty !== null && existing.targetQty !== null && qty === existing.targetQty) {
-          if (!locationFilter || !existing.targetLocation) return existing;
-          if (
-            locationFilter === existing.targetLocation ||
-            locationFilter.startsWith(`${existing.targetLocation}-`) ||
-            existing.targetLocation.startsWith(`${locationFilter}-`)
-          ) {
-            return existing;
-          }
-        }
-      }
-      return null;
-    },
-    [parsedLotesActivos]
-  );
-
-  const syncLotesToLocalAndBroadcast = useCallback((nextLotes: LoteActivo[]) => {
-    setLotesActivos(nextLotes);
-    try {
-      localStorage.setItem(LOTES_CACHE_KEY, JSON.stringify(nextLotes));
-    } catch {}
-    broadcastSyncMessage({ type: 'LOTES_UPDATED', lotes: nextLotes });
-  }, []);
-
-  const handleClaimLote = async () => {
-    const user = operadorNombre.trim();
-    const lote = loteInput.trim();
-    if (!user || !lote) {
-      setNotification({
-        type: 'error',
-        text: 'Escribe tu nombre y el grupo o cantidad fija que vas a trabajar.',
-      });
-      return;
-    }
-
-    const conflict = findConflictingLote(lote);
-    if (conflict) {
-      setNotification({
-        type: 'error',
-        text: `El lote "${lote}" ya está tomado por ${conflict.usuario} (${conflict.lote}). Elige otro o usa "Cambiar Lote".`,
-      });
-      return;
-    }
-
-    try {
-      localStorage.setItem('nave6_operador_lote', user);
-    } catch {}
-
-    setClaimingLote(true);
-    setNotification(null);
-    try {
-      const res = await updateSheetRowGAS({ action: 'CLAIM_LOTE', usuario: user, lote });
-      if (res && res.success && Array.isArray(res.lotes)) {
-        if (res.version) {
-          serverVersionRef.current = res.version;
-          cachedDesgloseVersion = res.version;
-        }
-        syncLotesToLocalAndBroadcast(res.lotes);
-        setLoteInput('');
-      } else {
-        setNotification({ type: 'error', text: res?.error || 'No se pudo registrar el lote.' });
-      }
-    } catch (err: any) {
-      setNotification({ type: 'error', text: 'Error al registrar lote: ' + err.message });
-    } finally {
-      setClaimingLote(false);
-    }
-  };
-
-  const handleReplaceLote = async (oldId: string, newLote: string): Promise<boolean> => {
-    const user = operadorNombre.trim();
-    const lote = newLote.trim();
-    if (!user || !lote) {
-      setNotification({
-        type: 'error',
-        text: 'Escribe tu nombre y el nuevo grupo o cantidad para cambiar el lote.',
-      });
-      return false;
-    }
-
-    const conflict = findConflictingLote(lote, oldId);
-    if (conflict) {
-      setNotification({
-        type: 'error',
-        text: `El lote "${lote}" ya está tomado por ${conflict.usuario} (${conflict.lote}).`,
-      });
-      return false;
-    }
-
-    try {
-      localStorage.setItem('nave6_operador_lote', user);
-    } catch {}
-
-    setClaimingLote(true);
-    setReleasingLoteId(oldId);
-    setNotification(null);
-    try {
-      await updateSheetRowGAS({ action: 'RELEASE_LOTE', id: oldId });
-      const res = await updateSheetRowGAS({ action: 'CLAIM_LOTE', usuario: user, lote });
-      if (res && res.success && Array.isArray(res.lotes)) {
-        if (res.version) {
-          serverVersionRef.current = res.version;
-          cachedDesgloseVersion = res.version;
-        }
-        syncLotesToLocalAndBroadcast(res.lotes);
-        setLoteInput('');
-        setNotification({
-          type: 'success',
-          text: `Lote actualizado a "${lote}" correctamente.`,
-        });
-        return true;
-      }
-      setNotification({ type: 'error', text: res?.error || 'No se pudo cambiar el lote.' });
-      return false;
-    } catch (err: any) {
-      setNotification({ type: 'error', text: 'Error al cambiar lote: ' + err.message });
-      return false;
-    } finally {
-      setClaimingLote(false);
-      setReleasingLoteId(null);
-    }
-  };
-
-  const handleReleaseLote = async (id: string) => {
-    setReleasingLoteId(id);
-    try {
-      const res = await updateSheetRowGAS({ action: 'RELEASE_LOTE', id });
-      if (res && res.success && Array.isArray(res.lotes)) {
-        if (res.version) {
-          serverVersionRef.current = res.version;
-          cachedDesgloseVersion = res.version;
-        }
-        syncLotesToLocalAndBroadcast(res.lotes);
-      }
-    } catch {} finally {
-      setReleasingLoteId(null);
-    }
-  };
-
   const syncVisibleRowsFromFastCache = useCallback(async () => {
     if (isBusyRef.current || itemsRef.current.length === 0) return;
     const startIdx = (currentPage - 1) * pageSize;
@@ -1491,7 +1237,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       document.removeEventListener('visibilitychange', onVisibilityOrFocus);
       if (bc) bc.close();
     };
-  }, [fetchSheetData, syncLotesToLocalAndBroadcast, syncVisibleRowsFromFastCache]);
+  }, [fetchSheetData, setLotesActivos, syncLotesToLocalAndBroadcast, syncVisibleRowsFromFastCache]);
 
   const handleSendSlackAlert = useCallback(
     async (row: SheetRowItem) => {
@@ -2273,45 +2019,6 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         t.eliminadoPor.toLowerCase().includes(q)
     );
   }, [trashItems, trashSearchTerm]);
-
-  const handleJumpToMatch = useCallback(
-    (loteId: string, matchedRows: SheetRowItem[], direction: -1 | 1) => {
-      if (matchedRows.length === 0) return;
-      const currentIdx = activeMatchIndices[loteId] ?? 0;
-      const nextIdx = (currentIdx + direction + matchedRows.length) % matchedRows.length;
-      setActiveMatchIndices((prev) => ({ ...prev, [loteId]: nextIdx }));
-      const targetRow = matchedRows[nextIdx];
-      if (!targetRow) return;
-
-      const effectiveFilter = filterStatus !== 'ALL' && filterStatus !== 'OK' ? 'OK' : filterStatus;
-      if (effectiveFilter !== filterStatus) setFilterStatus(effectiveFilter);
-
-      const q = searchTerm.toLowerCase();
-      const targetList = items.filter((it) => {
-        if (it.soloEnNetSuite) return false;
-        const matchSearch =
-          it.item.toLowerCase().includes(q) ||
-          it.codigo.toLowerCase().includes(q) ||
-          it.ubicacion.toLowerCase().includes(q) ||
-          it.comentario.toLowerCase().includes(q);
-        if (!matchSearch) return false;
-        return effectiveFilter === 'OK'
-          ? it.validado && !it.candado && !it.enRevision && !it.cantidadActualizada
-          : true;
-      });
-
-      const targetIndex = targetList.findIndex((it) => it.rowNumber === targetRow.rowNumber);
-      if (targetIndex !== -1) {
-        const targetPage = Math.floor(targetIndex / pageSize) + 1;
-        if (targetPage !== currentPage) setCurrentPage(targetPage);
-      }
-      setHighlightedRowNum(targetRow.rowNumber);
-      setTimeout(() => {
-        rowRefs.current[targetRow.rowNumber]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }, 90);
-    },
-    [activeMatchIndices, filterStatus, items, searchTerm, pageSize, currentPage]
-  );
 
   const totalPages = Math.ceil(filteredItems.length / pageSize) || 1;
   useEffect(() => {
