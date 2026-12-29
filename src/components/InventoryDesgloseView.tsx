@@ -175,6 +175,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     handleToggleLotesBarPosition,
     parsedLotesActivos,
     suggestedLotes,
+    suggestedLotesLeast,
     getMatchLoteForRow,
     syncLotesToLocalAndBroadcast,
     handleClaimLote,
@@ -2099,6 +2100,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         onToggleLotesBarPosition={handleToggleLotesBarPosition}
         showControlsBar={showTopBars}
         suggestedLotes={suggestedLotes}
+        suggestedLotesLeast={suggestedLotesLeast}
         selectedRows={selectedRows}
         onToggleSelectLoteRows={handleToggleSelectLoteRows}
       />
