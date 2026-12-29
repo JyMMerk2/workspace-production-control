@@ -165,7 +165,7 @@ export const DesgloseBulkActionsBar: React.FC<DesgloseBulkActionsBarProps> = ({
           type="button"
           disabled={disabled}
           onClick={() => onToggleBulkAction('MARK_CERRADO')}
-          title="Cierra con candado (solo en las filas cuya DIF sea 0)"
+          title="Cierra con candado (solo en las filas cuya DIF real en Google Sheets sea 0)"
           className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-black transition-all cursor-pointer disabled:opacity-50 ${
             selectedBulkActions.includes('MARK_CERRADO')
               ? 'bg-rose-500 text-white border-rose-300 shadow-[0_0_10px_rgba(244,63,94,0.4)]'
