@@ -155,15 +155,15 @@ export const DesgloseTableRow: React.FC<DesgloseTableRowProps> = React.memo(
         ref={rowRef}
         className={`transition-colors ${
           isRowDraftActive
-            ? 'bg-emerald-500/10 ring-1 ring-inset ring-emerald-400/40'
+            ? 'bg-emerald-500/10'
             : isRowSelected
             ? 'bg-cyan-500/15'
             : highlightedRowNum === row.rowNumber
             ? matchedLote
-              ? `${matchedLote.theme.badgeBg} ring-1 ${matchedLote.theme.badgeBorder}`
-              : 'bg-[#00f2fe]/15 ring-1 ring-[#00f2fe]/50'
+              ? `${matchedLote.theme.badgeBg} brightness-110`
+              : 'bg-[#00f2fe]/15'
             : matchedLote
-            ? `${matchedLote.theme.badgeBg} border-l-4 ${matchedLote.theme.badgeBorder} hover:brightness-110`
+            ? `${matchedLote.theme.badgeBg} hover:brightness-110`
             : row.enRevision
             ? 'bg-orange-500/5 hover:bg-orange-500/10'
             : row.soloEnNetSuite
@@ -171,7 +171,17 @@ export const DesgloseTableRow: React.FC<DesgloseTableRowProps> = React.memo(
             : 'hover:bg-white/5'
         }`}
       >
-        <td className="py-2.5 px-3">
+        <td
+          className={`py-2.5 px-3 ${
+            isRowDraftActive
+              ? 'border-l-4 border-emerald-400'
+              : matchedLote
+              ? `border-l-4 ${matchedLote.theme.badgeBorder}`
+              : highlightedRowNum === row.rowNumber
+              ? 'border-l-4 border-[#00f2fe]'
+              : 'border-l-4 border-transparent'
+          }`}
+        >
           <div className="flex flex-col items-start gap-1">
             {isRowSavingBg ? (
               <span className="inline-flex items-center gap-1 text-[10px] font-black text-cyan-300 bg-cyan-500/15 px-2 py-0.5 rounded border border-cyan-400/40">
