@@ -206,6 +206,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     handleClaimLote,
     handleReplaceLote,
     handleReleaseLote,
+    handleReleaseMultipleLotes,
     handleJumpToMatch,
   } = useDesgloseLotes({
     authenticatedUser,
@@ -2135,6 +2136,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         onReplaceLote={handleReplaceLote}
         releasingLoteId={releasingLoteId}
         onReleaseLote={handleReleaseLote}
+        onReleaseMultipleLotes={handleReleaseMultipleLotes}
         activeMatchIndices={activeMatchIndices}
         onJumpToMatch={handleJumpToMatch}
         lotesBarPosition={lotesBarPosition}
