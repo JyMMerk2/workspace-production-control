@@ -57,6 +57,16 @@ const MAX_SEASON_ACTIVITY_EVENTS = 25000;
 const NETSUITE_SYNC_LOCK_ID = 'global_nave6_netsuite_sync_lock';
 const SYNC_LOCK_MAX_AGE_MS = 5 * 60 * 1000;
 
+const aplicarEtiquetaCantidadActualizada = (
+  comentarioActual: string,
+  etiqueta: string
+): string => {
+  const limpio = String(comentarioActual || '')
+    .replace(/\[CANTIDAD ACTUALIZADA[^\]]*\]\s*/gi, '')
+    .trim();
+  return limpio ? `${etiqueta} ${limpio}` : etiqueta;
+};
+
 export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
   authenticatedUser,
 }) => {
@@ -1648,15 +1658,28 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       const draft = existingEditableRows[i];
       const orig = draft.item;
 
+      const oldNs = Number(orig.colD_NetSuite) || 0;
+      const oldAlm = Number(orig.colE_Newsoft) || 0;
+      const oldSal = Number(orig.colG_Salida) || 0;
+      const oldN7 = Number(orig.colN_Nave7) || 0;
+
       const nsVal = Number(draft.colD) || 0;
       const almVal = Number(draft.colE) || 0;
       const salVal = Number(draft.colG) || 0;
       const n7Val = Number(draft.colN) || 0;
       const balVal = (almVal - salVal) + n7Val;
       const difVal = balVal - nsVal;
+
+      const cambiosQty: string[] = [];
+      if (nsVal !== oldNs) cambiosQty.push(`NS ${oldNs}→${nsVal}`);
+      if (almVal !== oldAlm) cambiosQty.push(`Alm ${oldAlm}→${almVal}`);
+      if (salVal !== oldSal) cambiosQty.push(`Sal ${oldSal}→${salVal}`);
+      if (n7Val !== oldN7) cambiosQty.push(`N7 ${oldN7}→${n7Val}`);
+      const qtyChanged = cambiosQty.length > 0;
+
       const rowColA = draft.colA !== undefined ? Boolean(draft.colA) : Boolean(orig.colA_Validado);
       const rowColI = draft.colI !== undefined ? Boolean(draft.colI) : Boolean(orig.colI_Candado);
-      const canLockThisRow = Boolean(rowColI && balVal === nsVal);
+      const canLockThisRow = qtyChanged ? false : Boolean(rowColI && balVal === nsVal);
       const finalColA = canLockThisRow ? true : rowColA;
       const codeFinal = String(draft.colB || orig.colB_Codigo).trim();
       const baseComent = breakdownComentario.trim()
@@ -1664,7 +1687,14 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
         : draft.colL !== undefined
         ? draft.colL.trim()
         : orig.colL_Comentario;
-      const comentarioFinal = canLockThisRow ? limpiarEtiquetaRevision(baseComent) : baseComent;
+      const comentarioFinal = qtyChanged
+        ? aplicarEtiquetaCantidadActualizada(
+            limpiarEtiquetaRevision(baseComent),
+            `[CANTIDAD ACTUALIZADA: ${cambiosQty.join(', ')}]`
+          )
+        : canLockThisRow
+        ? limpiarEtiquetaRevision(baseComent)
+        : baseComent;
 
       batchPayloads.push({
         rowNumber: orig.rowNumber,
@@ -1954,7 +1984,27 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       return;
     }
 
-    if (colI && !cuadranCantidades) {
+    const oldNs = Number(selectedItem.colD_NetSuite) || 0;
+    const oldAlm = Number(selectedItem.colE_Newsoft) || 0;
+    const oldSal = Number(selectedItem.colG_Salida) || 0;
+    const oldN7 = Number(selectedItem.colN_Nave7) || 0;
+
+    const newNs = Number(colD) || 0;
+    const newAlm = Number(colE) || 0;
+    const newSal = Number(colG) || 0;
+    const newN7 = Number(colN) || 0;
+
+    const cambiosQty: string[] = [];
+    if (newNs !== oldNs) cambiosQty.push(`NS ${oldNs}→${newNs}`);
+    if (newAlm !== oldAlm) cambiosQty.push(`Alm ${oldAlm}→${newAlm}`);
+    if (newSal !== oldSal) cambiosQty.push(`Sal ${oldSal}→${newSal}`);
+    if (newN7 !== oldN7) cambiosQty.push(`N7 ${oldN7}→${newN7}`);
+    const qtyChanged = cambiosQty.length > 0;
+
+    // Si se modificó una cantidad, se quita el candado automáticamente para moverlo a "Cantidades Actualizadas"
+    const finalColI = qtyChanged ? false : colI;
+
+    if (finalColI && !cuadranCantidades) {
       setNotification({ type: 'error', text: 'No puedes cerrar el candado (Col I): El Balance Newsoft debe coincidir con NetSuite.' });
       return;
     }
@@ -1962,8 +2012,15 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
     setSaving(true);
     setNotification(null);
 
-    const willBeLocked = Boolean(colA && colI);
-    const comentarioFinal = colI ? limpiarEtiquetaRevision(colL) : colL;
+    const willBeLocked = Boolean(colA && finalColI);
+    const comentarioFinal = qtyChanged
+      ? aplicarEtiquetaCantidadActualizada(
+          limpiarEtiquetaRevision(colL),
+          `[CANTIDAD ACTUALIZADA: ${cambiosQty.join(', ')}]`
+        )
+      : finalColI
+      ? limpiarEtiquetaRevision(colL)
+      : colL;
 
     const payload = {
       rowNumber: selectedItem.rowNumber,
@@ -1971,14 +2028,14 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       colA,
       colB,
       colC,
-      colD: Number(colD) || 0,
-      colE: Number(colE) || 0,
-      colG: Number(colG) || 0,
+      colD: newNs,
+      colE: newAlm,
+      colG: newSal,
       colH,
-      colI,
-      ...(colI ? { colO: true, usuario: activeUserLabel } : {}),
+      colI: finalColI,
+      ...(finalColI ? { colO: true, usuario: activeUserLabel } : {}),
       colL: comentarioFinal,
-      colN: Number(colN) || 0,
+      colN: newN7,
       forceUnlock: isUnlockedByPin,
     };
 
@@ -1989,6 +2046,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
       });
 
       if (data && data.success) {
+        setColI(finalColI);
         setColL(comentarioFinal);
 
         const actividadMeta = {
@@ -1998,7 +2056,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
           cantidad: totalBalanceNewsoft,
         };
 
-        if (colI && !selectedItem.colI_Candado) {
+        if (finalColI && !selectedItem.colI_Candado) {
           recordOperatorActivity('CERRADO', actividadMeta);
         } else if (colA && !selectedItem.colA_Validado) {
           recordOperatorActivity('VALIDADO', actividadMeta);
@@ -2012,13 +2070,13 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
           colA_Validado: colA,
           colB_Codigo: colB,
           colC_Item: colC,
-          colD_NetSuite: Number(colD) || 0,
-          colE_Newsoft: Number(colE) || 0,
-          colG_Salida: Number(colG) || 0,
-          colN_Nave7: Number(colN) || 0,
+          colD_NetSuite: newNs,
+          colE_Newsoft: newAlm,
+          colG_Salida: newSal,
+          colN_Nave7: newN7,
           colF_Diferencia: diferenciaCalculada,
           colH_Ubicacion: colH.trim().toUpperCase(),
-          colI_Candado: colI,
+          colI_Candado: finalColI,
           colL_Comentario: comentarioFinal,
           isLocked: willBeLocked,
         };
@@ -2050,7 +2108,9 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
           setItemsList((prev) => prev.map((it) => (it.rowNumber === selectedItem.rowNumber ? updatedItem : it)));
           setNotification({
             type: 'success',
-            text: `Ítem ${colB} guardado exitosamente en fila ${selectedItem.rowNumber}.`,
+            text: qtyChanged
+              ? `Ítem ${colB} actualizado y movido a "Cantidades Actualizadas" (${cambiosQty.join(', ')}).`
+              : `Ítem ${colB} guardado exitosamente en fila ${selectedItem.rowNumber}.`,
           });
         }
 
@@ -2356,7 +2416,7 @@ export const PaseInventarioView: React.FC<PaseInventarioViewProps> = ({
                     Ubicaciones ({ubicacionesList.length})
                     {totalCerradasCount > 0 && (
                       <span className="ml-1 text-[10px] font-mono text-rose-400">
-                        • {totalCerradasCount} cerradas
+- {totalCerradasCount} cerradas
                       </span>
                     )}
                   </button>
