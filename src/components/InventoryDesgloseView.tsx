@@ -62,6 +62,7 @@ import {
   esCantidadActualizada,
   tieneMarcaRevision,
   esSoloEnNetSuite,
+  esSoloEnProgreso,
 } from './inventory/desgloseCommentHelpers';
 
 export type { Nave6ActivityEvent };
@@ -533,6 +534,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                 enRevision: isValid && !isLocked && tieneMarcaRevision(comentario),
                 cantidadActualizada: esCantidadActualizada(comentario),
                 soloEnNetSuite: esSoloEnNetSuite(comentario),
+                soloEnProgreso: esSoloEnProgreso(comentario),
                 codigo,
                 item: itemName,
                 ns: nsVal,
@@ -609,6 +611,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                   enRevision: isValid && !isLocked && tieneMarcaRevision(comentario),
                   cantidadActualizada: esCantidadActualizada(comentario),
                   soloEnNetSuite: esSoloEnNetSuite(comentario),
+                  soloEnProgreso: esSoloEnProgreso(comentario),
                   codigo,
                   item: itemName,
                   ns: nsVal,
@@ -651,6 +654,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
                   enRevision: isValid && !isLocked && tieneMarcaRevision(comentario),
                   cantidadActualizada: esCantidadActualizada(comentario),
                   soloEnNetSuite: esSoloEnNetSuite(comentario),
+                  soloEnProgreso: esSoloEnProgreso(comentario),
                   codigo,
                   item: itemName,
                   ns: nsVal,
@@ -866,6 +870,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           enRevision: false,
           cantidadActualizada: false,
           soloEnNetSuite: esSoloEnNetSuite(comClean),
+          soloEnProgreso: esSoloEnProgreso(comClean),
           codigo: codigoClean,
           item: descClean,
           ns: nsNum,
@@ -1155,6 +1160,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
           enRevision: isColA && !isColI && tieneMarcaRevision(com),
           cantidadActualizada: esCantidadActualizada(com),
           soloEnNetSuite: esSoloEnNetSuite(com),
+          soloEnProgreso: esSoloEnProgreso(com),
           codigo: String(m.colB_Codigo || row.codigo),
           item: String(m.colC_Item || row.item),
           ns,
@@ -1300,6 +1306,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             candado: false,
             enRevision: true,
             soloEnNetSuite: esSoloEnNetSuite(comentarioActualizado),
+            soloEnProgreso: esSoloEnProgreso(comentarioActualizado),
             comentario: comentarioActualizado,
           };
           if (row.codigo) {
@@ -1457,6 +1464,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
             digitado: nuevoEstadoCandado ? true : row.digitado,
             comentario: comentarioFinal,
             soloEnNetSuite: esSoloEnNetSuite(comentarioFinal),
+            soloEnProgreso: esSoloEnProgreso(comentarioFinal),
             enRevision: nuevoEstadoCandado ? false : row.enRevision,
           };
           if (row.codigo) {
@@ -1639,8 +1647,10 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
     let nave7 = 0;
     let enCero = 0;
     let soloNetSuite = 0;
+    let soloProgreso = 0;
 
     for (const it of items) {
+      if (it.soloEnProgreso) soloProgreso++;
       if (it.soloEnNetSuite) {
         soloNetSuite++;
         continue;
@@ -1665,6 +1675,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       nave7,
       enCero,
       soloNetSuite,
+      soloProgreso,
       duplicados: duplicateRowNumbers.size,
     };
   }, [items, duplicateRowNumbers]);
@@ -1712,6 +1723,7 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
       if (!matchSearch) return false;
       if (filterStatus === 'DUPLICADOS') return duplicateRowNumbers.has(it.rowNumber);
       if (filterStatus === 'SOLO_NETSUITE') return Boolean(it.soloEnNetSuite);
+      if (filterStatus === 'SOLO_PROGRESO') return Boolean(it.soloEnProgreso);
       if (it.soloEnNetSuite) return false;
       if (filterStatus === 'PENDIENTE') return !it.validado && !it.candado;
       if (filterStatus === 'OK')
@@ -2140,6 +2152,8 @@ export const InventoryDesgloseView: React.FC<InventoryDesgloseViewProps> = ({
         return 'En Cero';
       case 'SOLO_NETSUITE':
         return 'Solo en NetSuite';
+      case 'SOLO_PROGRESO':
+        return 'Solo en Progreso';
       case 'DUPLICADOS':
         return 'Duplicados';
       default:
