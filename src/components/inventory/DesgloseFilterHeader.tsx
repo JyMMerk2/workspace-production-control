@@ -28,6 +28,7 @@ interface DesgloseCounts {
   nave7: number;
   enCero: number;
   soloNetSuite: number;
+  soloProgreso: number;
   duplicados: number;
 }
 
@@ -209,6 +210,19 @@ export const DesgloseFilterHeader: React.FC<DesgloseFilterHeaderProps> = ({
             >
               <PackagePlus className="w-3.5 h-3.5" />
               <span>Solo en NetSuite ({counts.soloNetSuite.toLocaleString()})</span>
+            </button>
+            <button
+              onClick={() => onSelectFilterTab('SOLO_PROGRESO')}
+              className={`px-3 py-1.5 rounded-lg font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+                filterStatus === 'SOLO_PROGRESO'
+                  ? 'bg-amber-500/25 text-amber-200 border border-amber-400/50'
+                  : counts.soloProgreso > 0
+                  ? 'text-amber-300 hover:bg-amber-500/10'
+                  : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>Solo en Progreso ({counts.soloProgreso.toLocaleString()})</span>
             </button>
             <button
               onClick={() => onSelectFilterTab('DUPLICADOS')}
