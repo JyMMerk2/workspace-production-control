@@ -6,6 +6,7 @@ export interface SheetRowItem {
   enRevision: boolean;
   cantidadActualizada: boolean;
   soloEnNetSuite?: boolean;
+  soloEnProgreso?: boolean;
   codigo: string;
   item: string;
   ns: number;
@@ -99,6 +100,7 @@ export type DesgloseFilterTab =
   | 'NAVE7'
   | 'ENCERO'
   | 'SOLO_NETSUITE'
+  | 'SOLO_PROGRESO'
   | 'DUPLICADOS';
 
 export const USER_COLOR_PALETTE: UserColorTheme[] = [
