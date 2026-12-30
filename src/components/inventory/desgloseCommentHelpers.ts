@@ -48,3 +48,7 @@ export const limpiarEtiquetaRevision = (comentario: string): string => {
 export const esSoloEnNetSuite = (comentario: string): boolean => {
   return /\[?solo\s+en\s+netsuite\]?/i.test(String(comentario || ''));
 };
+
+export const esSoloEnProgreso = (comentario: string): boolean => {
+  return /\[?solo\s+en\s+progreso\]?/i.test(String(comentario || ''));
+};
