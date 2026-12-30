@@ -56,6 +56,28 @@ interface ProgresoUploadReport {
   timestamp: string;
 }
 
+interface NetSuiteDuplicateRow {
+  fila: number;
+  codigo: string;
+  item: string;
+  nsActual: number;
+  almActual: number;
+  salActual: number;
+  nav7Actual: number;
+  ubicacion: string;
+  validado: boolean;
+  candado: boolean;
+  digitado: boolean;
+  comentario: string;
+}
+
+interface NetSuiteDuplicateGroup {
+  key: string;
+  itemNetSuite: string;
+  qtyNetSuite: number;
+  filas: NetSuiteDuplicateRow[];
+}
+
 interface NetSuiteSyncSummary {
   success: boolean;
   dryRun: boolean;
@@ -66,6 +88,7 @@ interface NetSuiteSyncSummary {
   movidosAActualizados: number;
   soloEnNetSuite: number;
   noEncontrados: number;
+  duplicadosDetectados?: NetSuiteDuplicateGroup[];
   muestraSoloEnNetSuite?: { name: string; qty: number }[];
   muestraNoEncontrados?: { fila: number; codigo: string; item: string; ns: number }[];
   message?: string;
@@ -809,6 +832,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
   // === Estados para ACTUALIZAR QTY NETSUITE + RESTAURAR BACKUP ===
   const [nsSummary, setNsSummary] = useState<NetSuiteSyncSummary | null>(null);
+  const [selectedRowsByKey, setSelectedRowsByKey] = useState<Record<string, number>>({});
   const [validationResult, setValidationResult] = useState<NetSuiteValidationResult | null>(null);
   const [isRestoreModalOpen, setIsRestoreModalOpen] = useState<boolean>(false);
   const [backupsList, setBackupsList] = useState<InventoryBackupItem[]>([]);
@@ -847,6 +871,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     setShowUndoConfirmModal(false);
     setUndoingUpload(false);
     setNsSummary(null);
+    setSelectedRowsByKey({});
     setValidationResult(null);
     setIsRestoreModalOpen(false);
     setRestorePinInput('');
@@ -1040,12 +1065,23 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
           data: encoded,
           dryRun,
           usuario: activeUserLabel,
+          selectedRowsByKey: dryRun ? {} : selectedRowsByKey,
         }),
       });
       const data = (await res.json()) as NetSuiteSyncSummary;
       if (data && data.success) {
         setNsSummary(data);
-        if (!dryRun) {
+        if (dryRun) {
+          const initialSelection: Record<string, number> = {};
+          if (Array.isArray(data.duplicadosDetectados)) {
+            for (const grp of data.duplicadosDetectados) {
+              if (grp && grp.key && Array.isArray(grp.filas) && grp.filas.length > 0) {
+                initialSelection[grp.key] = grp.filas[0].fila;
+              }
+            }
+          }
+          setSelectedRowsByKey(initialSelection);
+        } else {
           onUploadSuccess(
             INVENTORY_NETSUITE_SYNC_SHEET,
             data.message ||
@@ -1071,6 +1107,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
     if (!file) return;
     setFileName(file.name);
     setNsSummary(null);
+    setSelectedRowsByKey({});
     setValidationResult(null);
 
     const reader = new FileReader();
@@ -1665,7 +1702,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-[10050] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
-      <div className="bg-[#12161f] border border-emerald-400/50 rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-2xl">
+      <div className="bg-[#12161f] border border-emerald-400/50 rounded-2xl w-full max-w-2xl p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto custom-scrollbar">
         <div className="flex items-center justify-between border-b border-white/10 pb-3">
           <span className="text-xs font-black uppercase text-emerald-300 flex items-center gap-2">
             {isValidateOnly ? (
@@ -1704,6 +1741,7 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
                 const next = e.target.value;
                 setTargetSheet(next);
                 setNsSummary(null);
+                setSelectedRowsByKey({});
                 setValidationResult(null);
                 if (isInventoryProgresoSheet(next)) {
                   setUploadMode('APPEND');
@@ -1805,8 +1843,8 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
                 </div>
                 <p className="text-[10px] text-gray-300 leading-relaxed">
 - Cruza <b>Name</b> (exacto, sin 1ra/2da letra o tras <b>:</b>) y suma duplicados.<br />
-- Actualiza <b>Col D (NetSuite)</b>. Si difiere del <b>Total Balance Newsoft</b>, agrega <b>[NETSUITE ACTUALIZADO]</b> en Col L.<br />
-- Nuevos van a <b>Solo en NetSuite</b> y faltantes a <b>NO_ENCONTRADOS</b>.<br />
+- Actualiza <b>Col D (NetSuite)</b> y ajusta <b>Col E</b> manteniendo <b>G</b> y <b>N</b> intactas para cuadrar con Dif 0.<br />
+- Nuevos van a <b>Solo en NetSuite</b> (Validados y abiertos) y faltantes a <b>[SOLO EN PROGRESO]</b>.<br />
 - Bloquea temporalmente la edición solo en <b>Inventario</b> mientras guarda.
                 </p>
               </div>
@@ -1856,6 +1894,104 @@ export const MasterDbCsvModal: React.FC<MasterDbCsvModalProps> = ({
                       Backup creado: {nsSummary.backupName}
                     </div>
                   )}
+
+                  {nsSummary.dryRun &&
+                    Array.isArray(nsSummary.duplicadosDetectados) &&
+                    nsSummary.duplicadosDetectados.length > 0 && (
+                      <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/45 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-black uppercase text-amber-300 flex items-center gap-1.5">
+                            <AlertTriangle className="w-4 h-4 shrink-0" />
+                            Duplicados detectados en PROGRESO ({nsSummary.duplicadosDetectados.length})
+                          </span>
+                          <span className="text-[10px] text-amber-100/80">
+                            Elige cuál fila dejar/actualizar
+                          </span>
+                        </div>
+                        <div className="max-h-56 overflow-y-auto custom-scrollbar space-y-2 pr-1">
+                          {nsSummary.duplicadosDetectados.map((grp) => {
+                            const selectedFila = selectedRowsByKey[grp.key] ?? 0;
+                            return (
+                              <div
+                                key={grp.key}
+                                className="p-2.5 rounded-lg bg-[#0d1017] border border-white/10 space-y-1.5"
+                              >
+                                <div className="flex items-center justify-between text-[11px]">
+                                  <span className="font-mono font-bold text-white truncate">
+                                    {grp.itemNetSuite}
+                                  </span>
+                                  <span className="font-mono text-cyan-300 shrink-0 ml-2">
+                                    NS Reporte: <b>{grp.qtyNetSuite}</b>
+                                  </span>
+                                </div>
+                                <div className="space-y-1">
+                                  {grp.filas.map((f) => (
+                                    <label
+                                      key={f.fila}
+                                      className={`flex items-start gap-2 p-1.5 rounded-md border cursor-pointer text-[10px] transition-colors ${
+                                        selectedFila === f.fila
+                                          ? 'bg-emerald-500/15 border-emerald-400/60 text-white'
+                                          : 'bg-white/5 border-white/10 text-gray-300 hover:bg-white/10'
+                                      }`}
+                                    >
+                                      <input
+                                        type="radio"
+                                        name={`dup_${grp.key}`}
+                                        checked={selectedFila === f.fila}
+                                        onChange={() =>
+                                          setSelectedRowsByKey((prev) => ({
+                                            ...prev,
+                                            [grp.key]: f.fila,
+                                          }))
+                                        }
+                                        className="mt-0.5 accent-emerald-400 shrink-0"
+                                      />
+                                      <div className="min-w-0 flex-1">
+                                        <div className="font-mono">
+                                          <b>Fila {f.fila}</b> • Cód: {f.codigo || '—'} • Ubi:{' '}
+                                          {f.ubicacion || '—'}
+                                        </div>
+                                        <div className="text-gray-400">
+                                          NS: {f.nsActual} | Alm: {f.almActual} | Sal: {f.salActual} | N7:{' '}
+                                          {f.nav7Actual} •{' '}
+                                          {f.candado
+                                            ? 'Cerrado'
+                                            : f.validado
+                                            ? 'Validado'
+                                            : 'Pendiente'}
+                                          {f.digitado ? ' • Digitado' : ''}
+                                        </div>
+                                      </div>
+                                    </label>
+                                  ))}
+                                  <label
+                                    className={`flex items-center gap-2 p-1.5 rounded-md border cursor-pointer text-[10px] transition-colors ${
+                                      selectedFila === 0
+                                        ? 'bg-rose-500/15 border-rose-400/60 text-rose-200'
+                                        : 'bg-white/5 border-white/10 text-gray-400 hover:bg-white/10'
+                                    }`}
+                                  >
+                                    <input
+                                      type="radio"
+                                      name={`dup_${grp.key}`}
+                                      checked={selectedFila === 0}
+                                      onChange={() =>
+                                        setSelectedRowsByKey((prev) => ({
+                                          ...prev,
+                                          [grp.key]: 0,
+                                        }))
+                                      }
+                                      className="accent-rose-400 shrink-0"
+                                    />
+                                    <span>Ignorar este grupo (no modificar ninguna fila)</span>
+                                  </label>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                 </div>
               )}
             </div>
